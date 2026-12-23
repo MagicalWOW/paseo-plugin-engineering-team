@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Chain to a user-configured global pre-commit hook when core.hooksPath=.githooks is active.
+set -euo pipefail
+GLOBAL_HOOKS="$(git config --global --get core.hooksPath || true)"
+GLOBAL_HOOKS="${GLOBAL_HOOKS/#\~/$HOME}"
+[[ -n "$GLOBAL_HOOKS" ]] || exit 0
+HERE="$(cd "$(dirname "$0")" && pwd -P)"
+if [[ "$(cd "$GLOBAL_HOOKS" 2>/dev/null && pwd -P)" == "$HERE" ]]; then
+    exit 0
+fi
+if [[ -x "$GLOBAL_HOOKS/pre-commit" ]]; then
+    exec "$GLOBAL_HOOKS/pre-commit" "$@"
+fi
+exit 0

@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# Full offline verification for Paseo Engineers. Run before every push; bin/merge runs it on merged main.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+export CI=1
+
+echo "==> Checking shell syntax (bin/ and .githooks/)"
+for script in bin/* .githooks/*; do
+    [[ -f "$script" ]] || continue
+    bash -n "$script"
+done
+
+echo "==> Checking Node scripts (scripts/)"
+shopt -s nullglob
+for script in scripts/*.mjs; do
+    node --check "$script"
+done
+shopt -u nullglob
+
+if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    echo "==> Checking .paseo/ is not tracked in Git"
+    tracked_paseo="$(comm -23 <(git ls-files .paseo/ | sort) <(git ls-files --deleted .paseo/ | sort))"
+    if [[ -n "$tracked_paseo" ]]; then
+        echo "check: .paseo/ files must not be tracked in this public repository:" >&2
+        echo "$tracked_paseo" >&2
+        exit 1
+    fi
+fi
+
+echo "==> Validating JSON configuration files"
+for json_file in paseo.json paseo-plugin.json package.json tsconfig.json tsconfig.client.json; do
+    [[ -f "$json_file" ]] || {
+        echo "check: missing required file $json_file" >&2
+        exit 1
+    }
+    node -e 'JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"))' "$json_file"
+done
+
+if [[ ! -d node_modules || ! -f node_modules/.package-lock.json || package-lock.json -nt node_modules/.package-lock.json ]]; then
+    echo "==> Syncing npm dependencies"
+    npm ci --ignore-scripts --no-audit --no-fund
+fi
+
+for step in typecheck lint build test e2e; do
+    if node -e 'process.exit(JSON.parse(require("node:fs").readFileSync("package.json", "utf8")).scripts?.[process.argv[1]] ? 0 : 1)' "$step"; then
+        echo "==> npm run $step"
+        npm run --silent "$step"
+    fi
+done
+
+echo "==> bin/check passed"
+if ! git rev-parse --verify --quiet HEAD >/dev/null 2>&1; then
+    echo "==> no git HEAD yet; skipping commit stamp"
+elif [[ -z "$(git status --porcelain)" ]]; then
+    git rev-parse HEAD > "$(git rev-parse --git-dir)/check-passed"
+    echo "==> stamped $(git rev-parse --short HEAD) as checked"
+else
+    rm -f "$(git rev-parse --git-dir)/check-passed"
+    echo "==> working tree is not clean; not stamped (commit, then run ./bin/check again before git push)"
+fi

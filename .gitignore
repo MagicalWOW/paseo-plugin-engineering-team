@@ -1,7 +1,11 @@
 node_modules/
-.DS_Store
-*.log
-build/
 dist/
+build/
+coverage/
+*.log
+*.tgz
 .env*
+.local/
 .paseo/
+.DS_Store
+Thumbs.db

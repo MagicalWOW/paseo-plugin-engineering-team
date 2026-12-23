@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# Allows a push only if ./bin/check passed on the exact commit being pushed (bin/check stamps it in the git dir).
+# Fast on purpose: long hooks idle GitHub's SSH connection, which it drops after ~5 minutes.
+set -euo pipefail
+cd "$(git rev-parse --show-toplevel)"
+stamp="$(cat "$(git rev-parse --git-dir)/check-passed" 2>/dev/null || true)"
+zero='^0+$'
+while read -r local_ref local_sha remote_ref remote_sha; do
+    [[ "$local_sha" =~ $zero ]] && continue   # branch deletion: nothing to verify
+    commit="$(git rev-parse --verify --quiet "$local_sha^{commit}" || true)"
+    if [[ -z "$stamp" || "$stamp" != "$commit" ]]; then
+        echo "pre-push: Run ./bin/check on a clean commit before pushing." >&2
+        exit 1
+    fi
+done
+exit 0

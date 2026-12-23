@@ -2,21 +2,36 @@
   "name": "paseo-engineers",
   "private": true,
   "version": "0.1.0",
+  "description": "Configure global Engineers and guilds, assign them to projects with project-specific instructions, and collaborate across tabs and workspaces.",
+  "homepage": "https://github.com/MagicalWOW/paseo-plugin-engineering-team#readme",
+  "bugs": {
+    "url": "https://github.com/MagicalWOW/paseo-plugin-engineering-team/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/MagicalWOW/paseo-plugin-engineering-team.git"
+  },
+  "bin": {
+    "paseo-engineers": "scripts/paseo-engineers.mjs"
+  },
   "files": [
     "paseo-plugin.json",
     "OVERVIEW.md",
     "OVERVIEW.*.md",
+    "assets/",
     "index.client.ts",
     "index.client.tsx",
     "index.server.ts",
     "index.server.tsx",
     "client/",
     "server/",
-    "shared/"
+    "shared/",
+    "scripts/paseo-engineers.mjs",
+    "skills/"
   ],
   "scripts": {
     "typecheck": "tsc --noEmit && tsc -p tsconfig.client.json --noEmit",
-    "test": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./scripts/test-ts-loader.mjs --test tests/*.test.mjs"
+    "test": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./scripts/test-ts-loader.mjs --test \"tests/*.test.mjs\""
   },
   "devDependencies": {
     "@getpaseo/plugin": "0.21.2",
@@ -27,5 +42,6 @@
     "react-native": "0.81.5",
     "typescript": "^5.9.3",
     "zod": "^4.4.3"
-  }
+  },
+  "license": "MIT"
 }

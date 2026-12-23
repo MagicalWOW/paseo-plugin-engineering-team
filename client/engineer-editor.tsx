@@ -957,6 +957,11 @@ export function EngineerEditorModal({
               <>
                 <SettingsSelect
                   label="Provider"
+                  hint={
+                    providersQuery.data && providersQuery.data.length === 0
+                      ? "No available providers found on this host. Configure a provider in Paseo settings first."
+                      : undefined
+                  }
                   value={draft.provider || EMPTY_VALUE}
                   options={providerOptions}
                   disabled={busy}

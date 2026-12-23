@@ -34,10 +34,11 @@ export class CliError extends Error {
 
 /** Resolve the global engineers directory from environment variables or default ~/.paseo. */
 export function getEngineersDir(env = process.env) {
-  if (env.PASEO_ENGINEERS_DIR) {
-    return path.resolve(env.PASEO_ENGINEERS_DIR);
+  const override = env.PASEO_ENGINEERS_DIR?.trim();
+  if (override) {
+    return path.resolve(override);
   }
-  const paseoHome = env.PASEO_HOME || path.join(os.homedir(), ".paseo");
+  const paseoHome = env.PASEO_HOME?.trim() || path.join(os.homedir(), ".paseo");
   return path.join(path.resolve(paseoHome), "paseo-engineers", "engineers");
 }
 
@@ -237,19 +238,21 @@ export function saveEngineer(engineer, engineersDir = getEngineersDir()) {
   return filePath;
 }
 
-/** Resolve project root: explicit --project, or walk up to git root, or cwd. */
+/** Resolve project root: explicit --project, or walk up to git root (repo or worktree), or cwd. */
 export function resolveProjectRoot(explicitProject, cwd = process.cwd()) {
-  if (explicitProject) {
-    return path.resolve(cwd, explicitProject);
+  const baseCwd = path.resolve(cwd);
+  const explicit = typeof explicitProject === "string" ? explicitProject.trim() : "";
+  if (explicit) {
+    return path.resolve(baseCwd, explicit);
   }
-  let dir = path.resolve(cwd);
+  let dir = baseCwd;
   while (true) {
     if (fs.existsSync(path.join(dir, ".git"))) {
       return dir;
     }
     const parent = path.dirname(dir);
     if (parent === dir) {
-      return path.resolve(cwd);
+      return baseCwd;
     }
     dir = parent;
   }
@@ -386,7 +389,7 @@ function parseArgv(argv, spec) {
   return { values, positionals };
 }
 
-function readTextSource(inlineValue, filePath, flagLabel, stdinState) {
+function readTextSource(inlineValue, filePath, flagLabel, stdinState, cwd = process.cwd()) {
   if (inlineValue !== undefined && filePath !== undefined) {
     throw new CliError(`Cannot pass both --${flagLabel} and --${flagLabel}-file.`);
   }
@@ -399,7 +402,7 @@ function readTextSource(inlineValue, filePath, flagLabel, stdinState) {
     stdinState.used = true;
     return fs.readFileSync(0, "utf8").replace(/\r\n/g, "\n").trimEnd();
   }
-  const resolved = path.resolve(filePath);
+  const resolved = path.resolve(cwd, filePath);
   if (!fs.existsSync(resolved)) {
     throw new CliError(`File not found for --${flagLabel}-file: ${resolved}`);
   }
@@ -469,32 +472,36 @@ function resolveBooleanFlag(values, positiveFlag, negativeFlag, fallback) {
 }
 
 /** Apply edit/duplicate mutation options onto a base engineer config. */
-function applyEngineerMutationOptions(base, values, resolvedSlug, resolvedName) {
+function applyEngineerMutationOptions(base, values, resolvedSlug, resolvedName, cwd = process.cwd()) {
   const stdinState = { used: false };
-  const goal = readTextSource(values.goal, values["goal-file"], "goal", stdinState);
+  const goal = readTextSource(values.goal, values["goal-file"], "goal", stdinState, cwd);
   const jobDescription = readTextSource(
     values["job-description"],
     values["job-description-file"],
     "job-description",
     stdinState,
+    cwd,
   );
   const successCriteria = readTextSource(
     values["success-criteria"],
     values["success-criteria-file"],
     "success-criteria",
     stdinState,
+    cwd,
   );
   const whenToCall = readTextSource(
     values["when-to-call"],
     values["when-to-call-file"],
     "when-to-call",
     stdinState,
+    cwd,
   );
   const whatNotToDo = readTextSource(
     values["what-not-to-do"],
     values["what-not-to-do-file"],
     "what-not-to-do",
     stdinState,
+    cwd,
   );
 
   let guilds = [...base.guilds];
@@ -994,13 +1001,14 @@ function cmdCreate(argv, ctx) {
   }
 
   const stdinState = { used: false };
-  const goal = readTextSource(values.goal, values["goal-file"], "goal", stdinState) ?? "";
+  const goal = readTextSource(values.goal, values["goal-file"], "goal", stdinState, ctx.cwd) ?? "";
   const jobDescription =
     readTextSource(
       values["job-description"],
       values["job-description-file"],
       "job-description",
       stdinState,
+      ctx.cwd,
     ) ?? "";
   const successCriteria =
     readTextSource(
@@ -1008,6 +1016,7 @@ function cmdCreate(argv, ctx) {
       values["success-criteria-file"],
       "success-criteria",
       stdinState,
+      ctx.cwd,
     ) ?? "";
   const whenToCall =
     readTextSource(
@@ -1015,6 +1024,7 @@ function cmdCreate(argv, ctx) {
       values["when-to-call-file"],
       "when-to-call",
       stdinState,
+      ctx.cwd,
     ) ?? "";
   const whatNotToDo =
     readTextSource(
@@ -1022,6 +1032,7 @@ function cmdCreate(argv, ctx) {
       values["what-not-to-do-file"],
       "what-not-to-do",
       stdinState,
+      ctx.cwd,
     ) ?? "";
 
   let providerOptions = {};
@@ -1118,7 +1129,7 @@ function cmdEdit(argv, ctx) {
   }
 
   const nextName = values.name !== undefined ? values.name.trim() : current.name;
-  const updated = applyEngineerMutationOptions(current, values, nextSlug, nextName);
+  const updated = applyEngineerMutationOptions(current, values, nextSlug, nextName, ctx.cwd);
 
   saveEngineer(updated, ctx.engineersDir);
   if (nextSlug !== slug && fs.existsSync(oldPath)) {
@@ -1197,7 +1208,7 @@ function cmdDuplicate(argv, ctx) {
     throw new CliError(`Engineer "${nextSlug}" already exists. Pass --slug with a unique slug.`);
   }
 
-  const duplicated = applyEngineerMutationOptions(source, values, nextSlug, nextName);
+  const duplicated = applyEngineerMutationOptions(source, values, nextSlug, nextName, ctx.cwd);
   saveEngineer(duplicated, ctx.engineersDir);
 
   if (values.json) {
@@ -1380,6 +1391,7 @@ function cmdProject(argv, ctx) {
       values["instructions-file"],
       "instructions",
       stdinState,
+      ctx.cwd,
     );
 
     const projectPath = resolveProjectRoot(values.project, ctx.cwd);
@@ -1507,6 +1519,7 @@ function cmdProject(argv, ctx) {
       values["instructions-file"],
       "instructions",
       stdinState,
+      ctx.cwd,
     );
     if (instructions === undefined) {
       throw new CliError(
@@ -1667,10 +1680,26 @@ export function runCli(argv, options = {}) {
   }
 }
 
+function normalizePathForCompare(rawPath) {
+  let resolved;
+  try {
+    resolved =
+      typeof fs.realpathSync.native === "function"
+        ? fs.realpathSync.native(rawPath)
+        : fs.realpathSync(rawPath);
+  } catch {
+    resolved = path.resolve(rawPath);
+  }
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+
 function isDirectExecution() {
   if (!process.argv[1]) return false;
   try {
-    return fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url));
+    return (
+      normalizePathForCompare(process.argv[1]) ===
+      normalizePathForCompare(fileURLToPath(import.meta.url))
+    );
   } catch {
     return false;
   }

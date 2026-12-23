@@ -155,7 +155,7 @@ function isPathInside(childPath: string, parentPath: string): boolean {
   const resolvedParent = path.resolve(parentPath);
   if (resolvedChild === resolvedParent) return true;
   const rel = path.relative(resolvedParent, resolvedChild);
-  return rel !== "" && !rel.startsWith("..") && !path.isAbsolute(rel);
+  return rel !== "" && rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
 }
 
 export async function resolveWorkspaceContext(
@@ -184,7 +184,7 @@ export async function resolveWorkspaceContext(
     workspaceDirectory ?? workspace?.projectRootPath ?? fallbackCwd ?? null;
   let projectId: string | null = workspace?.projectId ?? null;
   let projectName: string | null = workspace
-    ? workspace.projectCustomName || workspace.projectDisplayName
+    ? workspace.projectCustomName || workspace.projectDisplayName || null
     : null;
   let projectRootPath: string | null = workspace?.projectRootPath ?? null;
   const workspaceName: string | null = workspace ? workspace.title || workspace.name : null;
@@ -198,7 +198,10 @@ export async function resolveWorkspaceContext(
       const matchedByCwd =
         !matchedById && cwd
           ? projectList.projects
-              .filter((project) => isPathInside(cwd!, project.projectRootPath))
+              .filter(
+                (project) =>
+                  Boolean(project.projectRootPath) && isPathInside(cwd!, project.projectRootPath),
+              )
               .sort((a, b) => b.projectRootPath.length - a.projectRootPath.length)[0]
           : undefined;
       const matched = matchedById ?? matchedByCwd;

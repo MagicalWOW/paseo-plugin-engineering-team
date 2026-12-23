@@ -1,8 +1,7 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { existsSync, readFileSync, statSync } from "node:fs";
-import { mkdtemp, realpath, rm } from "node:fs/promises";
-import { createRequire, syncBuiltinESMExports } from "node:module";
+import { mkdtemp, realpath, rm, unlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -11,11 +10,14 @@ import { getEngineersDir as getCliEngineersDir, runCli } from "../scripts/paseo-
 import { ensureDreamRecovered } from "../server/dreaming.ts";
 import { ensureJournalRecovered } from "../server/journal.ts";
 import { getGlobalKnowledgeRoot, getPluginDataDir } from "../server/knowledge.ts";
+import { serializeEngineerMarkdown } from "../server/markdown.ts";
 import { BUILTIN_SKILL_CREATOR_ID, ensureBuiltinSkillsSeeded } from "../server/skills.ts";
 import {
+  getEngineer,
   getEngineersDir as getStorageEngineersDir,
   invalidateEngineersCache,
-  saveEngineer,
+  isEngineersDirWatchDegraded,
+  listEngineers,
   startWatchingEngineersDir,
 } from "../server/storage.ts";
 import {
@@ -33,7 +35,6 @@ import {
   makeHookAgent,
 } from "./helpers/mock-paseo.mjs";
 
-const require = createRequire(import.meta.url);
 const PLUGIN_ROOT = path.resolve(import.meta.dirname, "..");
 const ENV_KEYS = ["PASEO_HOME", "PASEO_ENGINEERS_DIR", "PASEO_ENGINEERS_DATA_DIR"];
 
@@ -250,45 +251,61 @@ test("clean host startup on a fresh non-existent PASEO_HOME seeds skill-creator,
   }
 });
 
-test("fs.watch failures and watcher error events degrade gracefully without breaking startup or CRUD", async () => {
+test("fs.watch EMFILE and watcher errors invalidate cache and bypass stale reads until stop()", async () => {
   const env = await createTempEnv("paseo-eng-watch-err-");
-  const fsCjs = require("node:fs");
-  const origWatch = fsCjs.watch;
-  let cleanup = null;
+  const noop = { write: () => {} };
+  const extPath = path.join(env.engineersDir, "ext-eng.md");
+  let stop = null;
 
   try {
-    fsCjs.watch = () => {
-      throw Object.assign(new Error("simulated EMFILE"), { code: "EMFILE" });
-    };
-    syncBuiltinESMExports();
-
-    const server = createMockPluginServer();
-    const mock = createMockPaseo({});
-    const startCapture = await captureConsoleErrors(() => { cleanup = contribute(server); });
-    assert.match(startCapture.errors.flat().join(" "), /Could not watch engineers directory/);
-
-    await saveEngineer(makeEngineer({ slug: "watch-ok", name: "Watch OK" }));
-    const listed = await server.invokeRpc(listEngineersRpc, {}, { paseo: mock.paseo });
-    assert.deepEqual(listed.engineers.map((e) => e.slug), ["watch-ok"]);
-    await cleanup();
-    cleanup = null;
-
-    const fakeWatcher = Object.assign(new EventEmitter(), {
-      close() { throw new Error("close failure"); },
+    const startCapture = await captureConsoleErrors(() => {
+      stop = startWatchingEngineersDir({
+        watch: () => { throw Object.assign(new Error("simulated EMFILE"), { code: "EMFILE" }); },
+      });
     });
-    fsCjs.watch = () => fakeWatcher;
-    syncBuiltinESMExports();
+    assert.match(startCapture.errors.flat().join(" "), /Could not watch engineers directory/);
+    assert.equal(isEngineersDirWatchDegraded(env.engineersDir), true);
+    assert.deepEqual(await listEngineers(), []);
+    assert.equal(await getEngineer("ext-eng"), null);
 
-    const stop = startWatchingEngineersDir();
+    assert.equal(runCli(["create", "--name", "Ext Eng", "--goal", "v1", "--json"], { engineersDir: env.engineersDir, stdout: noop, stderr: noop }), 0);
+    assert.deepEqual((await listEngineers()).map((e) => [e.slug, e.goal]), [["ext-eng", "v1"]]);
+    assert.equal((await getEngineer("ext-eng"))?.goal, "v1");
+
+    await writeFile(extPath, serializeEngineerMarkdown(makeEngineer({ slug: "ext-eng", name: "Ext Eng", goal: "v2" })), "utf8");
+    assert.equal((await listEngineers())[0]?.goal, "v2");
+    assert.equal((await getEngineer("ext-eng"))?.goal, "v2");
+    stop();
+    stop = null;
+    assert.equal(isEngineersDirWatchDegraded(env.engineersDir), false);
+
+    let closed = false;
+    const fakeWatcher = Object.assign(new EventEmitter(), {
+      close() { closed = true; throw new Error("close failure"); },
+    });
+    stop = startWatchingEngineersDir({ watch: () => fakeWatcher });
+    assert.equal(isEngineersDirWatchDegraded(env.engineersDir), false);
+    assert.equal((await listEngineers())[0]?.goal, "v2");
+    assert.equal((await getEngineer("ext-eng"))?.goal, "v2");
+
     const errCapture = await captureConsoleErrors(() => {
       fakeWatcher.emit("error", new Error("runtime watch failure"));
     });
     assert.match(errCapture.errors.flat().join(" "), /Engineers directory watcher error/);
+    assert.equal(closed, true);
+    assert.equal(isEngineersDirWatchDegraded(env.engineersDir), true);
+
+    await writeFile(extPath, serializeEngineerMarkdown(makeEngineer({ slug: "ext-eng", name: "Ext Eng", goal: "v3" })), "utf8");
+    assert.equal((await listEngineers())[0]?.goal, "v3");
+    assert.equal((await getEngineer("ext-eng"))?.goal, "v3");
+    await unlink(extPath);
+    assert.deepEqual(await listEngineers(), []);
+    assert.equal(await getEngineer("ext-eng"), null);
     assert.doesNotThrow(() => stop());
+    stop = null;
+    assert.equal(isEngineersDirWatchDegraded(env.engineersDir), false);
   } finally {
-    if (cleanup) await cleanup();
-    fsCjs.watch = origWatch;
-    syncBuiltinESMExports();
+    if (stop) stop();
     await env.cleanup();
   }
 });

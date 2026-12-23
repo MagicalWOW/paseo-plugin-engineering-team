@@ -397,8 +397,8 @@ test("project-assignments.tsx omits removed default-switch copy, renders icon-on
     }
   });
 
-  const dialogFn = findFunctionDeclaration(sf, "ProjectAssignmentDialog");
-  assert.ok(dialogFn, "Expected ProjectAssignmentDialog()");
+  const dialogFn = findFunctionDeclaration(sf, "ProjectAssignmentEditor");
+  assert.ok(dialogFn, "Expected ProjectAssignmentEditor()");
 
   // Star toggle button is icon-only with accessibilityLabel and accessibilityState.
   let starButton = null;
@@ -475,7 +475,7 @@ test("project-assignments.tsx omits removed default-switch copy, renders icon-on
     assert.notEqual(
       callee,
       "saveProjectTeam.mutate",
-      "ProjectAssignmentDialog must use explicit saveProjectTeam.mutateAsync inside handleSave only",
+      "ProjectAssignmentEditor must use explicit saveProjectTeam.mutateAsync inside handleSave only",
     );
     if (callee === "saveProjectTeam.mutateAsync") {
       const start = node.getStart(sf);
@@ -517,26 +517,42 @@ test("project-assignments.tsx omits removed default-switch copy, renders icon-on
     "isDirty must compare draftConfig against syncedConfig when parseError develops after local edits",
   );
 
-  // Wrapped in TeamDialog with footer, suspended, and confirmation props.
+  // Inline editor (no TeamDialog): renders DiscardConfirmation inline and Back/Cancel call handleRequestClose.
   let teamDialogEl = null;
+  let discardConfirmationEl = null;
+  let backButtonEl = null;
+  let cancelButtonEl = null;
   visit(dialogFn, (node) => {
+    if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
+      const tag = getJsxTagName(node);
+      if (tag === "TeamDialog") teamDialogEl = node;
+      else if (tag === "DiscardConfirmation") discardConfirmationEl = node;
+      else if (tag === "Pressable") {
+        const a11y = getJsxAttr(node, "accessibilityLabel");
+        if (a11y?.initializer && ts.isStringLiteral(a11y.initializer) && a11y.initializer.text === "Back to projects") {
+          backButtonEl = node;
+        }
+      }
+    }
     if (
-      !teamDialogEl &&
-      (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) &&
-      getJsxTagName(node) === "TeamDialog"
+      ts.isJsxElement(node) &&
+      getJsxTagName(node.openingElement) === "Pressable" &&
+      node.getText(sf).includes("Cancel")
     ) {
-      teamDialogEl = node;
+      cancelButtonEl = node.openingElement;
     }
   });
-  assert.ok(teamDialogEl, "ProjectAssignmentDialog must render <TeamDialog>");
-  assert.ok(getJsxAttr(teamDialogEl, "footer"), "ProjectAssignmentDialog <TeamDialog> must pass footer");
-  assert.ok(
-    getJsxAttr(teamDialogEl, "suspended"),
-    "ProjectAssignmentDialog <TeamDialog> must pass suspended",
+  assert.equal(teamDialogEl, null, "ProjectAssignmentEditor must render inline without <TeamDialog>");
+  assert.ok(discardConfirmationEl, "ProjectAssignmentEditor must render inline <DiscardConfirmation>");
+  assert.equal(
+    getJsxAttr(backButtonEl, "onPress")?.initializer?.expression?.getText(sf) ?? null,
+    "handleRequestClose",
+    "Back to projects button must call handleRequestClose",
   );
-  assert.ok(
-    getJsxAttr(teamDialogEl, "confirmation"),
-    "ProjectAssignmentDialog <TeamDialog> must pass confirmation",
+  assert.equal(
+    getJsxAttr(cancelButtonEl, "onPress")?.initializer?.expression?.getText(sf) ?? null,
+    "handleRequestClose",
+    "Cancel button must call handleRequestClose",
   );
 });
 
@@ -1105,6 +1121,7 @@ test("journal-view.tsx diff and formatting helpers work cleanly (real transpiled
       Platform: { select: (obj) => obj.default ?? obj.ios },
       Pressable: "Pressable",
       StyleSheet: { create: (o) => o },
+      Switch: "Switch",
       Text: "Text",
       View: "View",
     },
@@ -1199,11 +1216,12 @@ test("project-assignments.tsx preserves memory/mute/skills flags across cloning,
       Platform: { select: (obj) => obj.default ?? obj.ios },
       Pressable: "Pressable",
       StyleSheet: { create: (o) => o },
+      Switch: "Switch",
       Text: "Text",
       View: "View",
     },
     "@getpaseo/plugin/client": { useProjects: () => [] },
-    "@getpaseo/plugin/client/ui": { Icon: "Icon", ProjectIcon: "ProjectIcon", ProviderIcon: "ProviderIcon", SettingsCard: "SettingsCard", SettingsSection: "SettingsSection", SettingsSwitch: "SettingsSwitch", TextInput: "TextInput", useToast: () => ({}) },
+    "@getpaseo/plugin/client/ui": { Icon: "Icon", ProjectIcon: "ProjectIcon", ProviderIcon: "ProviderIcon", ScrollView: "ScrollView", SettingsCard: "SettingsCard", SettingsSection: "SettingsSection", SettingsSwitch: "SettingsSwitch", TextInput: "TextInput", useToast: () => ({}) },
     "../shared/types": { isGlobalMemoryIncluded, isProjectMemoryEnabled, isProjectSkillsEnabled },
     "./host-data": { resolveEngineerModelSummary, useAgentProfiles: () => ({}), useEngineersList: () => ({}), useProjectsList: () => ({}), useProjectSummaries: () => ({}), useProjectTeam: () => ({}), useSaveProjectTeam: () => ({}) },
     "./knowledge-manager": { KnowledgeManagerDialog: "KnowledgeManagerDialog" },
@@ -1271,7 +1289,7 @@ test("project-assignments.tsx preserves memory/mute/skills flags across cloning,
   );
 
   // AST checks: handlers use cloneAssignment and stage via setDraftConfig only
-  const dialogFn = findFunctionDeclaration(sf, "ProjectAssignmentDialog");
+  const dialogFn = findFunctionDeclaration(sf, "ProjectAssignmentEditor");
   assert.ok(dialogFn);
   for (const fnName of ["handleToggleDefault", "handleInstructionsChange", "handleAssignmentFlagChange"]) {
     const fn = findFunctionDeclaration(dialogFn, fnName);
@@ -1388,70 +1406,34 @@ test("project-assignments, engineer-editor, knowledge-manager, and dream-setting
   const projText = projSf.getText(projSf);
   assert.equal(projText.includes("Mute Global Memory"), false, "Should not use negative 'Mute Global Memory' label");
   assert.equal(projText.includes("Use Global Memory"), false, "Should use 'Global Memory & Decisions' label");
-  assert.match(projText, /expandedKnowledgeSlugs[\s\S]{0,120}\(\) => new Set\(\)/);
-  assert.match(projText, /setExpandedKnowledgeSlugs\(new Set\(\)\)/);
+  assert.match(projText, /expandedSlugs[\s\S]{0,120}\(\) => new Set\(\)/);
+  assert.match(projText, /setExpandedSlugs\(new Set\(\)\)/);
   assert.match(projText, /isProjectMemoryEnabled\(assignment\)/);
   assert.match(projText, /isGlobalMemoryIncluded\(assignment\)/);
   assert.match(projText, /isProjectSkillsEnabled\(assignment\)/);
+  assert.match(projText, /visibleEngineers\.map/);
+  assert.equal(projText.includes("unassignedEngineers.map"), false, "Should render one unified engineer list");
 
-  let assignedSection = null;
-  let availableSection = null;
-  let projCollapsibleHeader = null;
+  let projDisclosureBtn = null;
   const projSwitches = new Map();
   visit(projSf, (node) => {
-    if (ts.isJsxElement(node) && getJsxTagName(node.openingElement) === "SettingsSection") {
-      const titleText = getStringAttr(projSf, node.openingElement, "title") ?? "";
-      if (titleText.includes("Assigned (${assignedEngineers.length})")) {
-        assignedSection = node;
-      } else if (titleText.includes("Available (${unassignedEngineers.length})")) {
-        availableSection = node;
-      }
-    }
     if (!ts.isJsxOpeningElement(node) && !ts.isJsxSelfClosingElement(node)) return;
     const tag = getJsxTagName(node);
-    if (tag === "CollapsibleSectionHeader") {
-      const title = getStringAttr(projSf, node, "title");
-      if (title === "Memory & Skills") projCollapsibleHeader = node;
+    if (tag === "Pressable") {
+      const a11yLabel = getStringAttr(projSf, node, "accessibilityLabel") ?? "";
+      if (a11yLabel.includes("Project settings for")) {
+        projDisclosureBtn = node;
+      }
     } else if (tag === "SettingsSwitch") {
       const label = getStringAttr(projSf, node, "label");
       if (label) projSwitches.set(label, node);
     }
   });
 
-  assert.ok(assignedSection, 'Expected <SettingsSection title={`Assigned (${assignedEngineers.length})`}>');
-  assert.ok(availableSection, 'Expected <SettingsSection title={`Available (${unassignedEngineers.length})`}>');
-  assert.ok(
-    assignedSection.getStart(projSf) < availableSection.getStart(projSf),
-    "Expected Assigned section before Available section",
-  );
-
-  const availableText = availableSection.getText(projSf);
-  assert.match(availableText, /unassignedEngineers\.map/);
-  assert.equal(availableText.includes("Manage Knowledge"), false);
-  assert.equal(availableText.includes("Memory & Skills"), false);
-  let availableSwitch = null;
-  const forbiddenInAvailable = [];
-  visit(availableSection, (node) => {
-    if (!ts.isJsxOpeningElement(node) && !ts.isJsxSelfClosingElement(node)) return;
-    const tag = getJsxTagName(node);
-    if (tag === "SettingsSwitch") {
-      availableSwitch = node;
-    } else if (
-      tag === "TextInput" ||
-      tag === "CollapsibleSectionHeader" ||
-      tag === "KnowledgeManagerDialog"
-    ) {
-      forbiddenInAvailable.push(tag);
-    }
-  });
-  assert.ok(availableSwitch, "Expected minimal <SettingsSwitch> in Available section");
-  assert.equal(getStringAttr(projSf, availableSwitch, "value"), "{false}");
-  assert.deepEqual(forbiddenInAvailable, [], `Unexpected controls inside Available section: ${forbiddenInAvailable.join(", ")}`);
-
-  assert.ok(projCollapsibleHeader, 'Expected <CollapsibleSectionHeader title="Memory & Skills" />');
+  assert.ok(projDisclosureBtn, 'Expected row disclosure <Pressable accessibilityLabel="Project settings for ..." />');
   assert.match(
-    getJsxAttr(projCollapsibleHeader, "expanded")?.getText(projSf) ?? "",
-    /isKnowledgeExpanded/,
+    getJsxAttr(projDisclosureBtn, "accessibilityState")?.getText(projSf) ?? "",
+    /expanded/,
   );
 
   const projMemorySwitch = projSwitches.get("Project Memory & Decisions");
@@ -1461,17 +1443,17 @@ test("project-assignments, engineer-editor, knowledge-manager, and dream-setting
   assert.ok(projSkillsSwitch, 'Expected <SettingsSwitch label="Project Skills" />');
   assert.ok(globalMemorySwitch, 'Expected <SettingsSwitch label="Global Memory & Decisions" />');
 
-  assert.match(getJsxAttr(projMemorySwitch, "value")?.getText(projSf) ?? "", /projectMemoryOn/);
+  assert.match(getJsxAttr(projMemorySwitch, "value")?.getText(projSf) ?? "", /isProjectMemoryEnabled\(assignment\)/);
   assert.match(
     getJsxAttr(projMemorySwitch, "onValueChange")?.getText(projSf) ?? "",
     /"projectMemoryEnabled",\s*nextVal/,
   );
-  assert.match(getJsxAttr(projSkillsSwitch, "value")?.getText(projSf) ?? "", /projectSkillsOn/);
+  assert.match(getJsxAttr(projSkillsSwitch, "value")?.getText(projSf) ?? "", /isProjectSkillsEnabled\(assignment\)/);
   assert.match(
     getJsxAttr(projSkillsSwitch, "onValueChange")?.getText(projSf) ?? "",
     /"projectSkillsEnabled",\s*nextVal/,
   );
-  assert.match(getJsxAttr(globalMemorySwitch, "value")?.getText(projSf) ?? "", /globalMemoryOn/);
+  assert.match(getJsxAttr(globalMemorySwitch, "value")?.getText(projSf) ?? "", /isGlobalMemoryIncluded\(assignment\)/);
   assert.match(
     getJsxAttr(globalMemorySwitch, "onValueChange")?.getText(projSf) ?? "",
     /"muteGlobalMemory",\s*!nextVal/,

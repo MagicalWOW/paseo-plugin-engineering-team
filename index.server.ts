@@ -82,10 +82,14 @@ import {
 } from "./server/knowledge";
 import { handleTurnMentions } from "./server/mentions";
 import {
+  clearAllPendingInlineContextState,
+  clearPendingInlineContextAgent,
+  deliverPendingInlineContextOnFirstTurn,
   dispatchTarget,
   extractAgentEngineerMetadata,
   findEngineerByHandle,
   listWorkspaceTeam,
+  markInlineContextDelivered,
   messageGuild,
   previewRoleContext,
   recordProviderAppendPromptSupport,
@@ -489,6 +493,9 @@ export default function contribute(server: PluginServerContext) {
           ...(parsed.data.inlineContextInjected !== undefined
             ? { inlineContextInjected: parsed.data.inlineContextInjected }
             : {}),
+          ...(parsed.data.pendingInlineContext !== undefined
+            ? { pendingInlineContext: parsed.data.pendingInlineContext }
+            : {}),
           ...(parsed.data.contextFingerprint !== undefined
             ? { contextFingerprint: parsed.data.contextFingerprint }
             : {}),
@@ -582,6 +589,24 @@ export default function contribute(server: PluginServerContext) {
             engineerMeta.engineerSlug,
             resolvedContext.contextFingerprint,
           ).catch(() => {});
+          if (engineerMeta.pendingInlineContext) {
+            markInlineContextDelivered(request.agentId);
+            // Never await setMetadata inside agent.open.before (would wait for open and time out).
+            void paseo.agents
+              .ref(request.agentId)
+              .setMetadata({
+                [ENGINEER_METADATA_KEY]: {
+                  engineerSlug: engineerMeta.engineerSlug,
+                  ...(engineerMeta.engineerName ? { engineerName: engineerMeta.engineerName } : {}),
+                  guilds: engineerMeta.guilds,
+                  ...(engineerMeta.projectId !== undefined ? { projectId: engineerMeta.projectId } : {}),
+                  inlineContextInjected: false,
+                  pendingInlineContext: false,
+                  contextFingerprint: resolvedContext.contextFingerprint,
+                },
+              })
+              .catch(() => {});
+          }
         }
       }
 
@@ -626,6 +651,7 @@ export default function contribute(server: PluginServerContext) {
 
   const removeArchiveAfterHook = server.addHook("agent.archive.after", async ({ agent }) => {
     if (agent.background || isDreamAgent(agent)) return;
+    clearPendingInlineContextAgent(agent.id);
     await Promise.all([
       pruneAgentTurns(agent.id).catch(() => {}),
       removeAgentContextFingerprint(agent.id).catch(() => {}),
@@ -637,6 +663,15 @@ export default function contribute(server: PluginServerContext) {
     "agent.turn.before",
     async (event, { paseo }) => {
       if (event.agent.background || isDreamAgent(event.agent)) return;
+      try {
+        await deliverPendingInlineContextOnFirstTurn(paseo, event.agent, event.turnId);
+      } catch (error) {
+        console.error(
+          "[paseo-engineers] Error delivering pending inline role context in agent.turn.before:",
+          error,
+        );
+      }
+
       try {
         const { targets } = await resolveEnabledMemoryTargetsForTurn(paseo, event.agent);
         if (targets.length > 0) {
@@ -698,6 +733,7 @@ export default function contribute(server: PluginServerContext) {
   return async () => {
     stopWatching();
     clearAllTurnBaselines();
+    clearAllPendingInlineContextState();
     if (lifecycleDebounceTimer) {
       clearTimeout(lifecycleDebounceTimer);
       lifecycleDebounceTimer = null;

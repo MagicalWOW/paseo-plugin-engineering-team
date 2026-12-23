@@ -37,12 +37,39 @@ import {
   resolveBoundWorkspace,
 } from "./project-binding";
 import {
+  INLINE_CONTEXT_PREFIX,
   aggregateAssignedGuilds,
   formatAttributedMessage,
 } from "./prompts";
-import { listEngineers, readProjectTeam } from "./storage";
+import { getEngineer, listEngineers, readProjectTeam } from "./storage";
 
+const MAX_DELIVERED_INLINE_CONTEXT_AGENTS = 2000;
 const providerAppendPromptSupport = new Map<string, boolean>();
+const inFlightStartOnlyByKey = new Map<string, Promise<StartOrMessageEngineerResult>>();
+const deliveredInlineContextAgents = new Set<string>();
+const inFlightPendingInlineContextAgents = new Set<string>();
+
+export function markInlineContextDelivered(agentId: string): void {
+  if (!agentId || deliveredInlineContextAgents.has(agentId)) return;
+  if (deliveredInlineContextAgents.size >= MAX_DELIVERED_INLINE_CONTEXT_AGENTS) {
+    const oldest = deliveredInlineContextAgents.values().next().value;
+    if (oldest !== undefined) {
+      deliveredInlineContextAgents.delete(oldest);
+    }
+  }
+  deliveredInlineContextAgents.add(agentId);
+}
+
+export function clearPendingInlineContextAgent(agentId: string): void {
+  if (!agentId) return;
+  deliveredInlineContextAgents.delete(agentId);
+  inFlightPendingInlineContextAgents.delete(agentId);
+}
+
+export function clearAllPendingInlineContextState(): void {
+  deliveredInlineContextAgents.clear();
+  inFlightPendingInlineContextAgents.clear();
+}
 
 export function recordProviderAppendPromptSupport(provider: string, supported: boolean): void {
   const normalized = provider.trim().toLowerCase();
@@ -115,6 +142,7 @@ export function extractAgentEngineerMetadata(agent: {
   guilds: string[];
   projectId?: string | null;
   inlineContextInjected?: boolean;
+  pendingInlineContext?: boolean;
   contextFingerprint?: string;
 } | null {
   const rawMeta = agent.metadata?.[ENGINEER_METADATA_KEY];
@@ -146,6 +174,7 @@ export function extractAgentEngineerMetadata(agent: {
     guilds: (parsedMeta?.success ? parsedMeta.data.guilds : undefined) ?? labelGuilds,
     projectId: parsedMeta?.success ? parsedMeta.data.projectId : undefined,
     inlineContextInjected: parsedMeta?.success ? parsedMeta.data.inlineContextInjected : undefined,
+    pendingInlineContext: parsedMeta?.success ? parsedMeta.data.pendingInlineContext : undefined,
     contextFingerprint: parsedMeta?.success ? parsedMeta.data.contextFingerprint : undefined,
   };
 }
@@ -444,10 +473,34 @@ export function findGuildByHandle(
   };
 }
 
+type ProviderSnapshotEntry = Awaited<
+  ReturnType<PaseoApi["providers"]["snapshot"]>
+>["entries"][number];
+
+type CatalogModelLike = {
+  id: string;
+  isDefault?: boolean;
+  isSelectable?: boolean;
+};
+
+function pickCatalogDefaultModelId(
+  models?: ReadonlyArray<CatalogModelLike> | null,
+): string | null {
+  if (!models || models.length === 0) return null;
+  const match = models.find(
+    (model) =>
+      model.isDefault === true &&
+      model.isSelectable !== false &&
+      Boolean(model.id?.trim()),
+  );
+  return match ? match.id.trim() : null;
+}
+
 export async function inferNeedsInlineContext(
   paseo: PaseoApi,
   rawProvider: string,
   cwd?: string | null,
+  preloadedSnapshotEntry?: Pick<ProviderSnapshotEntry, "source"> | null,
 ): Promise<boolean> {
   const normalized = rawProvider.trim().toLowerCase();
   if (!normalized) {
@@ -461,6 +514,10 @@ export async function inferNeedsInlineContext(
 
   if (normalized.includes("antigravity") || normalized.includes("acp")) {
     return true;
+  }
+
+  if (preloadedSnapshotEntry) {
+    return preloadedSnapshotEntry.source === "custom";
   }
 
   try {
@@ -481,6 +538,89 @@ function extractProviderId(spec?: string | null): string {
   if (!trimmed) return "";
   const slashIdx = trimmed.indexOf("/");
   return slashIdx > 0 ? trimmed.slice(0, slashIdx).trim() : trimmed;
+}
+
+async function resolveProviderModelSpec(
+  paseo: PaseoApi,
+  rawProvider: string,
+  rawModel: string | undefined,
+  cwd: string | null | undefined,
+  subjectLabel: string,
+): Promise<{
+  providerSpec: string;
+  providerId: string;
+  snapshotEntry?: ProviderSnapshotEntry;
+}> {
+  const cleanProvider = rawProvider.trim();
+  const cleanModel = rawModel?.trim() ?? "";
+
+  if (cleanModel) {
+    return {
+      providerSpec: formatProviderModelSpec(cleanProvider, cleanModel),
+      providerId: extractProviderId(cleanProvider),
+    };
+  }
+
+  const slashIdx = cleanProvider.indexOf("/");
+  if (slashIdx > 0 && slashIdx < cleanProvider.length - 1) {
+    return {
+      providerSpec: cleanProvider,
+      providerId: cleanProvider.slice(0, slashIdx).trim(),
+    };
+  }
+
+  const providerId = extractProviderId(cleanProvider);
+  const normalizedProvider = providerId.toLowerCase();
+  const listOptions = cwd ? { cwd } : undefined;
+
+  let snapshotEntry: ProviderSnapshotEntry | undefined;
+  let diagnosticDetail: string | null = null;
+
+  try {
+    const snapshot = await paseo.providers.snapshot(listOptions);
+    snapshotEntry = snapshot.entries.find(
+      (entry) => entry.provider.toLowerCase() === normalizedProvider,
+    );
+    const defaultFromSnapshot = pickCatalogDefaultModelId(snapshotEntry?.models);
+    if (defaultFromSnapshot) {
+      return {
+        providerSpec: formatProviderModelSpec(providerId, defaultFromSnapshot),
+        providerId,
+        snapshotEntry,
+      };
+    }
+    if (snapshotEntry?.error?.trim()) {
+      diagnosticDetail = snapshotEntry.error.trim();
+    }
+  } catch (error) {
+    diagnosticDetail = error instanceof Error ? error.message : String(error);
+  }
+
+  if (typeof paseo.providers?.listModels === "function") {
+    try {
+      const modelsResult = await paseo.providers.listModels(providerId, listOptions);
+      const defaultFromList = pickCatalogDefaultModelId(modelsResult?.models);
+      if (defaultFromList) {
+        return {
+          providerSpec: formatProviderModelSpec(providerId, defaultFromList),
+          providerId,
+          snapshotEntry,
+        };
+      }
+      if (modelsResult?.error?.trim()) {
+        diagnosticDetail = modelsResult.error.trim();
+      }
+    } catch (error) {
+      if (!diagnosticDetail) {
+        diagnosticDetail = error instanceof Error ? error.message : String(error);
+      }
+    }
+  }
+
+  const detailSuffix = diagnosticDetail ? ` (${diagnosticDetail})` : "";
+  throw new Error(
+    `${subjectLabel} uses provider "${providerId}" with no model selected, and the host catalog has no default model for "${providerId}"${detailSuffix}. Select an explicit model or choose a Paseo agent profile.`,
+  );
 }
 
 export interface PreviewRoleContextInput {
@@ -643,6 +783,14 @@ export async function resolveEngineerAgentConfig(
       );
     }
 
+    const { providerSpec, providerId, snapshotEntry } = await resolveProviderModelSpec(
+      paseo,
+      rawProvider,
+      profile.model,
+      cwd,
+      `Agent profile "${profile.name}" for Engineer "${engineer.name}" (@${engineer.slug})`,
+    );
+
     const mergedOptions: Record<string, unknown> = {
       ...(profile.featureValues ?? {}),
       ...(profile.options ?? {}),
@@ -650,15 +798,20 @@ export async function resolveEngineerAgentConfig(
     const hasOptions = Object.keys(mergedOptions).length > 0;
 
     const config: PaseoAgentConfig = {
-      provider: formatProviderModelSpec(rawProvider, profile.model),
+      provider: providerSpec,
       ...(profile.modeId ? { modeId: profile.modeId } : {}),
       ...(profile.thinkingOptionId ? { thinkingOptionId: profile.thinkingOptionId } : {}),
       ...(hasOptions ? { options: mergedOptions } : {}),
       ...(profile.systemPrompt ? { systemPrompt: profile.systemPrompt } : {}),
     };
 
-    const needsInlineContext = await inferNeedsInlineContext(paseo, rawProvider, cwd);
-    return { config, rawProvider, needsInlineContext };
+    const needsInlineContext = await inferNeedsInlineContext(
+      paseo,
+      providerId,
+      cwd,
+      snapshotEntry,
+    );
+    return { config, rawProvider: providerId, needsInlineContext };
   }
 
   const rawProvider = engineer.provider.trim();
@@ -668,9 +821,17 @@ export async function resolveEngineerAgentConfig(
     );
   }
 
+  const { providerSpec, providerId, snapshotEntry } = await resolveProviderModelSpec(
+    paseo,
+    rawProvider,
+    engineer.model,
+    cwd,
+    `Engineer "${engineer.name}" (@${engineer.slug})`,
+  );
+
   const hasOptions = Object.keys(engineer.providerOptions).length > 0;
   const config: PaseoAgentConfig = {
-    provider: formatProviderModelSpec(rawProvider, engineer.model),
+    provider: providerSpec,
     ...(engineer.modeId.trim() ? { modeId: engineer.modeId.trim() } : {}),
     ...(engineer.thinkingOptionId.trim()
       ? { thinkingOptionId: engineer.thinkingOptionId.trim() }
@@ -678,8 +839,13 @@ export async function resolveEngineerAgentConfig(
     ...(hasOptions ? { options: { ...engineer.providerOptions } } : {}),
   };
 
-  const needsInlineContext = await inferNeedsInlineContext(paseo, rawProvider, cwd);
-  return { config, rawProvider, needsInlineContext };
+  const needsInlineContext = await inferNeedsInlineContext(
+    paseo,
+    providerId,
+    cwd,
+    snapshotEntry,
+  );
+  return { config, rawProvider: providerId, needsInlineContext };
 }
 
 export type ActiveTurnBehaviorOption = "steer" | "queue" | "interrupt";
@@ -692,21 +858,29 @@ export interface StartOrMessageEngineerInput {
   fromLabel?: string | null;
   fromWorkspaceName?: string | null;
   forceNew?: boolean;
+  /**
+   * When true, ensure an active Engineer tab exists without sending any message:
+   * reuse an existing active tab without sending a check-in prompt, or start a
+   * fresh idle tab without injecting a synthetic initial message.
+   */
+  startOnly?: boolean;
   source?: "mention" | "slash" | "tool" | "ui";
   skipAgentId?: string | null;
   activeTurnBehavior?: ActiveTurnBehaviorOption;
   team?: WorkspaceTeamSnapshot;
 }
 
-export interface StartOrMessageEngineerResult {
-  action: "started" | "messaged";
+export interface StartOrMessageEngineerResult<
+  Action extends "started" | "messaged" | "existing" = "started" | "messaged" | "existing",
+> {
+  action: Action;
   agentId: string;
   engineerSlug: string;
   engineerName: string;
   workspaceId: string;
 }
 
-export async function startOrMessageEngineer(
+async function startOrMessageEngineerInternal(
   paseo: PaseoApi,
   input: StartOrMessageEngineerInput,
 ): Promise<StartOrMessageEngineerResult> {
@@ -737,9 +911,20 @@ export async function startOrMessageEngineer(
     : activeInstances;
 
   const trimmedMessage = input.message?.trim() ?? "";
+  const isStartOnly = input.startOnly === true && trimmedMessage.length === 0;
 
   if (!input.forceNew && candidateInstances.length > 0) {
     const targetInstance = candidateInstances[0]!;
+    if (isStartOnly) {
+      return {
+        action: "existing",
+        agentId: targetInstance.agentId,
+        engineerSlug: globalEngineer.slug,
+        engineerName: globalEngineer.name,
+        workspaceId: input.workspaceId,
+      };
+    }
+
     const rawText =
       trimmedMessage || `Checking in - you were called in this workspace as ${globalEngineer.name}.`;
     const formattedText = input.fromLabel
@@ -771,9 +956,11 @@ export async function startOrMessageEngineer(
     team.cwd,
   );
 
-  // Only resolve full context here for inline providers; native providers resolve in agent.open.before.
+  // Only resolve full context here for inline providers when we are actually sending an initial prompt.
+  // In startOnly mode without a user message, never fabricate a synthetic prompt.
   let inlineContextBlock: string | undefined;
   let inlineContextFingerprint: string | undefined;
+  const shouldInjectInlineContext = needsInlineContext && !isStartOnly;
 
   const formattedUserMessage = trimmedMessage
     ? input.fromLabel
@@ -786,7 +973,7 @@ export async function startOrMessageEngineer(
       : trimmedMessage
     : "";
 
-  if (needsInlineContext) {
+  if (shouldInjectInlineContext) {
     let verifiedProjectPath: string | null = null;
     try {
       const bound = await resolveBoundWorkspace(paseo, input.workspaceId, team.workspace);
@@ -818,20 +1005,24 @@ export async function startOrMessageEngineer(
     [ENGINEER_GUILDS_LABEL_KEY]: engineerGuildSlugs(globalEngineer).join(","),
   };
 
+  // Persist pendingInlineContext on every silent startOnly create so agent.open.before
+  // (which can run before agents.create resolves) clears it for native appendSystemPrompt
+  // providers while non-append providers deliver role context on the first user turn.
   const metadata: Record<string, JsonValue> = {
     [ENGINEER_METADATA_KEY]: {
       engineerSlug: globalEngineer.slug,
       engineerName: globalEngineer.name,
       guilds: globalEngineer.guilds,
       projectId: team.projectId,
-      inlineContextInjected: needsInlineContext,
-      ...(needsInlineContext && inlineContextFingerprint
+      inlineContextInjected: shouldInjectInlineContext,
+      ...(isStartOnly ? { pendingInlineContext: true } : {}),
+      ...(shouldInjectInlineContext && inlineContextFingerprint
         ? { contextFingerprint: inlineContextFingerprint }
         : {}),
     },
   };
 
-  const prompt: string | undefined = needsInlineContext
+  const prompt: string | undefined = shouldInjectInlineContext
     ? inlineContextBlock
     : formattedUserMessage || undefined;
 
@@ -843,7 +1034,7 @@ export async function startOrMessageEngineer(
     metadata,
   });
 
-  if (needsInlineContext && inlineContextFingerprint) {
+  if (shouldInjectInlineContext && inlineContextFingerprint) {
     await recordAgentContextFingerprint(
       created.id,
       globalEngineer.slug,
@@ -858,6 +1049,199 @@ export async function startOrMessageEngineer(
     engineerName: globalEngineer.name,
     workspaceId: input.workspaceId,
   };
+}
+
+export async function startOrMessageEngineer(
+  paseo: PaseoApi,
+  input: StartOrMessageEngineerInput & { startOnly?: false },
+): Promise<StartOrMessageEngineerResult<"started" | "messaged">>;
+export async function startOrMessageEngineer(
+  paseo: PaseoApi,
+  input: StartOrMessageEngineerInput,
+): Promise<StartOrMessageEngineerResult>;
+export async function startOrMessageEngineer(
+  paseo: PaseoApi,
+  input: StartOrMessageEngineerInput,
+): Promise<StartOrMessageEngineerResult> {
+  const isDedupableStartOnly =
+    input.startOnly === true &&
+    !input.forceNew &&
+    (input.message?.trim() ?? "").length === 0;
+
+  if (!isDedupableStartOnly) {
+    return startOrMessageEngineerInternal(paseo, input);
+  }
+
+  const normalizedHandle = slugify(input.engineerSlug.trim().replace(/^@+/, ""));
+  const dedupKey = normalizedHandle
+    ? `${input.workspaceId.trim()}::${normalizedHandle}`
+    : null;
+  if (!dedupKey) {
+    return startOrMessageEngineerInternal(paseo, input);
+  }
+
+  const existingPromise = inFlightStartOnlyByKey.get(dedupKey);
+  if (existingPromise) {
+    return existingPromise;
+  }
+
+  const promise = startOrMessageEngineerInternal(paseo, input).finally(() => {
+    if (inFlightStartOnlyByKey.get(dedupKey) === promise) {
+      inFlightStartOnlyByKey.delete(dedupKey);
+    }
+  });
+  inFlightStartOnlyByKey.set(dedupKey, promise);
+  return promise;
+}
+
+/**
+ * For sessions created with `startOnly: true` on providers that lack native
+ * `appendSystemPrompt` support, deliver the canonical inline role context once
+ * on the first user turn (steering the active turn without fabricating a turn
+ * at startup).
+ */
+export async function deliverPendingInlineContextOnFirstTurn(
+  paseo: PaseoApi,
+  agent: PluginHookAgent,
+  turnId: string | null,
+): Promise<boolean> {
+  if (agent.background || isDreamAgent(agent) || !agent.workspaceId) {
+    return false;
+  }
+  if (
+    deliveredInlineContextAgents.has(agent.id) ||
+    inFlightPendingInlineContextAgents.has(agent.id)
+  ) {
+    return false;
+  }
+
+  const engineerMeta = extractAgentEngineerMetadata({ metadata: agent.metadata });
+  if (!engineerMeta?.pendingInlineContext) {
+    return false;
+  }
+
+  if (engineerMeta.inlineContextInjected) {
+    markInlineContextDelivered(agent.id);
+    return false;
+  }
+
+  inFlightPendingInlineContextAgents.add(agent.id);
+  try {
+    // Re-check in case agent.open.before natively injected concurrently before we entered.
+    if (deliveredInlineContextAgents.has(agent.id)) {
+      return false;
+    }
+
+    // If the user's first prompt already included an inline context block, don't duplicate it.
+    if (turnId) {
+      const timeline = await paseo.agents
+        .ref(agent.id)
+        .timeline.refetch({ direction: "tail", limit: 1, wholeTurns: true })
+        .catch(() => null);
+      const userEntry = timeline?.entries.find(
+        (entry) => entry.turnId === turnId && entry.item.type === "user_message",
+      );
+      if (
+        userEntry &&
+        userEntry.item.type === "user_message" &&
+        userEntry.item.text.includes(INLINE_CONTEXT_PREFIX)
+      ) {
+        markInlineContextDelivered(agent.id);
+        await paseo.agents
+          .ref(agent.id)
+          .setMetadata({
+            [ENGINEER_METADATA_KEY]: {
+              engineerSlug: engineerMeta.engineerSlug,
+              ...(engineerMeta.engineerName ? { engineerName: engineerMeta.engineerName } : {}),
+              guilds: engineerMeta.guilds,
+              ...(engineerMeta.projectId !== undefined ? { projectId: engineerMeta.projectId } : {}),
+              inlineContextInjected: true,
+              pendingInlineContext: false,
+              ...(engineerMeta.contextFingerprint
+                ? { contextFingerprint: engineerMeta.contextFingerprint }
+                : {}),
+            },
+          })
+          .catch(() => {});
+        return false;
+      }
+    }
+
+    const team = await listWorkspaceTeam(paseo, agent.workspaceId, agent.cwd).catch(() => null);
+    const boundWorkspace = await resolveBoundWorkspace(
+      paseo,
+      agent.workspaceId,
+      team?.workspace,
+    ).catch(() => null);
+
+    const assignedEntry = team
+      ? findEngineerByHandle(team.assigned, engineerMeta.engineerSlug)
+      : null;
+    const engineer =
+      assignedEntry?.engineer ?? (await getEngineer(engineerMeta.engineerSlug).catch(() => null));
+    if (!engineer) {
+      clearPendingInlineContextAgent(agent.id);
+      return false;
+    }
+
+    const verifiedAssigned = Boolean(assignedEntry && boundWorkspace);
+    const resolvedContext = await resolveEngineerContext({
+      paseo,
+      engineer,
+      assigned: team?.assigned ?? [],
+      assignment:
+        assignedEntry && team
+          ? (team.assignments[engineer.slug] ?? {
+              instructions: assignedEntry.projectInstructions ?? "",
+            })
+          : null,
+      projectPath: verifiedAssigned ? boundWorkspace!.projectPath : null,
+      projectName: team?.projectName ?? boundWorkspace?.projectName ?? null,
+      isAssignedEngineer: verifiedAssigned,
+    });
+
+    const contextBlock = resolvedContext.buildInlinePrompt();
+    if (!contextBlock) {
+      markInlineContextDelivered(agent.id);
+      return false;
+    }
+
+    if (deliveredInlineContextAgents.has(agent.id)) {
+      return false;
+    }
+
+    await paseo.agents.ref(agent.id).send(contextBlock, {
+      activeTurnBehavior: "steer",
+    });
+
+    markInlineContextDelivered(agent.id);
+
+    await Promise.all([
+      recordAgentContextFingerprint(
+        agent.id,
+        engineer.slug,
+        resolvedContext.contextFingerprint,
+      ).catch(() => {}),
+      paseo.agents
+        .ref(agent.id)
+        .setMetadata({
+          [ENGINEER_METADATA_KEY]: {
+            engineerSlug: engineer.slug,
+            engineerName: engineer.name,
+            guilds: engineer.guilds,
+            ...(engineerMeta.projectId !== undefined ? { projectId: engineerMeta.projectId } : {}),
+            inlineContextInjected: true,
+            pendingInlineContext: false,
+            contextFingerprint: resolvedContext.contextFingerprint,
+          },
+        })
+        .catch(() => {}),
+    ]);
+
+    return true;
+  } finally {
+    inFlightPendingInlineContextAgents.delete(agent.id);
+  }
 }
 
 export interface MessageGuildInput {
@@ -1044,7 +1428,7 @@ export async function dispatchTarget(
       engineerSlug: result.engineerSlug,
       engineerName: result.engineerName,
       agentId: result.agentId,
-      action: result.action,
+      action: result.action === "started" ? "started" : "messaged",
     };
     return {
       deliveries: [delivery],

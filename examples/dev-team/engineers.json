@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "engineers": {
+    "code-optimizer": {
+      "instructions": "Run the project typecheck and tests after any direct edits. Report file, line, severity, and concrete fix for read-only reviews."
+    },
+    "dev-orchestrator": {
+      "instructions": "Keep each shared file owned by one Engineer at a time when running tracks in parallel. Verify checks pass before reporting completion.",
+      "default": true
+    },
+    "documentor": {
+      "instructions": "Keep README and user guides aligned with shipped commands, UI labels, and configuration paths. Verify copyable examples before finishing."
+    },
+    "general-developer": {
+      "instructions": "Follow existing code conventions and run the project's lint, typecheck, and test commands before handing off."
+    },
+    "product-owner": {
+      "instructions": "Define user-facing acceptance criteria and non-goals before implementation starts. Hand off refined tasks to @dev-orchestrator."
+    },
+    "skills-developer": {
+      "instructions": "Write agent skills from the external user's perspective, test every command against the real product, and escalate product friction to @product-owner or @dev-orchestrator."
+    },
+    "software-architect": {
+      "instructions": "Review design changes for simplicity, runtime performance, and clear module boundaries before major implementation work begins."
+    },
+    "team-coach": {
+      "instructions": "Run a brief retrospective after major milestones and propose numbered updates to AGENTS.md or role instructions for human approval."
+    },
+    "test-architect": {
+      "instructions": "Write focused unit and integration tests for new behavior and bug fixes. Keep failing regression tests intact when a real bug is exposed."
+    }
+  }
+}

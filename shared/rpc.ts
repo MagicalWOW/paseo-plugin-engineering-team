@@ -124,10 +124,11 @@ export const startOrMessageEngineerRpc = defineRpc({
     fromAgentId: z.string().optional(),
     fromLabel: z.string().optional(),
     forceNew: z.boolean().optional(),
+    startOnly: z.boolean().optional(),
     source: z.enum(["mention", "slash", "tool", "ui"]).optional(),
   }),
   output: z.object({
-    action: z.enum(["started", "messaged"]),
+    action: z.enum(["started", "messaged", "existing"]),
     agentId: z.string(),
     engineerSlug: z.string(),
     engineerName: z.string(),

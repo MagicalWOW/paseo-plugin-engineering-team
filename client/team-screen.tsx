@@ -8,7 +8,7 @@ import {
   TextInput,
   useToast,
 } from "@getpaseo/plugin/client/ui";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Pressable,
@@ -34,7 +34,7 @@ import {
 } from "./host-data";
 import { KnowledgeManager } from "./knowledge-manager";
 import {
-  ProjectAssignmentDialog,
+  ProjectAssignmentEditor,
   ProjectAssignmentsList,
 } from "./project-assignments";
 import { shouldUseWideTeamDialog } from "./team-dialog";
@@ -63,6 +63,7 @@ export function TeamScreen({ theme, host, layout, params }: PluginScreenProps) {
     const trimmed = params.projectPath?.trim() ?? "";
     return params.tab === "projects" && trimmed.length > 0 ? trimmed : null;
   });
+  const projectNavigationBlocked = useRef(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedGuild, setSelectedGuild] = useState<string | null>(null);
   const [editorOpen, setEditorOpen] = useState(false);
@@ -74,6 +75,10 @@ export function TeamScreen({ theme, host, layout, params }: PluginScreenProps) {
   useEffect(() => {
     const trimmedProjectPath = params.projectPath?.trim() ?? "";
     const resolvedTab = resolveTabParam(params.tab);
+    if (resolvedTab && projectNavigationBlocked.current) {
+      toast.error("Finish editing the project team before navigating away.");
+      return;
+    }
     if (resolvedTab === "projects") {
       setActiveTab("projects");
       if (trimmedProjectPath) {
@@ -189,12 +194,12 @@ export function TeamScreen({ theme, host, layout, params }: PluginScreenProps) {
 
   const hasWideOverlayOpen =
     shouldUseWideTeamDialog(layout.compact, layout.platform) &&
-    (editorOpen || selectedProjectPath !== null);
+    editorOpen;
 
   return (
     <View style={[styles.screen, { backgroundColor: theme.colors.surface0 }]}>
       <View
-        style={styles.scrollWrapper}
+        style={[styles.scrollWrapper, selectedProjectPath ? styles.hidden : null]}
         pointerEvents={hasWideOverlayOpen ? "none" : "auto"}
         aria-hidden={hasWideOverlayOpen}
         accessibilityElementsHidden={hasWideOverlayOpen}
@@ -824,14 +829,18 @@ export function TeamScreen({ theme, host, layout, params }: PluginScreenProps) {
       </Modal>
 
       {selectedProjectPath ? (
-        <ProjectAssignmentDialog
+        <ProjectAssignmentEditor
           key={selectedProjectPath}
           projectPath={selectedProjectPath}
-          open
           suspended={editorOpen}
-          onClose={() => setSelectedProjectPath(null)}
+          onNavigationBlockedChange={(blocked) => {
+            projectNavigationBlocked.current = blocked;
+          }}
+          onClose={() => {
+            projectNavigationBlocked.current = false;
+            setSelectedProjectPath(null);
+          }}
           onCreateEngineer={openCreateModal}
-          onEditEngineer={openEditModal}
           theme={theme}
           host={host}
           layout={layout}
@@ -859,6 +868,7 @@ const styles = StyleSheet.create({
   screen: {
     flex: 1,
   },
+  hidden: { display: "none" },
   scrollWrapper: {
     flex: 1,
   },

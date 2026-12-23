@@ -24,15 +24,40 @@ Check that `paseo-engineers` shows **running**. Allow the plugin in your client 
 
 You can also use `/engineer reviewer` or the workspace team panel. Short commands such as `/reviewer` are available when the name is free. To reach several active Engineers together, group them into a guild and send a message such as `/guild qa Check the release candidate`.
 
-## Memory and skills
+## Build a project team
 
-Each Engineer can keep notes in `memory.md` and record decisions in `decisions.md`. Keep each active file within 200 lines and 24,000 bytes. Use `/dream` in an Engineer tab to consolidate project notes, or `/dream global` for global notes. Dreaming runs a helper agent and may incur provider charges. Review changes in the journal.
+The [example team](examples/README.md) contains nine roles adapted from a working development team. Each includes a goal, responsibilities, success criteria and guidance on when to call it. Choose your own model or Agent Profile for each role.
+
+Start small. For a bug fix, ask a [General Developer](examples/dev-team/engineers/general-developer.md) to reproduce and fix the issue, then have a [Test Architect](examples/dev-team/engineers/test-architect.md) check the regression. For a larger feature, add a [Product Owner](examples/dev-team/engineers/product-owner.md) to define acceptance criteria and a [Dev Orchestrator](examples/dev-team/engineers/dev-orchestrator.md) to coordinate the work.
+
+Open **Engineering Team → Projects** and select a project. Switch on the Engineers you want, then open a row to set project instructions and choose which memory and skills it can use. Star one Engineer to make it the default for new workspaces. Choose **Save changes**.
+
+![A project roster with assignment switches and one Engineer’s settings open inline](assets/project-assignments.png)
+
+In a workspace, open **Engineers** above the message box. Filter by guild, switch to an open tab, or start an Engineer without sending a message. Use the main composer for requests such as `@test-architect Check the search regression`. The workspace team panel also supports direct messages.
+
+Providers that support system instructions receive the role when the tab opens. For other providers, the plugin sends the role as a follow-up to your first message. If the provider queues messages, it may answer before it receives the role.
+
+![The Engineers menu with guild filters, open tabs and Start actions](assets/engineer-switcher.png)
+
+## How Engineers remember
+
+An Engineer can maintain its own notes while it works. A new session receives the enabled notes and decisions for that role. The previous chat can stay closed.
+
+| Scope | What the Engineer keeps | Example for a Test Architect |
+| --- | --- | --- |
+| Global | Techniques that apply across projects on this host | Use a controllable clock to test retry delays. |
+| Project | Local conventions, decisions and their rationale | This app must work offline, so test search with the network disabled. |
+
+Project guidance takes precedence when the two disagree. Engineers are instructed to put uncertain cases in project memory and keep global notes reusable. You can mute global memory for a project or turn off project memory without deleting the files.
+
+Each scope has a `memory.md` for facts and a `decisions.md` for choices and their rationale. If either exceeds 200 lines or 24,000 bytes after a turn, the plugin can start a helper agent to consolidate it. Run `/dream` for the project or `/dream global` for the global scope. Review changes in the journal. The helper uses a configured model and may incur charges.
 
 Use `/learn` to capture a repeatable workflow as a skill. Project skills take precedence over Engineer global skills, then shared skills. Agent-created shared skills require activation under **Skills & Dreaming**. The plugin seeds an editable shared `skill-creator` once and preserves local edits. Start a fresh tab to pick up changed context.
 
 ## Storage and privacy
 
-Global data is stored on the daemon host:
+The daemon stores global data on its host.
 
 | What | Location |
 | --- | --- |
@@ -43,7 +68,7 @@ Global data is stored on the daemon host:
 
 Set `PASEO_ENGINEERS_DIR` to use a different Engineers directory, `PASEO_HOME` to move the base Paseo directory, or `PASEO_ENGINEERS_DATA_DIR` for the operational data directory.
 
-Project data lives in the repository:
+Project data lives in the repository.
 
 | What | Location |
 | --- | --- |
@@ -68,12 +93,12 @@ See the [CLI reference](skills/paseo-engineers/references/cli-reference.md). For
 
 ## Development
 
-Use Node.js 24 or 26 for development. Run `npm ci --ignore-scripts` and `./bin/check` in a checkout. Test plugin changes on a separate daemon with sample data.
+Use Node.js 24 or 26 for development. Checks run locally. Run `npm ci --ignore-scripts` and `./bin/check` in a checkout. Test plugin changes on a separate daemon with sample data.
 
 ## Releases
 
 This project ships from GitHub. Keep `"private": true` in `package.json` to prevent accidental npm publication. For a tagged release, update the package version and lockfile together, then run `./bin/deploy --dry-run` on the merged main branch before `./bin/deploy`.
 
-For each [directory submission](https://github.com/getpaseo/plugins/issues/new?template=submit-plugin.yml), use **Paseo Engineers** as the title, the [repository URL](https://github.com/MagicalWOW/paseo-plugin-engineering-team) and tested commit or tag as the source, and **Orchestration** and **Workspaces** as categories. Keep the English screenshot and [listing](OVERVIEW.md) current. [Paseo reviews each Git update](https://paseo.sh/docs/plugins/publishing) separately.
+For each [directory submission](https://github.com/getpaseo/plugins/issues/new?template=submit-plugin.yml), use **Paseo Engineers** as the title, the [repository URL](https://github.com/MagicalWOW/paseo-plugin-engineering-team) and tested commit or tag as the source, and **Orchestration** and **Workspaces** as categories. Keep the English screenshots and [listing](OVERVIEW.md) current. [Paseo reviews each Git update](https://paseo.sh/docs/plugins/publishing) separately.
 
 [MIT license](LICENSE)

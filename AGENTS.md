@@ -9,10 +9,11 @@ Open-source Paseo plugin (`paseo-engineers`) with a companion CLI (`scripts/pase
 - `index.server.ts`, `server/` - daemon runtime (use `server.addHook`, never deprecated `on`/`before`).
 - `shared/` - runtime-agnostic Zod contracts and types.
 - `tests/` - Node test suite (covers plugin behavior, CLI, and directory publishing invariants).
-- `bin/`, `.githooks/`, `paseo.json`, `.github/workflows/ci.yml` - verification, merge, release, and CI scripts.
+- `bin/`, `.githooks/`, `paseo.json` - local checks, merge and release scripts.
 
 ## Rules
 
+- Run checks locally with `./bin/check`. Keep this repository free of GitHub Actions workflows.
 - Keep runtime boundaries strict (`client/`, `server/`, `shared/`) and host-provided packages in `devDependencies`.
 - Keep `OVERVIEW.md` free of install commands (`paseo plugin add`, `npm install`, `npm i`).
 - Keep `.paseo/` gitignored and untracked in this public repository.

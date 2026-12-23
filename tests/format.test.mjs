@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdtemp, readFile, rm, symlink } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -928,4 +928,44 @@ test("malformed memory/skills booleans and _shared engineer slug are rejected", 
     () => parseProjectTeam('{"version":1,"engineers":{"_shared":{"instructions":""}}}'),
     /Invalid engineer slug/,
   );
+});
+
+test("examples/dev-team ships 9 portable role markdown files matching engineers.json", async () => {
+  const exampleDir = path.resolve(import.meta.dirname, "../examples/dev-team");
+  const engineersDir = path.join(exampleDir, "engineers");
+  const files = (await readdir(engineersDir)).filter((name) => name.endsWith(".md")).sort();
+  assert.equal(files.length, 9);
+
+  const slugs = [];
+  for (const file of files) {
+    const stem = file.slice(0, -3);
+    const raw = await readFile(path.join(engineersDir, file), "utf8");
+    const parsed = parseCanonicalMarkdown(raw, stem);
+    assert.equal(parsed.slug, stem);
+    assert.ok(parsed.name.trim().length > 0, `${file} must define a name`);
+    assert.ok(parsed.guilds.length > 0, `${file} must define at least one guild`);
+    assert.ok(parsed.goal.trim().length > 0, `${file} must define a goal`);
+    assert.ok(parsed.jobDescription.trim().length > 0, `${file} must define a job description`);
+    assert.equal(parsed.modelConfigMode, "custom", `${file} must use custom mode`);
+    assert.equal(parsed.agentProfileId, "", `${file} must not pin an agentProfileId`);
+    assert.equal(parsed.provider, "", `${file} must not pin a provider`);
+    assert.equal(parsed.model, "", `${file} must not pin a model`);
+    assert.equal(parsed.modeId, "", `${file} must not pin a modeId`);
+    assert.equal(parsed.thinkingOptionId, "", `${file} must not pin a thinkingOptionId`);
+    assert.deepEqual(parsed.providerOptions, {}, `${file} must not pin providerOptions`);
+    assert.equal(parsed.globalMemoryEnabled, undefined, `${file} must leave globalMemoryEnabled unset`);
+    assert.equal(parsed.globalSkillsEnabled, undefined, `${file} must leave globalSkillsEnabled unset`);
+    slugs.push(parsed.slug);
+  }
+
+  const team = parseProjectTeam(await readFile(path.join(exampleDir, "engineers.json"), "utf8"));
+  assert.equal(team.version, 1);
+  assert.deepEqual(Object.keys(team.engineers).sort(), slugs.sort());
+  for (const [slug, cfg] of Object.entries(team.engineers)) {
+    assert.ok(cfg.instructions.trim().length > 0, `engineers.json entry "${slug}" needs instructions`);
+  }
+  const defaults = Object.entries(team.engineers)
+    .filter(([, cfg]) => cfg.default === true)
+    .map(([slug]) => slug);
+  assert.deepEqual(defaults, ["dev-orchestrator"]);
 });

@@ -7,6 +7,12 @@ import {
   teamChangedSubscription,
 } from "../shared/rpc.ts";
 import { ENGINEER_METADATA_KEY } from "../shared/types.ts";
+import {
+  clearAllPendingInlineContextState,
+  deliverPendingInlineContextOnFirstTurn,
+  recordProviderAppendPromptSupport,
+  startOrMessageEngineer,
+} from "../server/orchestrator.ts";
 import { createEngineerTools } from "../server/tools.ts";
 import { emitTeamChange, saveEngineer, writeProjectTeam } from "../server/storage.ts";
 import {
@@ -1196,6 +1202,227 @@ test("messaging tools reject queue in schema, describe steering defaults, and co
       }
     }
   } finally {
+    await env.cleanup();
+  }
+});
+
+test("startOnly first-user-turn inline role context covers known inline, unknown non-native, native override, pre-injected prompt, archive, and teardown", async () => {
+  const env = await createTempEnv("paseo-engineers-first-turn-");
+  const server = createMockPluginServer();
+  const cleanup = contribute(server);
+  let cleanedUp = false;
+
+  try {
+    recordProviderAppendPromptSupport("synth-hook-inline", false);
+    const engineers = [
+      makeEngineer({ slug: "be", name: "Backend", provider: "synth-hook-inline" }),
+      makeEngineer({ slug: "unk", name: "Mystery", provider: "synth-mystery-provider" }),
+      makeEngineer({ slug: "nat", name: "Native", provider: "synth-guessed-acp" }),
+      makeEngineer({ slug: "pre", name: "PreInjected", provider: "synth-hook-inline" }),
+    ];
+    await Promise.all(engineers.map((eng) => saveEngineer(eng)));
+    await writeProjectTeam(env.projectDir, {
+      version: 1,
+      engineers: {
+        be: { instructions: "Rule BE" },
+        unk: { instructions: "Rule UNK" },
+        nat: { instructions: "Rule NAT" },
+        pre: { instructions: "Rule PRE" },
+      },
+    });
+
+    const ws = makeWorkspace({ id: "ws_first", projectId: "prj_first", projectRootPath: env.projectDir });
+    const timelines = new Map();
+    let hangSetMetadata = false;
+    const mock = createMockPaseo({
+      workspaces: [ws],
+      onTimelineRefetch: (agentId) => ({ entries: timelines.get(agentId) ?? [] }),
+      onAgentSetMetadata: () => (hangSetMetadata ? new Promise(() => {}) : undefined),
+    });
+
+    const openReq = (agentId, provider, metadata, appendSystemPrompt) => ({
+      request: {
+        agentId,
+        workspaceId: "ws_first",
+        provider,
+        cwd: env.projectDir,
+        reason: "create",
+        purpose: "interactive",
+        background: false,
+        labels: {},
+        metadata,
+        capabilities: { tools: true, disabledTools: [], appendSystemPrompt, mcpServers: false },
+        tools: [],
+      },
+    });
+
+    // 1. Known inline provider: delivers once on first user turn via steer send.
+    const beRes = await startOrMessageEngineer(mock.paseo, {
+      workspaceId: "ws_first",
+      engineerSlug: "be",
+      startOnly: true,
+      source: "ui",
+    });
+    const beCreate = mock.calls.agentsCreate.at(-1);
+    assert.equal(beCreate.prompt, undefined);
+    assert.equal(beCreate.metadata[ENGINEER_METADATA_KEY].inlineContextInjected, false);
+    assert.equal(beCreate.metadata[ENGINEER_METADATA_KEY].pendingInlineContext, true);
+
+    const beOpen = await server.invokeHook(
+      "agent.open.before",
+      openReq(beRes.agentId, "synth-hook-inline", beCreate.metadata, false),
+      { paseo: mock.paseo },
+    );
+    assert.equal(beOpen?.appendSystemPrompt, undefined);
+
+    timelines.set(beRes.agentId, [{ turnId: "t1", item: { type: "user_message", text: "Build API" } }]);
+    await server.invokeHook(
+      "agent.turn.before",
+      { agent: makeHookAgent({ id: beRes.agentId, workspaceId: "ws_first", cwd: env.projectDir, metadata: beCreate.metadata }), turnId: "t1" },
+      { paseo: mock.paseo },
+    );
+    assert.equal(mock.calls.agentsSend.length, 1);
+    assert.equal(mock.calls.agentsSend[0].agentId, beRes.agentId);
+    assert.equal(mock.calls.agentsSend[0].options.activeTurnBehavior, "steer");
+    assert.match(mock.calls.agentsSend[0].text, /\[Engineering Team Context\][\s\S]*Backend[\s\S]*Rule BE[\s\S]*\[\/Engineering Team Context\]/);
+    const beMeta = mock.calls.agentsSetMetadata.findLast((c) => c.agentId === beRes.agentId)?.metadata[ENGINEER_METADATA_KEY];
+    assert.equal(beMeta.inlineContextInjected, true);
+    assert.equal(beMeta.pendingInlineContext, false);
+    assert.ok(beMeta.contextFingerprint);
+
+    await server.invokeHook(
+      "agent.turn.before",
+      { agent: makeHookAgent({ id: beRes.agentId, workspaceId: "ws_first", cwd: env.projectDir, metadata: beCreate.metadata }), turnId: "t2" },
+      { paseo: mock.paseo },
+    );
+    assert.equal(mock.calls.agentsSend.length, 1);
+
+    // 2. Unknown provider lacking appendSystemPrompt: startOnly persists pendingInlineContext so agent.open.before races stay safe.
+    const unkRes = await startOrMessageEngineer(mock.paseo, {
+      workspaceId: "ws_first",
+      engineerSlug: "unk",
+      startOnly: true,
+      source: "ui",
+    });
+    const unkCreate = mock.calls.agentsCreate.at(-1);
+    assert.equal(unkCreate.metadata[ENGINEER_METADATA_KEY].inlineContextInjected, false);
+    assert.equal(unkCreate.metadata[ENGINEER_METADATA_KEY].pendingInlineContext, true);
+
+    const unkOpen = await server.invokeHook(
+      "agent.open.before",
+      openReq(unkRes.agentId, "synth-mystery-provider", unkCreate.metadata, false),
+      { paseo: mock.paseo },
+    );
+    assert.equal(unkOpen?.appendSystemPrompt, undefined);
+    assert.equal(
+      mock.calls.agentsSetMetadata.filter((c) => c.agentId === unkRes.agentId).length,
+      0,
+    );
+
+    hangSetMetadata = false;
+    await server.invokeHook(
+      "agent.turn.before",
+      { agent: makeHookAgent({ id: unkRes.agentId, workspaceId: "ws_first", cwd: env.projectDir, metadata: unkCreate.metadata }), turnId: "t1" },
+      { paseo: mock.paseo },
+    );
+    assert.equal(mock.calls.agentsSend.length, 2);
+    assert.equal(mock.calls.agentsSend[1].agentId, unkRes.agentId);
+    assert.equal(mock.calls.agentsSend[1].options.activeTurnBehavior, "steer");
+    assert.match(mock.calls.agentsSend[1].text, /Rule UNK/);
+    const unkDoneMeta = mock.calls.agentsSetMetadata.findLast((c) => c.agentId === unkRes.agentId)?.metadata[ENGINEER_METADATA_KEY];
+    assert.equal(unkDoneMeta.inlineContextInjected, true);
+    assert.equal(unkDoneMeta.pendingInlineContext, false);
+
+    // 3. Heuristic-inline provider turning out native: injects appendSystemPrompt, clears pending without awaiting, skips turn steer.
+    const natRes = await startOrMessageEngineer(mock.paseo, {
+      workspaceId: "ws_first",
+      engineerSlug: "nat",
+      startOnly: true,
+      source: "ui",
+    });
+    const natCreate = mock.calls.agentsCreate.at(-1);
+    assert.equal(natCreate.metadata[ENGINEER_METADATA_KEY].pendingInlineContext, true);
+
+    hangSetMetadata = true;
+    const natOpen = await server.invokeHook(
+      "agent.open.before",
+      openReq(natRes.agentId, "synth-guessed-acp", natCreate.metadata, true),
+      { paseo: mock.paseo },
+    );
+    assert.match((natOpen?.appendSystemPrompt ?? []).join("\n"), /Rule NAT/);
+    const natOpenMeta = mock.calls.agentsSetMetadata.findLast((c) => c.agentId === natRes.agentId)?.metadata[ENGINEER_METADATA_KEY];
+    assert.equal(natOpenMeta.inlineContextInjected, false);
+    assert.equal(natOpenMeta.pendingInlineContext, false);
+
+    hangSetMetadata = false;
+    await server.invokeHook(
+      "agent.turn.before",
+      { agent: makeHookAgent({ id: natRes.agentId, workspaceId: "ws_first", cwd: env.projectDir, metadata: natCreate.metadata }), turnId: "t1" },
+      { paseo: mock.paseo },
+    );
+    assert.equal(mock.calls.agentsSend.length, 2);
+
+    // 4. First user prompt already containing [Engineering Team Context] skips duplicate steer and clears pending.
+    const preRes = await startOrMessageEngineer(mock.paseo, {
+      workspaceId: "ws_first",
+      engineerSlug: "pre",
+      startOnly: true,
+      source: "ui",
+    });
+    const preCreate = mock.calls.agentsCreate.at(-1);
+    timelines.set(preRes.agentId, [
+      {
+        turnId: "t_pre",
+        item: {
+          type: "user_message",
+          text: "[Engineering Team Context]\nAlready injected\n[/Engineering Team Context]\nContinue",
+        },
+      },
+    ]);
+    await server.invokeHook(
+      "agent.turn.before",
+      { agent: makeHookAgent({ id: preRes.agentId, workspaceId: "ws_first", cwd: env.projectDir, metadata: preCreate.metadata }), turnId: "t_pre" },
+      { paseo: mock.paseo },
+    );
+    assert.equal(mock.calls.agentsSend.length, 2);
+    const preDoneMeta = mock.calls.agentsSetMetadata.findLast((c) => c.agentId === preRes.agentId)?.metadata[ENGINEER_METADATA_KEY];
+    assert.equal(preDoneMeta.inlineContextInjected, true);
+    assert.equal(preDoneMeta.pendingInlineContext, false);
+
+    // 5. Archive and teardown evict deliveredInlineContextAgents entries.
+    await server.invokeHook(
+      "agent.archive.after",
+      { agent: makeHookAgent({ id: beRes.agentId, workspaceId: "ws_first", cwd: env.projectDir }) },
+      { paseo: mock.paseo },
+    );
+    const redeliveredAfterArchive = await deliverPendingInlineContextOnFirstTurn(
+      mock.paseo,
+      makeHookAgent({
+        id: beRes.agentId,
+        workspaceId: "ws_first",
+        cwd: env.projectDir,
+        metadata: beCreate.metadata,
+      }),
+      "t3",
+    );
+    assert.equal(redeliveredAfterArchive, true);
+
+    await cleanup();
+    cleanedUp = true;
+    const redeliveredAfterTeardown = await deliverPendingInlineContextOnFirstTurn(
+      mock.paseo,
+      makeHookAgent({
+        id: natRes.agentId,
+        workspaceId: "ws_first",
+        cwd: env.projectDir,
+        metadata: natCreate.metadata,
+      }),
+      "t2",
+    );
+    assert.equal(redeliveredAfterTeardown, true);
+  } finally {
+    if (!cleanedUp) await cleanup();
+    clearAllPendingInlineContextState();
     await env.cleanup();
   }
 });

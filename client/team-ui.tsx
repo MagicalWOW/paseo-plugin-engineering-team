@@ -72,6 +72,8 @@ export interface GuildChipProps {
   selected: boolean;
   onSelect(): void;
   onInsertMention?: () => void;
+  countLabel?: string;
+  accessibilityLabel?: string;
 }
 
 export function GuildChip({
@@ -82,7 +84,10 @@ export function GuildChip({
   selected,
   onSelect,
   onInsertMention,
+  countLabel,
+  accessibilityLabel,
 }: GuildChipProps) {
+  const displayCount = countLabel ?? `${activeCount} active`;
   const containerStyle = [
     styles.guildChip,
     onInsertMention ? styles.guildChipWithMention : styles.guildChipSimple,
@@ -96,6 +101,8 @@ export function GuildChip({
     return (
       <Pressable
         accessibilityRole="button"
+        accessibilityLabel={accessibilityLabel}
+        accessibilityState={{ selected }}
         onPress={onSelect}
         style={containerStyle}
       >
@@ -104,7 +111,7 @@ export function GuildChip({
           {name}
         </Text>
         <Text style={[styles.guildChipCount, { color: theme.colors.foregroundMuted }]}>
-          {activeCount} active
+          {displayCount}
         </Text>
       </Pressable>
     );
@@ -114,6 +121,8 @@ export function GuildChip({
     <View style={containerStyle}>
       <Pressable
         accessibilityRole="button"
+        accessibilityLabel={accessibilityLabel}
+        accessibilityState={{ selected }}
         onPress={onSelect}
         style={styles.guildChipMainPress}
       >
@@ -122,7 +131,7 @@ export function GuildChip({
           {name}
         </Text>
         <Text style={[styles.guildChipCount, { color: theme.colors.foregroundMuted }]}>
-          {activeCount} active
+          {displayCount}
         </Text>
       </Pressable>
       <Pressable
@@ -147,9 +156,14 @@ export interface EngineerTeamRowProps {
   name: string;
   subtitle: string;
   activeCount: number;
+  statusTone?: "active" | "running" | "idle";
   selected?: boolean;
+  disabled?: boolean;
+  accessibilityLabel?: string;
+  accessibilityHint?: string;
   onPress?: () => void;
   trailing?: ReactNode;
+  children?: ReactNode;
 }
 
 export function EngineerTeamRow({
@@ -157,21 +171,28 @@ export function EngineerTeamRow({
   name,
   subtitle,
   activeCount,
+  statusTone,
   selected = false,
+  disabled = false,
+  accessibilityLabel,
+  accessibilityHint,
   onPress,
   trailing,
+  children,
 }: EngineerTeamRowProps) {
+  const resolvedTone = statusTone ?? (activeCount > 0 ? "active" : "idle");
   const containerStyle = [
-    styles.engineerRow,
+    styles.engineerRowCard,
     {
       backgroundColor: selected ? theme.colors.surface2 : theme.colors.surface1,
       borderColor: selected ? theme.colors.accent : theme.colors.border,
+      opacity: disabled ? 0.65 : 1,
     },
   ];
 
   const mainContent = (
     <>
-      <StatusDot theme={theme} tone={activeCount > 0 ? "active" : "idle"} />
+      <StatusDot theme={theme} tone={resolvedTone} />
       <View style={styles.engineerRowText}>
         <Text
           numberOfLines={1}
@@ -189,20 +210,31 @@ export function EngineerTeamRow({
     </>
   );
 
+  const topContent = (
+    <>
+      <View style={styles.engineerRowMain}>{mainContent}</View>
+      {trailing ? <View style={styles.engineerRowTrailing}>{trailing}</View> : null}
+    </>
+  );
+
   return (
     <View style={containerStyle}>
       {onPress ? (
         <Pressable
           accessibilityRole="button"
+          accessibilityLabel={accessibilityLabel}
+          accessibilityHint={accessibilityHint}
+          accessibilityState={{ disabled, selected }}
+          disabled={disabled}
           onPress={onPress}
-          style={styles.engineerRowMain}
+          style={styles.engineerRowTop}
         >
-          {mainContent}
+          {topContent}
         </Pressable>
       ) : (
-        <View style={styles.engineerRowMain}>{mainContent}</View>
+        <View style={styles.engineerRowTop}>{topContent}</View>
       )}
-      {trailing ? <View style={styles.engineerRowTrailing}>{trailing}</View> : null}
+      {children ? <View style={styles.engineerRowBody}>{children}</View> : null}
     </View>
   );
 }
@@ -466,15 +498,21 @@ const styles = StyleSheet.create({
   guildMentionText: {
     fontSize: 10,
   },
-  engineerRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    gap: 8,
+  engineerRowCard: {
     borderWidth: 1,
     borderRadius: 8,
     paddingHorizontal: 10,
     paddingVertical: 8,
+    gap: 8,
+  },
+  engineerRowTop: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 8,
+  },
+  engineerRowBody: {
+    gap: 6,
   },
   engineerRowMain: {
     flex: 1,

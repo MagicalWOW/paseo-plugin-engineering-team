@@ -4,7 +4,7 @@ import {
   Icon,
   ProjectIcon,
   SettingsCard,
-  SettingsSection,
+  ScrollView,
   SettingsSwitch,
   TextInput,
   useToast,
@@ -14,6 +14,7 @@ import {
   ActivityIndicator,
   Pressable,
   StyleSheet,
+  Switch,
   Text,
   View,
 } from "react-native";
@@ -35,8 +36,7 @@ import {
   useSaveProjectTeam,
 } from "./host-data";
 import { KnowledgeManagerDialog } from "./knowledge-manager";
-import { DiscardConfirmation, TeamDialog } from "./team-dialog";
-import { CollapsibleSectionHeader } from "./team-ui";
+import { DiscardConfirmation } from "./team-dialog";
 
 const EMPTY_PROJECT_CONFIG: ProjectTeamConfig = { version: 1, engineers: {} };
 
@@ -510,28 +510,27 @@ export function ProjectAssignmentsList({
   );
 }
 
-export interface ProjectAssignmentDialogProps extends PluginHostProps {
-  projectPath: string | null;
-  open: boolean;
+export interface ProjectAssignmentEditorProps extends PluginHostProps {
+  projectPath: string;
   suspended?: boolean;
   onClose(): void;
   onCreateEngineer?: () => void;
-  onEditEngineer?: (engineer: EngineerConfig) => void;
+  onNavigationBlockedChange?: (blocked: boolean) => void;
 }
 
-export function ProjectAssignmentDialog({
+export function ProjectAssignmentEditor({
   theme,
   host,
   layout,
   projectPath,
-  open,
+  onNavigationBlockedChange,
   suspended = false,
   onClose,
   onCreateEngineer,
-}: ProjectAssignmentDialogProps) {
+}: ProjectAssignmentEditorProps) {
   const toast = useToast();
-  const cleanPath = projectPath?.trim() ?? "";
-  const isActive = open && cleanPath.length > 0;
+  const cleanPath = projectPath.trim();
+  const isActive = cleanPath.length > 0;
 
   const projectsQuery = useProjectsList(isActive, host.id);
   const projectRefs = useProjects();
@@ -555,64 +554,36 @@ export function ProjectAssignmentDialog({
   const [knowledgeEngineer, setKnowledgeEngineer] = useState<EngineerConfig | null>(
     null,
   );
-  const [expandedKnowledgeSlugs, setExpandedKnowledgeSlugs] = useState<Set<string>>(
+  const [expandedSlugs, setExpandedSlugs] = useState<Set<string>>(
     () => new Set(),
   );
 
+  // Restore staged settings if a switch is turned off and back on before saving.
+  const removedAssignments = useRef(new Map<string, ProjectEngineerAssignment>());
   const draftConfigRef = useRef<ProjectTeamConfig>(draftConfig);
   draftConfigRef.current = draftConfig;
-  const wasOpenRef = useRef<boolean>(open);
-  const syncedPathRef = useRef<string>(cleanPath);
   const syncedConfigRef = useRef<ProjectTeamConfig>(syncedConfig);
   syncedConfigRef.current = syncedConfig;
 
-  // Reset local draft cleanly if projectPath changes or dialog opens/closes without a remount.
-  useEffect(() => {
-    const reopened = open && !wasOpenRef.current;
-    wasOpenRef.current = open;
-    if (!open) {
-      setConfirmingDiscard(false);
-      setKnowledgeEngineer(null);
-    }
-    if (syncedPathRef.current !== cleanPath || reopened) {
-      syncedPathRef.current = cleanPath;
-      const fresh = projectTeamQuery.data?.config
-        ? cloneProjectConfig(projectTeamQuery.data.config)
-        : cloneProjectConfig(EMPTY_PROJECT_CONFIG);
-      const syncedFresh = cloneProjectConfig(fresh);
-      syncedConfigRef.current = syncedFresh;
-      setSyncedConfig(syncedFresh);
-      draftConfigRef.current = fresh;
-      setDraftConfig(fresh);
-      setRemoteChangedWhileDirty(false);
-      setSaveError(null);
-      setConfirmingDiscard(false);
-      setKnowledgeEngineer(null);
-      setExpandedKnowledgeSlugs(new Set());
-    }
-  }, [open, cleanPath, projectTeamQuery.data?.config]);
-
+  // TeamScreen keys this editor by project path.
   // Dirty-aware sync: apply server refetches only when the user has no unsaved local edits.
   useEffect(() => {
     const incoming = projectTeamQuery.data?.config;
     if (!incoming || !cleanPath) return;
 
-    const pathMatches = syncedPathRef.current === cleanPath;
-    const hasUnsavedEdits =
-      pathMatches && !configsEqual(draftConfigRef.current, syncedConfigRef.current);
+    const hasUnsavedEdits = !configsEqual(draftConfigRef.current, syncedConfigRef.current);
 
     if (!hasUnsavedEdits) {
       if (
-        pathMatches &&
         configsEqual(syncedConfigRef.current, incoming) &&
         configsEqual(draftConfigRef.current, incoming)
       ) {
         setRemoteChangedWhileDirty(false);
         return;
       }
+      removedAssignments.current.clear();
       const cloned = cloneProjectConfig(incoming);
       const syncedCloned = cloneProjectConfig(cloned);
-      syncedPathRef.current = cleanPath;
       syncedConfigRef.current = syncedCloned;
       setSyncedConfig(syncedCloned);
       draftConfigRef.current = cloned;
@@ -682,18 +653,21 @@ export function ProjectAssignmentDialog({
         .sort(),
     [draftConfig.engineers, knownEngineerSlugs],
   );
-  const { assignedEngineers, unassignedEngineers } = useMemo(() => {
-    const assigned: EngineerConfig[] = [];
-    const unassigned: EngineerConfig[] = [];
-    for (const engineer of engineers) {
-      if (draftConfig.engineers[engineer.slug]) {
-        assigned.push(engineer);
-      } else {
-        unassigned.push(engineer);
-      }
-    }
-    return { assignedEngineers: assigned, unassignedEngineers: unassigned };
-  }, [engineers, draftConfig.engineers]);
+  const [searchQuery, setSearchQuery] = useState("");
+  const visibleEngineers = useMemo(() => {
+    const needle = searchQuery.trim().toLowerCase();
+    if (!needle) return engineers;
+    return engineers.filter((engineer) =>
+      [engineer.name, "@" + engineer.slug, ...engineer.guilds].some((value) =>
+        value.toLowerCase().includes(needle),
+      ),
+    );
+  }, [engineers, searchQuery]);
+
+  const navigationBlocked = isDirty || saveProjectTeam.isPending || suspended || !!knowledgeEngineer;
+  useEffect(() => {
+    onNavigationBlockedChange?.(navigationBlocked);
+  }, [navigationBlocked, onNavigationBlockedChange]);
 
   function handleRemoveOrphanedSlug(slug: string) {
     if (editingDisabled) return;
@@ -714,20 +688,25 @@ export function ProjectAssignmentDialog({
     if (editingDisabled) return;
     setSaveError(null);
     setConfirmingDiscard(false);
-    if (!assigned) {
-      setExpandedKnowledgeSlugs((prev) => {
+    const previous = draftConfig.engineers[engineer.slug];
+    if (!assigned && previous) {
+      removedAssignments.current.set(engineer.slug, previous);
+      setExpandedSlugs((prev) => {
         if (!prev.has(engineer.slug)) return prev;
         const next = new Set(prev);
         next.delete(engineer.slug);
         return next;
       });
     }
+    const removed = removedAssignments.current.get(engineer.slug);
     setDraftConfig((prev) => {
       const nextEngineers = { ...prev.engineers };
       if (assigned) {
-        nextEngineers[engineer.slug] = nextEngineers[engineer.slug] ?? {
-          instructions: "",
-        };
+        const restored: ProjectEngineerAssignment = removed ? cloneAssignment(removed) : { instructions: "" };
+        if (Object.values(nextEngineers).some((entry) => entry.default)) {
+          delete restored.default;
+        }
+        nextEngineers[engineer.slug] = restored;
       } else {
         delete nextEngineers[engineer.slug];
       }
@@ -738,8 +717,8 @@ export function ProjectAssignmentDialog({
     });
   }
 
-  function toggleKnowledgeExpanded(slug: string) {
-    setExpandedKnowledgeSlugs((prev) => {
+  function toggleExpanded(slug: string) {
+    setExpandedSlugs((prev) => {
       const next = new Set(prev);
       if (next.has(slug)) {
         next.delete(slug);
@@ -822,6 +801,8 @@ export function ProjectAssignmentDialog({
   }
 
   function handleReset() {
+    removedAssignments.current.clear();
+    setExpandedSlugs(new Set());
     const cloned = cloneProjectConfig(savedConfig);
     const syncedCloned = cloneProjectConfig(cloned);
     syncedConfigRef.current = syncedCloned;
@@ -834,7 +815,7 @@ export function ProjectAssignmentDialog({
   }
 
   async function handleSave() {
-    if (!cleanPath || hasParseError || saveProjectTeam.isPending) return;
+    if (!cleanPath || editingDisabled || !isDirty) return;
     try {
       setSaveError(null);
       const saved = await saveProjectTeam.mutateAsync({
@@ -843,7 +824,6 @@ export function ProjectAssignmentDialog({
       });
       const confirmed = cloneProjectConfig(saved.config);
       const syncedConfirmed = cloneProjectConfig(confirmed);
-      syncedPathRef.current = cleanPath;
       syncedConfigRef.current = syncedConfirmed;
       setSyncedConfig(syncedConfirmed);
       draftConfigRef.current = confirmed;
@@ -862,7 +842,6 @@ export function ProjectAssignmentDialog({
 
   function handleRequestClose() {
     if (
-      !open ||
       suspended ||
       knowledgeEngineer !== null ||
       saveProjectTeam.isPending
@@ -880,12 +859,12 @@ export function ProjectAssignmentDialog({
     onClose();
   }
 
-  const dialogTitle = selectedProject?.name ?? deriveProjectLabelFromPath(cleanPath);
+  const projectTitle = selectedProject?.name ?? deriveProjectLabelFromPath(cleanPath);
   const configPathLabel =
     projectTeamQuery.data?.configPath ??
     (cleanPath ? `${cleanPath}/.paseo/engineers.json` : ".paseo/engineers.json");
 
-  const dialogIcon =
+  const projectIcon =
     selectedProject && selectedProjectRef ? (
       <ProjectIcon
         project={selectedProjectRef}
@@ -900,7 +879,7 @@ export function ProjectAssignmentDialog({
     <View
       style={[
         styles.dialogFooterRow,
-        layout.compact ? styles.dialogFooterCompact : styles.dialogFooterWide,
+        { borderColor: theme.colors.border },
       ]}
     >
       <View style={styles.dialogFooterLeft}>
@@ -911,6 +890,7 @@ export function ProjectAssignmentDialog({
             onPress={handleReset}
             style={[
               styles.resetButton,
+              layout.compact && styles.compactFooterButton,
               {
                 backgroundColor: theme.colors.surface1,
                 borderColor: theme.colors.border,
@@ -932,6 +912,7 @@ export function ProjectAssignmentDialog({
           onPress={handleRequestClose}
           style={[
             styles.cancelFooterButton,
+            layout.compact && styles.compactFooterButton,
             { backgroundColor: theme.colors.surface2 },
           ]}
         >
@@ -946,6 +927,7 @@ export function ProjectAssignmentDialog({
           onPress={() => void handleSave()}
           style={[
             styles.saveFooterButton,
+            layout.compact && styles.compactFooterButton,
             {
               backgroundColor: theme.colors.accent,
               opacity: !isDirty || editingDisabled ? 0.55 : 1,
@@ -1005,220 +987,191 @@ export function ProjectAssignmentDialog({
     [cleanPath, knowledgeEngineer],
   );
 
-  return (
-    <>
-      <TeamDialog
-        title={dialogTitle}
-        subtitle={cleanPath || undefined}
-        icon={dialogIcon}
-        open={open}
-        suspended={suspended || knowledgeEngineer !== null}
-        onRequestClose={handleRequestClose}
-        theme={theme}
-        compact={layout.compact}
-        platform={layout.platform}
-        footer={footerNode}
-        confirmation={discardConfirmationNode}
-      >
+  function renderAssignment(engineer: EngineerConfig) {
+    const assignment = draftConfig.engineers[engineer.slug];
+    const savedAssignment = savedConfig.engineers[engineer.slug];
+    const isDefault = Boolean(assignment?.default);
+    const expanded = expandedSlugs.has(engineer.slug);
+    const hasUnsavedKnowledgeToggles =
+      savedAssignment && !assignmentKnowledgeFlagsEqual(assignment, savedAssignment);
 
-      {parseError ? (
-        <View
-          style={[
-            styles.parseErrorBanner,
-            {
-              backgroundColor: theme.colors.surface2,
-              borderColor: theme.colors.statusDanger,
-            },
-          ]}
-        >
-          <View style={styles.parseErrorHeader}>
-            <Icon name="AlertTriangle" size={16} color={theme.colors.statusDanger} />
-            <Text style={[styles.parseErrorTitle, { color: theme.colors.statusDanger }]}>
-              Could not parse project team configuration
-            </Text>
-          </View>
-          <Text style={[styles.parseErrorBody, { color: theme.colors.foreground }]}>
-            {parseError}
-          </Text>
-          <Text style={[styles.parseErrorHint, { color: theme.colors.foregroundMuted }]}>
-            Fix {configPathLabel} manually before making changes here. Editing is disabled
-            to avoid overwriting the file.
-          </Text>
-        </View>
-      ) : null}
+    const identity = (
+      <View style={styles.projectRowMain}>
+        <Text numberOfLines={1} style={[styles.projectRowName, { color: theme.colors.foreground }]}>
+          {engineer.name}
+        </Text>
+        <Text numberOfLines={1} style={[styles.projectRowPath, { color: theme.colors.foregroundMuted }]}>
+          @{engineer.slug}
+        </Text>
+      </View>
+    );
 
-      {fetchError ? (
-        <View
-          style={[
-            styles.parseErrorBanner,
-            {
-              backgroundColor: theme.colors.surface2,
-              borderColor: theme.colors.statusDanger,
-            },
-          ]}
-        >
-          <View style={styles.parseErrorHeader}>
-            <Icon name="AlertTriangle" size={16} color={theme.colors.statusDanger} />
-            <Text style={[styles.parseErrorTitle, { color: theme.colors.statusDanger }]}>
-              Could not load project team configuration
-            </Text>
-          </View>
-          <Text style={[styles.parseErrorBody, { color: theme.colors.foreground }]}>
-            {fetchError}
-          </Text>
-          <Pressable
-            accessibilityRole="button"
-            onPress={() => void projectTeamQuery.refetch()}
-            style={[
-              styles.retryButton,
-              {
-                backgroundColor: theme.colors.surface1,
-                borderColor: theme.colors.border,
-              },
-            ]}
-          >
-            <Icon name="RefreshCw" size={13} color={theme.colors.foreground} />
-            <Text style={[styles.retryButtonText, { color: theme.colors.foreground }]}>
-              Retry
-            </Text>
-          </Pressable>
-        </View>
-      ) : null}
-
-      {saveError ? (
-        <View
-          style={[
-            styles.saveErrorBanner,
-            {
-              backgroundColor: theme.colors.surface2,
-              borderColor: theme.colors.statusDanger,
-            },
-          ]}
-        >
-          <Icon name="AlertTriangle" size={15} color={theme.colors.statusDanger} />
-          <Text style={[styles.saveErrorText, { color: theme.colors.statusDanger }]}>
-            {saveError}
-          </Text>
-        </View>
-      ) : null}
-
-      {isDirty && remoteChangedWhileDirty ? (
-        <View
-          style={[
-            styles.remoteChangedBanner,
-            {
-              backgroundColor: theme.colors.surface2,
-              borderColor: theme.colors.statusWarning,
-            },
-          ]}
-        >
-          <Icon name="AlertTriangle" size={15} color={theme.colors.statusWarning} />
-          <Text style={[styles.remoteChangedText, { color: theme.colors.foreground }]}>
-            The saved file changed on disk while you were editing. Save changes to apply
-            your draft or Reset to reload.
-          </Text>
-        </View>
-      ) : null}
-
-      {engineersQuery.isLoading || projectTeamQuery.isLoading ? (
-        <View style={styles.loadingBox}>
-          <ActivityIndicator size="small" color={theme.colors.accent} />
-          <Text style={[styles.loadingText, { color: theme.colors.foregroundMuted }]}>
-            Loading project team...
-          </Text>
-        </View>
-      ) : engineers.length === 0 ? (
-        <View
-          style={[
-            styles.emptyCard,
-            {
-              backgroundColor: theme.colors.surface1,
-              borderColor: theme.colors.border,
-            },
-          ]}
-        >
-          <Icon name="Users" size={26} color={theme.colors.foregroundMuted} />
-          <Text style={[styles.emptyTitle, { color: theme.colors.foreground }]}>
-            No global Engineers defined yet
-          </Text>
-          <Text style={[styles.emptyHint, { color: theme.colors.foregroundMuted }]}>
-            Create Engineers first, then assign them to this project with custom
-            instructions.
-          </Text>
-          {onCreateEngineer ? (
-            <Pressable
-              accessibilityRole="button"
-              onPress={onCreateEngineer}
-              style={[
-                styles.createFirstButton,
-                { backgroundColor: theme.colors.accent },
-              ]}
-            >
-              <Icon name="UserPlus" size={15} color={theme.colors.accentForeground} />
-              <Text
-                style={[styles.buttonText, { color: theme.colors.accentForeground }]}
+    return (
+      <SettingsCard key={engineer.slug}>
+        <View style={styles.assignedCardHeader}>
+          {assignment ? (
+            <>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={`Project settings for ${engineer.name}`}
+                accessibilityState={{ expanded }}
+                onPress={() => toggleExpanded(engineer.slug)}
+                style={styles.disclosure}
               >
-                Create first Engineer
-              </Text>
-            </Pressable>
-          ) : null}
+                <Icon
+                  name={expanded ? "ChevronDown" : "ChevronRight"}
+                  size={18}
+                  color={theme.colors.foreground}
+                />
+                {identity}
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityState={{
+                  selected: isDefault,
+                  disabled: editingDisabled,
+                }}
+                accessibilityLabel={
+                  isDefault
+                    ? `Clear ${engineer.name} as default for new workspaces`
+                    : `Set ${engineer.name} as default for new workspaces`
+                }
+                disabled={editingDisabled}
+                hitSlop={4}
+                onPress={() => handleToggleDefault(engineer, !isDefault)}
+                style={[
+                  styles.starToggleButton,
+                  {
+                    backgroundColor: isDefault
+                      ? theme.colors.accent
+                      : theme.colors.surface2,
+                    borderColor: isDefault
+                      ? theme.colors.accent
+                      : theme.colors.border,
+                    opacity: editingDisabled ? 0.6 : 1,
+                  },
+                ]}
+              >
+                <Icon
+                  name="Star"
+                  size={15}
+                  color={
+                    isDefault
+                      ? theme.colors.accentForeground
+                      : theme.colors.foregroundMuted
+                  }
+                />
+              </Pressable>
+            </>
+          ) : (
+            <View style={styles.disclosure}>
+              <View style={styles.chevronSpacer} />
+              {identity}
+            </View>
+          )}
+          <Switch
+            accessibilityLabel={`Assign ${engineer.name} to project`}
+            value={Boolean(assignment)}
+            disabled={editingDisabled}
+            thumbColor={theme.colors.accentForeground}
+            trackColor={{ false: theme.colors.border, true: theme.colors.accent }}
+            onValueChange={(nextAssigned) => handleToggleEngineer(engineer, nextAssigned)}
+          />
         </View>
-      ) : (
-        <>
-          {!engineersQuery.isLoading && orphanedSlugs.length > 0 ? (
+        {assignment && expanded ? (
+          <View style={styles.cardBody}>
+            <View style={styles.instructionsBlock}>
+              <Text
+                style={[
+                  styles.instructionsLabel,
+                  { color: theme.colors.foreground },
+                ]}
+              >
+                Project instructions
+              </Text>
+              <TextInput
+                value={assignment.instructions}
+                onChangeText={(text) =>
+                  handleInstructionsChange(engineer.slug, text)
+                }
+                placeholder="Project-specific rules or conventions..."
+                placeholderTextColor={theme.colors.foregroundMuted}
+                multiline
+                numberOfLines={2}
+                editable={!editingDisabled}
+                style={[
+                  styles.instructionsInput,
+                  {
+                    backgroundColor: theme.colors.surface0,
+                    borderColor: theme.colors.border,
+                    color: theme.colors.foreground,
+                  },
+                ]}
+              />
+            </View>
+
             <View
               style={[
-                styles.orphanBanner,
+                styles.knowledgeTogglesCard,
                 {
-                  backgroundColor: theme.colors.surface1,
-                  borderColor: theme.colors.statusWarning,
+                  backgroundColor: theme.colors.surface0,
+                  borderColor: theme.colors.border,
                 },
               ]}
             >
-              <View style={styles.parseErrorHeader}>
-                <Icon
-                  name="AlertTriangle"
-                  size={15}
-                  color={theme.colors.statusWarning}
-                />
-                <Text
-                  style={[styles.parseErrorTitle, { color: theme.colors.foreground }]}
-                >
-                  Unknown Engineer {orphanedSlugs.length === 1 ? "entry" : "entries"} in
-                  config
-                </Text>
-              </View>
-              <Text
-                style={[styles.parseErrorHint, { color: theme.colors.foregroundMuted }]}
+              <SettingsSwitch
+                label="Project Memory & Decisions"
+                value={isProjectMemoryEnabled(assignment)}
+                disabled={editingDisabled}
+                onValueChange={(nextVal) =>
+                  handleAssignmentFlagChange(
+                    engineer.slug,
+                    "projectMemoryEnabled",
+                    nextVal,
+                  )
+                }
+              />
+
+              <SettingsSwitch
+                label="Project Skills"
+                value={isProjectSkillsEnabled(assignment)}
+                disabled={editingDisabled}
+                onValueChange={(nextVal) =>
+                  handleAssignmentFlagChange(
+                    engineer.slug,
+                    "projectSkillsEnabled",
+                    nextVal,
+                  )
+                }
+              />
+
+              <SettingsSwitch
+                label="Global Memory & Decisions"
+                value={isGlobalMemoryIncluded(assignment)}
+                disabled={editingDisabled}
+                onValueChange={(nextVal) =>
+                  handleAssignmentFlagChange(
+                    engineer.slug,
+                    "muteGlobalMemory",
+                    !nextVal,
+                  )
+                }
+              />
+
+              <View
+                style={[
+                  styles.manageKnowledgeRow,
+                  { borderTopColor: theme.colors.border },
+                ]}
               >
-                These handles are listed in .paseo/engineers.json but no longer exist as
-                global Engineers on this host.
-              </Text>
-              <View style={styles.orphanList}>
-                {orphanedSlugs.map((slug) => (
-                  <View
-                    key={slug}
-                    style={[
-                      styles.orphanRow,
-                      {
-                        backgroundColor: theme.colors.surface0,
-                        borderColor: theme.colors.border,
-                      },
-                    ]}
-                  >
-                    <Text
-                      numberOfLines={1}
-                      style={[styles.orphanSlug, { color: theme.colors.foreground }]}
-                    >
-                      @{slug}
-                    </Text>
+                {savedAssignment ? (
+                  <View style={styles.manageKnowledgeGroup}>
                     <Pressable
                       accessibilityRole="button"
-                      accessibilityLabel={`Remove unknown engineer @${slug}`}
                       disabled={editingDisabled}
-                      onPress={() => handleRemoveOrphanedSlug(slug)}
+                      onPress={() => setKnowledgeEngineer(engineer)}
                       style={[
-                        styles.orphanRemoveBtn,
+                        styles.manageKnowledgeBtn,
                         {
                           backgroundColor: theme.colors.surface2,
                           borderColor: theme.colors.border,
@@ -1227,318 +1180,357 @@ export function ProjectAssignmentDialog({
                       ]}
                     >
                       <Icon
-                        name="Trash2"
-                        size={12}
-                        color={theme.colors.statusDanger}
+                        name="BookOpen"
+                        size={13}
+                        color={theme.colors.foreground}
                       />
                       <Text
                         style={[
-                          styles.orphanRemoveText,
-                          { color: theme.colors.statusDanger },
+                          styles.manageKnowledgeBtnText,
+                          { color: theme.colors.foreground },
                         ]}
                       >
-                        Remove
+                        Manage Knowledge
                       </Text>
                     </Pressable>
+                    {hasUnsavedKnowledgeToggles ? (
+                      <Text
+                        style={[
+                          styles.saveFirstHint,
+                          { color: theme.colors.foregroundMuted },
+                        ]}
+                      >
+                        Unsaved toggle changes apply after saving.
+                      </Text>
+                    ) : null}
                   </View>
-                ))}
+                ) : (
+                  <Text
+                    style={[
+                      styles.saveFirstHint,
+                      { color: theme.colors.foregroundMuted },
+                    ]}
+                  >
+                    Save first to manage files.
+                  </Text>
+                )}
               </View>
             </View>
-          ) : null}
+          </View>
+        ) : null}
+      </SettingsCard>
+    );
+  }
 
-          <SettingsSection title={`Assigned (${assignedEngineers.length})`}>
-            {assignedEngineers.length === 0 ? (
-              <Text
-                style={[
-                  styles.emptyAssignedText,
-                  { color: theme.colors.foregroundMuted },
-                ]}
-              >
-                No Engineers assigned yet.
-              </Text>
-            ) : (
-              <View style={styles.engineersList}>
-                {assignedEngineers.map((engineer) => {
-                  const assignment = draftConfig.engineers[engineer.slug];
-                  if (!assignment) return null;
-                  const savedAssignment = savedConfig.engineers[engineer.slug];
-                  const isDefault = Boolean(assignment.default);
-                  const hasUnsavedKnowledgeToggles =
-                    Boolean(savedAssignment) &&
-                    !assignmentKnowledgeFlagsEqual(assignment, savedAssignment);
-                  const projectMemoryOn = isProjectMemoryEnabled(assignment);
-                  const globalMemoryOn = isGlobalMemoryIncluded(assignment);
-                  const projectSkillsOn = isProjectSkillsEnabled(assignment);
-                  const activeKnowledgeCount =
-                    (projectMemoryOn ? 1 : 0) +
-                    (projectSkillsOn ? 1 : 0) +
-                    (globalMemoryOn ? 1 : 0);
-                  const knowledgeSummaryLabel =
-                    activeKnowledgeCount === 3
-                      ? "All active"
-                      : activeKnowledgeCount === 0
-                        ? "Off"
-                        : `${activeKnowledgeCount}/3 active`;
-                  const knowledgeSummaryTone: "active" | "partial" | "off" =
-                    activeKnowledgeCount === 3
-                      ? "active"
-                      : activeKnowledgeCount === 0
-                        ? "off"
-                        : "partial";
-                  const isKnowledgeExpanded = expandedKnowledgeSlugs.has(
-                    engineer.slug,
-                  );
+  const hidden = suspended || knowledgeEngineer !== null;
+  return (
+    <>
+      <View
+        style={[styles.editor, { paddingHorizontal: layout.compact ? 14 : 24 }]}
+        pointerEvents={hidden ? "none" : "auto"}
+        aria-hidden={hidden}
+        accessibilityElementsHidden={hidden}
+      >
+        <View style={styles.projectHeader}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Back to projects"
+            disabled={saveProjectTeam.isPending}
+            onPress={handleRequestClose}
+            style={styles.backButton}
+          >
+            <Icon name="ChevronLeft" size={18} color={theme.colors.foreground} />
+            <Text style={[styles.buttonText, { color: theme.colors.foreground }]}>
+              Projects
+            </Text>
+          </Pressable>
+          {projectIcon}
+          <View style={styles.projectRowMain}>
+            <Text numberOfLines={1} style={[styles.projectRowName, { color: theme.colors.foreground }]}>
+              {projectTitle}
+            </Text>
+            <Text numberOfLines={1} ellipsizeMode="middle" style={[styles.projectRowPath, { color: theme.colors.foregroundMuted }]}>
+              {cleanPath}
+            </Text>
+          </View>
+        </View>
+        <ScrollView
+          key={discardConfirmationNode ? "confirm" : "team"}
+          style={styles.scroller}
+          keyboardShouldPersistTaps="handled"
+          contentContainerStyle={styles.listRoot}
+        >
+          {discardConfirmationNode ?? (
+            <>
+              {parseError ? (
+                <View
+                  style={[
+                    styles.parseErrorBanner,
+                    {
+                      backgroundColor: theme.colors.surface2,
+                      borderColor: theme.colors.statusDanger,
+                    },
+                  ]}
+                >
+                  <View style={styles.parseErrorHeader}>
+                    <Icon name="AlertTriangle" size={16} color={theme.colors.statusDanger} />
+                    <Text style={[styles.parseErrorTitle, { color: theme.colors.statusDanger }]}>
+                      Could not parse project team configuration
+                    </Text>
+                  </View>
+                  <Text style={[styles.parseErrorBody, { color: theme.colors.foreground }]}>
+                    {parseError}
+                  </Text>
+                  <Text style={[styles.parseErrorHint, { color: theme.colors.foregroundMuted }]}>
+                    Fix {configPathLabel} manually before making changes here. Editing is disabled
+                    to avoid overwriting the file.
+                  </Text>
+                </View>
+              ) : null}
 
-                  return (
-                    <SettingsCard key={engineer.slug}>
-                      <View style={styles.assignedCardHeader}>
-                        <Pressable
-                          accessibilityRole="button"
-                          accessibilityState={{
-                            selected: isDefault,
-                            disabled: editingDisabled,
-                          }}
-                          accessibilityLabel={
-                            isDefault
-                              ? `Clear ${engineer.name} as default for new workspaces`
-                              : `Set ${engineer.name} as default for new workspaces`
-                          }
-                          disabled={editingDisabled}
-                          hitSlop={4}
-                          onPress={() => handleToggleDefault(engineer, !isDefault)}
-                          style={[
-                            styles.starToggleButton,
-                            {
-                              backgroundColor: isDefault
-                                ? theme.colors.accent
-                                : theme.colors.surface2,
-                              borderColor: isDefault
-                                ? theme.colors.accent
-                                : theme.colors.border,
-                              opacity: editingDisabled ? 0.6 : 1,
-                            },
-                          ]}
+              {fetchError ? (
+                <View
+                  style={[
+                    styles.parseErrorBanner,
+                    {
+                      backgroundColor: theme.colors.surface2,
+                      borderColor: theme.colors.statusDanger,
+                    },
+                  ]}
+                >
+                  <View style={styles.parseErrorHeader}>
+                    <Icon name="AlertTriangle" size={16} color={theme.colors.statusDanger} />
+                    <Text style={[styles.parseErrorTitle, { color: theme.colors.statusDanger }]}>
+                      Could not load project team configuration
+                    </Text>
+                  </View>
+                  <Text style={[styles.parseErrorBody, { color: theme.colors.foreground }]}>
+                    {fetchError}
+                  </Text>
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => void projectTeamQuery.refetch()}
+                    style={[
+                      styles.retryButton,
+                      {
+                        backgroundColor: theme.colors.surface1,
+                        borderColor: theme.colors.border,
+                      },
+                    ]}
+                  >
+                    <Icon name="RefreshCw" size={13} color={theme.colors.foreground} />
+                    <Text style={[styles.retryButtonText, { color: theme.colors.foreground }]}>
+                      Retry
+                    </Text>
+                  </Pressable>
+                </View>
+              ) : null}
+
+              {saveError ? (
+                <View
+                  style={[
+                    styles.saveErrorBanner,
+                    {
+                      backgroundColor: theme.colors.surface2,
+                      borderColor: theme.colors.statusDanger,
+                    },
+                  ]}
+                >
+                  <Icon name="AlertTriangle" size={15} color={theme.colors.statusDanger} />
+                  <Text style={[styles.saveErrorText, { color: theme.colors.statusDanger }]}>
+                    {saveError}
+                  </Text>
+                </View>
+              ) : null}
+
+              {isDirty && remoteChangedWhileDirty ? (
+                <View
+                  style={[
+                    styles.remoteChangedBanner,
+                    {
+                      backgroundColor: theme.colors.surface2,
+                      borderColor: theme.colors.statusWarning,
+                    },
+                  ]}
+                >
+                  <Icon name="AlertTriangle" size={15} color={theme.colors.statusWarning} />
+                  <Text style={[styles.remoteChangedText, { color: theme.colors.foreground }]}>
+                    The saved file changed on disk while you were editing. Save changes to apply
+                    your draft or Reset to reload.
+                  </Text>
+                </View>
+              ) : null}
+
+              {engineersQuery.isLoading || projectTeamQuery.isLoading ? (
+                <View style={styles.loadingBox}>
+                  <ActivityIndicator size="small" color={theme.colors.accent} />
+                  <Text style={[styles.loadingText, { color: theme.colors.foregroundMuted }]}>
+                    Loading project team...
+                  </Text>
+                </View>
+              ) : engineersQuery.error && !engineersQuery.data ? (
+                <View style={styles.listRoot}>
+                  <Text style={{ color: theme.colors.statusDanger }}>
+                    Could not load Engineers. {String(engineersQuery.error)}
+                  </Text>
+                  <Pressable accessibilityRole="button" onPress={() => void engineersQuery.refetch()}>
+                    <Text style={{ color: theme.colors.accent }}>Retry</Text>
+                  </Pressable>
+                </View>
+              ) : (
+                <>
+                  {orphanedSlugs.length > 0 ? (
+                    <View
+                      style={[
+                        styles.orphanBanner,
+                        {
+                          backgroundColor: theme.colors.surface1,
+                          borderColor: theme.colors.statusWarning,
+                        },
+                      ]}
+                    >
+                      <View style={styles.parseErrorHeader}>
+                        <Icon
+                          name="AlertTriangle"
+                          size={15}
+                          color={theme.colors.statusWarning}
+                        />
+                        <Text
+                          style={[styles.parseErrorTitle, { color: theme.colors.foreground }]}
                         >
-                          <Icon
-                            name="Star"
-                            size={15}
-                            color={
-                              isDefault
-                                ? theme.colors.accentForeground
-                                : theme.colors.foregroundMuted
-                            }
-                          />
-                        </Pressable>
-                        <View style={styles.assignedSwitchWrap}>
-                          <SettingsSwitch
-                            label={engineer.name}
-                            hint={`@${engineer.slug}`}
-                            value={true}
-                            disabled={editingDisabled}
-                            onValueChange={(nextAssigned) =>
-                              handleToggleEngineer(engineer, nextAssigned)
-                            }
-                          />
-                        </View>
+                          Unknown Engineer {orphanedSlugs.length === 1 ? "entry" : "entries"} in
+                          config
+                        </Text>
                       </View>
-
-                      <View style={styles.cardBody}>
-                        <View style={styles.instructionsBlock}>
-                          <Text
+                      <Text
+                        style={[styles.parseErrorHint, { color: theme.colors.foregroundMuted }]}
+                      >
+                        These handles are listed in .paseo/engineers.json but no longer exist as
+                        global Engineers on this host.
+                      </Text>
+                      <View style={styles.orphanList}>
+                        {orphanedSlugs.map((slug) => (
+                          <View
+                            key={slug}
                             style={[
-                              styles.instructionsLabel,
-                              { color: theme.colors.foreground },
-                            ]}
-                          >
-                            Instructions
-                          </Text>
-                          <TextInput
-                            value={assignment.instructions}
-                            onChangeText={(text) =>
-                              handleInstructionsChange(engineer.slug, text)
-                            }
-                            placeholder="Project-specific rules or conventions..."
-                            placeholderTextColor={theme.colors.foregroundMuted}
-                            multiline
-                            numberOfLines={2}
-                            editable={!editingDisabled}
-                            style={[
-                              styles.instructionsInput,
+                              styles.orphanRow,
                               {
                                 backgroundColor: theme.colors.surface0,
                                 borderColor: theme.colors.border,
-                                color: theme.colors.foreground,
                               },
                             ]}
-                          />
-                        </View>
-
-                        <View
-                          style={[
-                            styles.knowledgeTogglesCard,
-                            {
-                              backgroundColor: theme.colors.surface0,
-                              borderColor: theme.colors.border,
-                            },
-                          ]}
-                        >
-                          <CollapsibleSectionHeader
-                            theme={theme}
-                            title="Memory & Skills"
-                            summaryLabel={knowledgeSummaryLabel}
-                            summaryTone={knowledgeSummaryTone}
-                            expanded={isKnowledgeExpanded}
-                            accessibilityLabel={`Memory & Skills for ${engineer.name}, ${knowledgeSummaryLabel}`}
-                            onToggle={() => toggleKnowledgeExpanded(engineer.slug)}
-                          />
-
-                          {isKnowledgeExpanded ? (
-                            <View
+                          >
+                            <Text
+                              numberOfLines={1}
+                              style={[styles.orphanSlug, { color: theme.colors.foreground }]}
+                            >
+                              @{slug}
+                            </Text>
+                            <Pressable
+                              accessibilityRole="button"
+                              accessibilityLabel={`Remove unknown engineer @${slug}`}
+                              disabled={editingDisabled}
+                              onPress={() => handleRemoveOrphanedSlug(slug)}
                               style={[
-                                styles.knowledgeDisclosureBody,
-                                { borderTopColor: theme.colors.border },
+                                styles.orphanRemoveBtn,
+                                {
+                                  backgroundColor: theme.colors.surface2,
+                                  borderColor: theme.colors.border,
+                                  opacity: editingDisabled ? 0.6 : 1,
+                                },
                               ]}
                             >
-                              <SettingsSwitch
-                                label="Project Memory & Decisions"
-                                hint="Keep memory.md and decisions.md for this project."
-                                value={projectMemoryOn}
-                                disabled={editingDisabled}
-                                onValueChange={(nextVal) =>
-                                  handleAssignmentFlagChange(
-                                    engineer.slug,
-                                    "projectMemoryEnabled",
-                                    nextVal,
-                                  )
-                                }
+                              <Icon
+                                name="Trash2"
+                                size={12}
+                                color={theme.colors.statusDanger}
                               />
-
-                              <SettingsSwitch
-                                label="Project Skills"
-                                hint="Use project skills for this Engineer."
-                                value={projectSkillsOn}
-                                disabled={editingDisabled}
-                                onValueChange={(nextVal) =>
-                                  handleAssignmentFlagChange(
-                                    engineer.slug,
-                                    "projectSkillsEnabled",
-                                    nextVal,
-                                  )
-                                }
-                              />
-
-                              <SettingsSwitch
-                                label="Global Memory & Decisions"
-                                hint="Include this Engineer's global memory and decisions."
-                                value={globalMemoryOn}
-                                disabled={editingDisabled}
-                                onValueChange={(nextVal) =>
-                                  handleAssignmentFlagChange(
-                                    engineer.slug,
-                                    "muteGlobalMemory",
-                                    !nextVal,
-                                  )
-                                }
-                              />
-
-                              <View
+                              <Text
                                 style={[
-                                  styles.manageKnowledgeRow,
-                                  { borderTopColor: theme.colors.border },
+                                  styles.orphanRemoveText,
+                                  { color: theme.colors.statusDanger },
                                 ]}
                               >
-                                {savedAssignment ? (
-                                  <View style={styles.manageKnowledgeGroup}>
-                                    <Pressable
-                                      accessibilityRole="button"
-                                      disabled={editingDisabled}
-                                      onPress={() => setKnowledgeEngineer(engineer)}
-                                      style={[
-                                        styles.manageKnowledgeBtn,
-                                        {
-                                          backgroundColor: theme.colors.surface2,
-                                          borderColor: theme.colors.border,
-                                          opacity: editingDisabled ? 0.6 : 1,
-                                        },
-                                      ]}
-                                    >
-                                      <Icon
-                                        name="BookOpen"
-                                        size={13}
-                                        color={theme.colors.foreground}
-                                      />
-                                      <Text
-                                        style={[
-                                          styles.manageKnowledgeBtnText,
-                                          { color: theme.colors.foreground },
-                                        ]}
-                                      >
-                                        Manage Knowledge
-                                      </Text>
-                                    </Pressable>
-                                    {hasUnsavedKnowledgeToggles ? (
-                                      <Text
-                                        style={[
-                                          styles.saveFirstHint,
-                                          { color: theme.colors.foregroundMuted },
-                                        ]}
-                                      >
-                                        Unsaved toggle changes apply after saving.
-                                      </Text>
-                                    ) : null}
-                                  </View>
-                                ) : (
-                                  <Text
-                                    style={[
-                                      styles.saveFirstHint,
-                                      { color: theme.colors.foregroundMuted },
-                                    ]}
-                                  >
-                                    Save first to manage files.
-                                  </Text>
-                                )}
-                              </View>
-                            </View>
-                          ) : null}
-                        </View>
+                                Remove
+                              </Text>
+                            </Pressable>
+                          </View>
+                        ))}
                       </View>
-                    </SettingsCard>
-                  );
-                })}
-              </View>
-            )}
-          </SettingsSection>
+                    </View>
+                  ) : null}
+                  {engineers.length === 0 ? (
+                    <View
+                      style={[
+                        styles.emptyCard,
+                        {
+                          backgroundColor: theme.colors.surface1,
+                          borderColor: theme.colors.border,
+                        },
+                      ]}
+                    >
+                      <Icon name="Users" size={26} color={theme.colors.foregroundMuted} />
+                      <Text style={[styles.emptyTitle, { color: theme.colors.foreground }]}>
+                        No global Engineers defined yet
+                      </Text>
+                      <Text style={[styles.emptyHint, { color: theme.colors.foregroundMuted }]}>
+                        Create Engineers first, then assign them to this project with custom
+                        instructions.
+                      </Text>
+                      {onCreateEngineer ? (
+                        <Pressable
+                          accessibilityRole="button"
+                          onPress={onCreateEngineer}
+                          style={[
+                            styles.createFirstButton,
+                            { backgroundColor: theme.colors.accent },
+                          ]}
+                        >
+                          <Icon name="UserPlus" size={15} color={theme.colors.accentForeground} />
+                          <Text
+                            style={[styles.buttonText, { color: theme.colors.accentForeground }]}
+                          >
+                            Create first Engineer
+                          </Text>
+                        </Pressable>
+                      ) : null}
+                    </View>
+                  ) : (
+                    <>
+                      <View style={styles.searchToolbar}>
+                        <TextInput
+                          value={searchQuery}
+                          onChangeText={setSearchQuery}
+                          placeholder="Search by name, handle or guild"
+                          placeholderTextColor={theme.colors.foregroundMuted}
+                          style={[
+                            styles.searchInput,
+                            { color: theme.colors.foreground, borderColor: theme.colors.border },
+                          ]}
+                        />
+                      </View>
+                      {visibleEngineers.length === 0 ? (
+                        <Text style={{ color: theme.colors.foregroundMuted }}>No matching Engineers.</Text>
+                      ) : null}
+                      {visibleEngineers.map(renderAssignment)}
+                    </>
+                  )}
+                </>
+              )}
+            </>
+          )}
+        </ScrollView>
+        {discardConfirmationNode ? null : footerNode}
+      </View>
 
-          {unassignedEngineers.length > 0 ? (
-            <SettingsSection title={`Available (${unassignedEngineers.length})`}>
-              <SettingsCard>
-                {unassignedEngineers.map((engineer) => (
-                  <SettingsSwitch
-                    key={engineer.slug}
-                    label={engineer.name}
-                    hint={`@${engineer.slug}`}
-                    value={false}
-                    disabled={editingDisabled}
-                    onValueChange={(nextAssigned) =>
-                      handleToggleEngineer(engineer, nextAssigned)
-                    }
-                  />
-                ))}
-              </SettingsCard>
-            </SettingsSection>
-          ) : null}
-        </>
-      )}
-      </TeamDialog>
-
-      {open && !suspended && knowledgeEngineer ? (
+      {!suspended && knowledgeEngineer ? (
         <KnowledgeManagerDialog
           open
           onRequestClose={() => setKnowledgeEngineer(null)}
           hostId={host.id}
           target={projectKnowledgeTarget}
           title={`${knowledgeEngineer.name} · Project Knowledge`}
-          subtitle={`${dialogTitle} · @${knowledgeEngineer.slug}`}
+          subtitle={`${projectTitle} · @${knowledgeEngineer.slug}`}
           pendingToggleNotice={(() => {
             const draftEntry = draftConfig.engineers[knowledgeEngineer.slug];
             const savedEntry = savedConfig.engineers[knowledgeEngineer.slug];
@@ -1691,6 +1683,7 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   parseErrorTitle: {
+    flexShrink: 1,
     fontSize: 13,
     fontWeight: "600",
   },
@@ -1739,28 +1732,51 @@ const styles = StyleSheet.create({
     flex: 1,
     fontSize: 12,
   },
-  dialogFooterRow: {
-    justifyContent: "space-between",
-    gap: 10,
+  editor: {
+    flex: 1,
+    width: "100%",
+    maxWidth: 1120,
+    alignSelf: "center",
   },
-  dialogFooterCompact: {
-    flexDirection: "column",
-    alignItems: "stretch",
-  },
-  dialogFooterWide: {
+  scroller: { flex: 1 },
+  projectHeader: {
     flexDirection: "row",
     alignItems: "center",
+    gap: 10,
+    paddingVertical: 12,
+  },
+  backButton: {
+    flexDirection: "row",
+    alignItems: "center",
+    minHeight: 44,
+    paddingRight: 6,
+  },
+  dialogFooterRow: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    alignItems: "center",
+    justifyContent: "space-between",
+    borderTopWidth: 1,
+    paddingVertical: 10,
+    gap: 8,
   },
   dialogFooterLeft: {
+    flexGrow: 1,
     flexDirection: "row",
     alignItems: "center",
     gap: 8,
   },
   dialogFooterRight: {
+    maxWidth: "100%",
+    flexWrap: "wrap",
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "flex-end",
     gap: 10,
+  },
+  compactFooterButton: {
+    paddingHorizontal: 7,
+    minHeight: 44,
   },
   resetButton: {
     borderWidth: 1,
@@ -1822,23 +1838,24 @@ const styles = StyleSheet.create({
   loadingText: {
     fontSize: 13,
   },
-  engineersList: {
-    gap: 12,
-  },
-  emptyAssignedText: {
-    fontSize: 13,
-    paddingVertical: 4,
-  },
   assignedCardHeader: {
     flexDirection: "row",
     alignItems: "center",
-    paddingLeft: 14,
+    paddingHorizontal: 12,
+    gap: 10,
   },
-  assignedSwitchWrap: {
+  disclosure: {
     flex: 1,
     minWidth: 0,
+    flexDirection: "row",
+    minHeight: 52,
+    paddingVertical: 8,
+    gap: 8,
+    alignItems: "center",
   },
+  chevronSpacer: { width: 18 },
   cardBody: {
+    paddingTop: 10,
     paddingHorizontal: 14,
     paddingBottom: 14,
     gap: 10,
@@ -1859,9 +1876,6 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderRadius: 8,
     overflow: "hidden",
-  },
-  knowledgeDisclosureBody: {
-    borderTopWidth: 1,
   },
   manageKnowledgeRow: {
     borderTopWidth: 1,

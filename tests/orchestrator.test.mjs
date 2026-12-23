@@ -8,6 +8,7 @@ import {
 } from "../shared/types.ts";
 import { listAllWorkspaces } from "../server/project-binding.ts";
 import {
+  clearAllPendingInlineContextState,
   dispatchTarget,
   inferNeedsInlineContext,
   listAllWorkspacesActiveEngineers,
@@ -635,6 +636,278 @@ test("listAllWorkspaces and listActiveAgents paginate, guard cursor loops/page l
     assert.deepEqual(errRes.result.activeAgents, []);
     assert.equal(errRes.errors.length, 1);
   } finally {
+    await env.cleanup();
+  }
+});
+
+test("resolveEngineerAgentConfig and startOrMessageEngineer resolve blank model from host catalog default without guessing or altering explicit models", async () => {
+  const env = await createTempEnv("paseo-engineers-orch-blank-model-");
+
+  try {
+    const defaultModelEng = makeEngineer({
+      slug: "codex-default",
+      name: "Codex Default",
+      provider: "codex",
+      model: "",
+    });
+    const explicitModelEng = makeEngineer({
+      slug: "codex-explicit",
+      name: "Codex Explicit",
+      provider: "codex",
+      model: "gpt-5.4",
+    });
+    const preformattedProviderEng = makeEngineer({
+      slug: "preformatted",
+      name: "Preformatted",
+      provider: "openrouter/anthropic/claude-sonnet-4",
+      model: "",
+    });
+    const blankProfileEng = makeEngineer({
+      slug: "profile-default",
+      name: "Profile Default",
+      modelConfigMode: "profile",
+      agentProfileId: "prof_blank_model",
+      provider: "",
+      model: "",
+    });
+    await setupProject(env, [
+      defaultModelEng,
+      explicitModelEng,
+      preformattedProviderEng,
+      blankProfileEng,
+    ]);
+
+    const ws = makeWorkspace({
+      id: "ws_bm",
+      projectId: "prj_bm",
+      projectRootPath: env.projectDir,
+    });
+
+    // 1. Blank custom model resolves host snapshot default (skipping unselectable defaults) and reuses snapshot for inline check
+    const snapMock = createMockPaseo({
+      workspaces: [ws],
+      agentProfiles: [
+        { id: "prof_blank_model", name: "Codex Default Profile", provider: "codex" },
+      ],
+      providerSnapshot: [
+        {
+          provider: "codex",
+          status: "ready",
+          enabled: true,
+          source: "builtin",
+          models: [
+            { id: "gpt-retired", isDefault: true, isSelectable: false },
+            { id: "gpt-6.3-astra", isDefault: true },
+            { id: "gpt-6.2-sol", isDefault: false },
+          ],
+        },
+      ],
+    });
+    let listModelsCalls = 0;
+    snapMock.paseo.providers.listModels = async () => {
+      listModelsCalls += 1;
+      return { provider: "codex", models: [] };
+    };
+
+    const startedDefault = await startOrMessageEngineer(snapMock.paseo, {
+      workspaceId: "ws_bm",
+      engineerSlug: "codex-default",
+      startOnly: true,
+    });
+    assert.equal(startedDefault.action, "started");
+    assert.equal(snapMock.calls.agentsCreate[0].config.provider, "codex/gpt-6.3-astra");
+    assert.equal(snapMock.calls.agentsCreate[0].prompt, undefined);
+    assert.equal(snapMock.calls.providersSnapshot.length, 1);
+    assert.deepEqual(snapMock.calls.providersSnapshot[0], { cwd: env.projectDir });
+    assert.equal(listModelsCalls, 0);
+
+    // Profile with blank model resolves the same host catalog default
+    const resolvedProfile = await resolveEngineerAgentConfig(
+      snapMock.paseo,
+      blankProfileEng,
+      env.projectDir,
+    );
+    assert.equal(resolvedProfile.config.provider, "codex/gpt-6.3-astra");
+    assert.equal(resolvedProfile.rawProvider, "codex");
+
+    // 2. Explicit models and pre-formatted provider/model specs are untouched and do not query listModels
+    const resolvedExplicit = await resolveEngineerAgentConfig(
+      snapMock.paseo,
+      explicitModelEng,
+      env.projectDir,
+    );
+    assert.equal(resolvedExplicit.config.provider, "codex/gpt-5.4");
+    assert.equal(listModelsCalls, 0);
+
+    const resolvedPreformatted = await resolveEngineerAgentConfig(
+      snapMock.paseo,
+      preformattedProviderEng,
+      env.projectDir,
+    );
+    assert.equal(resolvedPreformatted.config.provider, "openrouter/anthropic/claude-sonnet-4");
+    assert.equal(resolvedPreformatted.rawProvider, "openrouter");
+    assert.equal(listModelsCalls, 0);
+
+    // 3. Falls back to providers.listModels when snapshot has no models for the provider
+    const fallbackMock = createMockPaseo({
+      workspaces: [ws],
+      providerSnapshot: [
+        { provider: "codex", status: "loading", enabled: true, source: "builtin" },
+      ],
+    });
+    const listModelsArgs = [];
+    fallbackMock.paseo.providers.listModels = async (provider, options) => {
+      listModelsArgs.push({ provider, options });
+      return {
+        provider,
+        models: [
+          { id: "gpt-6.2-sol", isDefault: false },
+          { id: "gpt-6.3-astra", isDefault: true },
+        ],
+      };
+    };
+
+    const resolvedFallback = await resolveEngineerAgentConfig(
+      fallbackMock.paseo,
+      defaultModelEng,
+      env.projectDir,
+    );
+    assert.equal(resolvedFallback.config.provider, "codex/gpt-6.3-astra");
+    assert.deepEqual(listModelsArgs, [{ provider: "codex", options: { cwd: env.projectDir } }]);
+
+    // 4. Never guesses when catalog has models without isDefault: true (or only unselectable defaults); throws actionable error
+    const noDefaultMock = createMockPaseo({
+      workspaces: [ws],
+      providerSnapshot: [
+        {
+          provider: "codex",
+          status: "ready",
+          enabled: true,
+          models: [
+            { id: "gpt-6.2-sol", isDefault: false },
+            { id: "gpt-hidden", isDefault: true, isSelectable: false },
+          ],
+        },
+      ],
+    });
+    noDefaultMock.paseo.providers.listModels = async () => ({
+      provider: "codex",
+      models: [{ id: "gpt-6.2-sol", isDefault: false }],
+    });
+
+    await assert.rejects(
+      () => resolveEngineerAgentConfig(noDefaultMock.paseo, defaultModelEng, env.projectDir),
+      /Codex Default.*@codex-default.*provider "codex" with no model selected.*host catalog has no default model.*Select an explicit model/i,
+    );
+
+    // 5. Surfaces diagnostic error when catalog lookup fails or reports a provider error
+    const errorCatalogMock = createMockPaseo({
+      providerSnapshot: [
+        { provider: "codex", status: "error", enabled: true, error: "Codex CLI not authenticated" },
+      ],
+    });
+    errorCatalogMock.paseo.providers.listModels = async () => ({
+      provider: "codex",
+      models: [],
+      error: "Codex CLI not authenticated",
+    });
+
+    await assert.rejects(
+      () => resolveEngineerAgentConfig(errorCatalogMock.paseo, defaultModelEng, env.projectDir),
+      /no default model for "codex" \(Codex CLI not authenticated\).*Select an explicit model/i,
+    );
+  } finally {
+    await env.cleanup();
+  }
+});
+
+test("startOrMessageEngineer startOnly returns existing active tab, starts idle inline tab without prompt, and deduplicates concurrent starts", async () => {
+  const env = await createTempEnv("paseo-engineers-startonly-");
+  try {
+    recordProviderAppendPromptSupport("synth-startonly-inline", false);
+    const fe = makeEngineer({ slug: "fe", name: "Frontend", provider: "codex" });
+    const be = makeEngineer({ slug: "be", name: "Backend", provider: "synth-startonly-inline" });
+    await setupProject(env, [fe, be]);
+
+    const ws = makeWorkspace({ id: "ws_so", projectRootPath: env.projectDir });
+    const existingFe = makeAgent({
+      id: "agent_fe_1",
+      workspaceId: "ws_so",
+      status: "idle",
+      engineerSlug: "fe",
+      engineerName: "Frontend",
+    });
+
+    let releaseCreate;
+    const createGate = new Promise((resolve) => {
+      releaseCreate = resolve;
+    });
+    let createCalls = 0;
+    const mock = createMockPaseo({
+      workspaces: [ws],
+      agents: [existingFe],
+      onAgentCreate: async (workspaceId, payload) => {
+        createCalls += 1;
+        await createGate;
+        return {
+          id: `agent_be_${createCalls}`,
+          workspaceId,
+          title: payload.title,
+          labels: payload.labels,
+          metadata: payload.metadata,
+        };
+      },
+    });
+
+    // 1. Existing active tab returns "existing" without sending or creating.
+    const existingRes = await startOrMessageEngineer(mock.paseo, {
+      workspaceId: "ws_so",
+      engineerSlug: "fe",
+      startOnly: true,
+      source: "ui",
+    });
+    assert.deepEqual(existingRes, {
+      action: "existing",
+      agentId: "agent_fe_1",
+      engineerSlug: "fe",
+      engineerName: "Frontend",
+      workspaceId: "ws_so",
+    });
+    assert.equal(mock.calls.agentsSend.length, 0);
+    assert.equal(mock.calls.agentsCreate.length, 0);
+
+    // 2. Concurrent startOnly calls for an idle inline engineer dedup to one create with no prompt.
+    const p1 = startOrMessageEngineer(mock.paseo, {
+      workspaceId: "ws_so",
+      engineerSlug: "be",
+      startOnly: true,
+      source: "ui",
+    });
+    const p2 = startOrMessageEngineer(mock.paseo, {
+      workspaceId: "ws_so",
+      engineerSlug: "be",
+      startOnly: true,
+      source: "ui",
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    releaseCreate();
+    const [r1, r2] = await Promise.all([p1, p2]);
+
+    assert.equal(createCalls, 1);
+    assert.deepEqual(r1, r2);
+    assert.deepEqual(r1, {
+      action: "started",
+      agentId: "agent_be_1",
+      engineerSlug: "be",
+      engineerName: "Backend",
+      workspaceId: "ws_so",
+    });
+    assert.equal(mock.calls.agentsSend.length, 0);
+    assert.equal(mock.calls.agentsCreate[0].prompt, undefined);
+    assert.equal(mock.calls.agentsCreate[0].metadata[ENGINEER_METADATA_KEY].inlineContextInjected, false);
+    assert.equal(mock.calls.agentsCreate[0].metadata[ENGINEER_METADATA_KEY].pendingInlineContext, true);
+  } finally {
+    clearAllPendingInlineContextState();
     await env.cleanup();
   }
 });

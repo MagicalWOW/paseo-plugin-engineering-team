@@ -217,6 +217,7 @@ export const EngineerAgentMetadataSchema = z.object({
   guilds: z.array(z.string()).optional(),
   projectId: z.string().nullable().optional(),
   inlineContextInjected: z.boolean().optional(),
+  pendingInlineContext: z.boolean().optional(),
   contextFingerprint: z.string().optional(),
 });
 

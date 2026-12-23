@@ -15,6 +15,7 @@ import {
 } from "../client/knowledge-data.ts";
 import {
   ENGINEER_SLUG_REGEX,
+  engineerGuildSlugs,
   isGlobalMemoryEnabled,
   isGlobalMemoryIncluded,
   isGlobalSkillsEnabled,
@@ -471,10 +472,12 @@ function createBaseReactNativeStub() {
         create: (obj) => obj,
         absoluteFillObject: {},
       },
+      Switch: hostTag("Switch"),
       Text: hostTag("Text"),
       View: hostTag("View"),
     },
     ui: {
+      ComposerPill: hostTag("ComposerPill"),
       Icon: hostTag("Icon"),
       Markdown: hostTag("Markdown"),
       Modal,
@@ -1359,10 +1362,10 @@ test("EngineerEditorModal edit mode handles validation/RPC errors, busy guard, n
 });
 
 // ---------------------------------------------------------------------------
-// 4. ProjectAssignmentDialog (client/project-assignments.tsx)
+// 4. ProjectAssignmentEditor (client/project-assignments.tsx)
 // ---------------------------------------------------------------------------
 
-function setupProjectAssignmentHarness() {
+function setupProjectAssignmentHarness(initialConfig) {
   const harness = createReactHarness();
   const { reactNative, ui } = createBaseReactNativeStub();
   const teamDialog = loadRealTeamDialog(harness);
@@ -1371,8 +1374,8 @@ function setupProjectAssignmentHarness() {
 
   const engineersData = {
     engineers: [
-      makeEngineer({ slug: "fe", name: "Frontend" }),
-      makeEngineer({ slug: "be", name: "Backend" }),
+      makeEngineer({ slug: "fe", name: "Frontend", guilds: ["UX"] }),
+      makeEngineer({ slug: "be", name: "Backend", guilds: ["API"] }),
     ],
   };
   const projectsData = [{ id: "prj_1", name: "Demo App", path: "/repo/app" }];
@@ -1381,7 +1384,7 @@ function setupProjectAssignmentHarness() {
   const state = {
     projectTeamQuery: {
       data: {
-        config: { version: 1, engineers: { fe: { instructions: "Initial rule" } } },
+        config: initialConfig ?? { version: 1, engineers: { fe: { instructions: "Initial rule" } } },
         configPath: "/repo/app/.paseo/engineers.json",
         exists: true,
       },
@@ -1411,8 +1414,8 @@ function setupProjectAssignmentHarness() {
     "@getpaseo/plugin/client/ui": {
       Icon: ui.Icon,
       ProjectIcon: ui.ProjectIcon,
+      ScrollView: ui.ScrollView,
       SettingsCard: ui.SettingsCard,
-      SettingsSection: ui.SettingsSection,
       SettingsSwitch: ui.SettingsSwitch,
       TextInput: ui.TextInput,
       useToast: () => ({
@@ -1438,9 +1441,8 @@ function setupProjectAssignmentHarness() {
         return harness.jsxRuntime.jsx(hostTag("KnowledgeManagerDialogStub"), props);
       },
     },
-    "./team-dialog": teamDialog,
-    "./team-ui": {
-      CollapsibleSectionHeader: hostTag("CollapsibleSectionHeader"),
+    "./team-dialog": {
+      DiscardConfirmation: teamDialog.DiscardConfirmation,
     },
   });
 
@@ -1453,54 +1455,199 @@ function setupProjectAssignmentHarness() {
   return { harness, mod, state, toasts, knowledgeDialogProps, hostProps };
 }
 
-test("ProjectAssignmentDialog guards dirty close, handles repeated dismissal, save error/success, and busy blocking", async () => {
+test("ProjectAssignmentEditor unified list, inline collapsed settings, search, orphan removal, default star, and save preservation", async () => {
+  const ctx = setupProjectAssignmentHarness({
+    version: 1,
+    engineers: {
+      fe: { instructions: "Initial rule", projectSkillsEnabled: false },
+      ghost: { instructions: "Orphan rule" },
+    },
+  });
+  const { ProjectAssignmentEditor } = ctx.mod;
+  const saved = [];
+  let closeCalls = 0;
+  ctx.state.saveProjectTeam.mutateAsync = async (payload) => {
+    saved.push(payload);
+    return { config: payload.config };
+  };
+
+  const mounted = ctx.harness.mount(ProjectAssignmentEditor, {
+    ...ctx.hostProps,
+    projectPath: "/repo/app",
+    suspended: false,
+    onClose: () => {
+      closeCalls += 1;
+    },
+  });
+  try {
+    const searchPlaceholder = "Search by name, handle or guild";
+    const instrPlaceholder = "Project-specific rules or conventions...";
+    const getRowSwitches = () =>
+      findAll(mounted.tree(), (n) => n.type === "Switch").map((s) => [s.props.accessibilityLabel, s.props.value]);
+    const getAssignSwitch = (name) =>
+      findOne(
+        mounted.tree(),
+        (n) => n.type === "Switch" && n.props?.accessibilityLabel === `Assign ${name} to project`,
+        `${name} assign Switch`,
+      );
+
+    // Stable unified order with settings collapsed by default.
+    assert.deepEqual(getRowSwitches(), [
+      ["Assign Frontend to project", true],
+      ["Assign Backend to project", false],
+    ]);
+    assert.equal(findAll(mounted.tree(), (n) => n.type === "TextInput" && n.props?.placeholder === instrPlaceholder).length, 0);
+    assert.equal(findAll(mounted.tree(), (n) => n.type === "SettingsSwitch" && n.props?.label === "Project Memory & Decisions").length, 0);
+
+    const feDisclosure = findPressableByA11yLabel(mounted.tree(), "Project settings for Frontend");
+    assert.equal(feDisclosure.props.accessibilityState.expanded, false);
+    assert.ok(findPressableByA11yLabel(mounted.tree(), "Set Frontend as default for new workspaces"));
+    assert.equal(findAll(mounted.tree(), (n) => n.props?.accessibilityLabel === "Project settings for Backend").length, 0);
+
+    // Search filters by guild, handle, and empty match, then restores order.
+    mounted.act(() => findTextInputByPlaceholder(mounted.tree(), searchPlaceholder).props.onChangeText("api"));
+    assert.deepEqual(getRowSwitches(), [["Assign Backend to project", false]]);
+    mounted.act(() => findTextInputByPlaceholder(mounted.tree(), searchPlaceholder).props.onChangeText("@fe"));
+    assert.deepEqual(getRowSwitches(), [["Assign Frontend to project", true]]);
+    mounted.act(() => findTextInputByPlaceholder(mounted.tree(), searchPlaceholder).props.onChangeText("zzz"));
+    assert.match(textOf(mounted.tree()), /No matching Engineers\./);
+    mounted.act(() => findTextInputByPlaceholder(mounted.tree(), searchPlaceholder).props.onChangeText(""));
+    assert.deepEqual(getRowSwitches(), [
+      ["Assign Frontend to project", true],
+      ["Assign Backend to project", false],
+    ]);
+
+    // Assigning Backend keeps stable order and starts collapsed; expanding shows save-first hint.
+    mounted.act(() => getAssignSwitch("Backend").props.onValueChange(true));
+    assert.deepEqual(getRowSwitches(), [
+      ["Assign Frontend to project", true],
+      ["Assign Backend to project", true],
+    ]);
+    assert.equal(findPressableByA11yLabel(mounted.tree(), "Project settings for Backend").props.accessibilityState.expanded, false);
+    mounted.act(() => findPressableByA11yLabel(mounted.tree(), "Project settings for Backend").props.onPress());
+    assert.match(textOf(mounted.tree()), /Save first to manage files\./);
+    assert.equal(maybeFindPressableByText(mounted.tree(), "Manage Knowledge"), null);
+
+    // Unassigning clears expanded state cleanly.
+    mounted.act(() => getAssignSwitch("Backend").props.onValueChange(false));
+    mounted.act(() => getAssignSwitch("Backend").props.onValueChange(true));
+    assert.equal(findPressableByA11yLabel(mounted.tree(), "Project settings for Backend").props.accessibilityState.expanded, false);
+
+    // Expanding Frontend shows instructions, all 3 switches, and Manage Knowledge directly.
+    mounted.act(() => findPressableByA11yLabel(mounted.tree(), "Project settings for Frontend").props.onPress());
+    assert.equal(findPressableByA11yLabel(mounted.tree(), "Project settings for Frontend").props.accessibilityState.expanded, true);
+    assert.match(textOf(mounted.tree()), /Project instructions/);
+    assert.equal(findSettingsSwitchByLabel(mounted.tree(), "Project Memory & Decisions").props.value, true);
+    assert.equal(findSettingsSwitchByLabel(mounted.tree(), "Project Skills").props.value, false);
+    assert.equal(findSettingsSwitchByLabel(mounted.tree(), "Global Memory & Decisions").props.value, true);
+    assert.ok(findPressableByText(mounted.tree(), "Manage Knowledge"));
+
+    // Star default, edit instructions, toggle global memory, remove orphan, and save.
+    mounted.act(() => findPressableByA11yLabel(mounted.tree(), "Set Frontend as default for new workspaces").props.onPress());
+    mounted.act(() => findTextInputByPlaceholder(mounted.tree(), instrPlaceholder).props.onChangeText("Use RN primitives."));
+    mounted.act(() => findSettingsSwitchByLabel(mounted.tree(), "Global Memory & Decisions").props.onValueChange(false));
+
+    // Off/on before save restores staged instructions/flags while preserving a newly chosen default.
+    mounted.act(() => getAssignSwitch("Frontend").props.onValueChange(false));
+    assert.equal(getAssignSwitch("Frontend").props.value, false);
+    assert.equal(findAll(mounted.tree(), (n) => n.props?.accessibilityLabel === "Project settings for Frontend").length, 0);
+    mounted.act(() => findPressableByA11yLabel(mounted.tree(), "Set Backend as default for new workspaces").props.onPress());
+    assert.ok(findPressableByA11yLabel(mounted.tree(), "Clear Backend as default for new workspaces"));
+
+    mounted.act(() => getAssignSwitch("Frontend").props.onValueChange(true));
+    assert.equal(findPressableByA11yLabel(mounted.tree(), "Project settings for Frontend").props.accessibilityState.expanded, false);
+    assert.ok(findPressableByA11yLabel(mounted.tree(), "Clear Backend as default for new workspaces"));
+    assert.ok(findPressableByA11yLabel(mounted.tree(), "Set Frontend as default for new workspaces"));
+    mounted.act(() => findPressableByA11yLabel(mounted.tree(), "Project settings for Frontend").props.onPress());
+    assert.equal(findTextInputByPlaceholder(mounted.tree(), instrPlaceholder).props.value, "Use RN primitives.");
+    assert.equal(findSettingsSwitchByLabel(mounted.tree(), "Project Skills").props.value, false);
+    assert.equal(findSettingsSwitchByLabel(mounted.tree(), "Global Memory & Decisions").props.value, false);
+
+    // Off/on restores default when no other engineer holds it.
+    mounted.act(() => getAssignSwitch("Backend").props.onValueChange(false));
+    mounted.act(() => getAssignSwitch("Backend").props.onValueChange(true));
+    assert.ok(findPressableByA11yLabel(mounted.tree(), "Clear Backend as default for new workspaces"));
+    mounted.act(() => findPressableByA11yLabel(mounted.tree(), "Set Frontend as default for new workspaces").props.onPress());
+
+    mounted.act(() => findPressableByA11yLabel(mounted.tree(), "Remove unknown engineer @ghost").props.onPress());
+
+    await mounted.actAsync(async () => {
+      findPressableByText(mounted.tree(), "Save changes").props.onPress();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    assert.equal(closeCalls, 1);
+    assert.deepEqual(saved, [
+      {
+        projectPath: "/repo/app",
+        config: {
+          version: 1,
+          engineers: {
+            fe: {
+              instructions: "Use RN primitives.",
+              default: true,
+              projectSkillsEnabled: false,
+              muteGlobalMemory: true,
+            },
+            be: { instructions: "" },
+          },
+        },
+      },
+    ]);
+  } finally {
+    mounted.unmount();
+  }
+});
+
+test("ProjectAssignmentEditor guards dirty close via Cancel/Back, tracks onNavigationBlockedChange, handles save errors, busy, parseError, and nested knowledge suspension", async () => {
   const ctx = setupProjectAssignmentHarness();
-  const { ProjectAssignmentDialog } = ctx.mod;
+  const { ProjectAssignmentEditor } = ctx.mod;
+  const blockedHistory = [];
   let closeCalls = 0;
 
   const baseProps = {
     ...ctx.hostProps,
     projectPath: "/repo/app",
-    open: true,
+    suspended: false,
     onClose: () => {
       closeCalls += 1;
     },
+    onNavigationBlockedChange: (blocked) => {
+      blockedHistory.push(blocked);
+    },
   };
 
-  const mounted = ctx.harness.mount(ProjectAssignmentDialog, baseProps);
+  const mounted = ctx.harness.mount(ProjectAssignmentEditor, baseProps);
   try {
-    // Clean close
-    mounted.act(() => findPressableByText(mounted.tree(), "Cancel").props.onPress());
-    assert.equal(closeCalls, 1);
-
-    // Dirty edit via instructions
     const instrPlaceholder = "Project-specific rules or conventions...";
-    mounted.act(() =>
-      findTextInputByPlaceholder(mounted.tree(), instrPlaceholder).props.onChangeText("Updated rule"),
-    );
+    assert.equal(blockedHistory.at(-1), false);
+
+    // Clean close via Cancel and Back to projects.
     mounted.act(() => findPressableByText(mounted.tree(), "Cancel").props.onPress());
-    assert.match(textOf(mounted.tree()), /Save & close/);
-    assert.equal(findPressableByText(mounted.tree(), "Save & close").props.disabled, false);
-
-    // Repeated Escape keeps editing
-    mounted.act(() => findOverlayRoot(mounted.tree()).props.onKeyDown(makeEscapeEvent().event));
-    assert.equal(maybeFindPressableByText(mounted.tree(), "Save & close"), null);
-    assert.equal(closeCalls, 1);
-
-    // Reverting edit returns to clean close
-    mounted.act(() =>
-      findTextInputByPlaceholder(mounted.tree(), instrPlaceholder).props.onChangeText("Initial rule"),
-    );
-    mounted.act(() => findBackdrop(mounted.tree()).props.onPress());
+    mounted.act(() => findPressableByA11yLabel(mounted.tree(), "Back to projects").props.onPress());
     assert.equal(closeCalls, 2);
 
-    // Save error preserves draft without closing
+    // Dirty edit blocks navigation and shows inline confirmation (hiding footer).
+    mounted.act(() => findPressableByA11yLabel(mounted.tree(), "Project settings for Frontend").props.onPress());
+    mounted.act(() => findTextInputByPlaceholder(mounted.tree(), instrPlaceholder).props.onChangeText("Updated rule"));
+    assert.equal(blockedHistory.at(-1), true);
+    mounted.act(() => findPressableByA11yLabel(mounted.tree(), "Back to projects").props.onPress());
+    assert.match(textOf(mounted.tree()), /Save & close/);
+    assert.equal(maybeFindPressableByText(mounted.tree(), "Save changes"), null);
+
+    // Keep editing restores form; reverting clears blocked flag.
+    mounted.act(() => findPressableByText(mounted.tree(), "Keep editing").props.onPress());
+    assert.equal(findTextInputByPlaceholder(mounted.tree(), instrPlaceholder).props.value, "Updated rule");
+    mounted.act(() => findTextInputByPlaceholder(mounted.tree(), instrPlaceholder).props.onChangeText("Initial rule"));
+    assert.equal(blockedHistory.at(-1), false);
+    mounted.act(() => findPressableByText(mounted.tree(), "Cancel").props.onPress());
+    assert.equal(closeCalls, 3);
+
+    // Save error preserves draft; busy blocks Cancel and Back; Save & close succeeds.
     ctx.state.saveProjectTeam.mutateAsync = async () => {
       throw new Error("write denied");
     };
-    mounted.act(() =>
-      findTextInputByPlaceholder(mounted.tree(), instrPlaceholder).props.onChangeText("Will fail"),
-    );
+    mounted.act(() => findTextInputByPlaceholder(mounted.tree(), instrPlaceholder).props.onChangeText("Will fail"));
     mounted.act(() => findPressableByText(mounted.tree(), "Cancel").props.onPress());
     await mounted.actAsync(async () => {
       findPressableByText(mounted.tree(), "Save & close").props.onPress();
@@ -1509,19 +1656,17 @@ test("ProjectAssignmentDialog guards dirty close, handles repeated dismissal, sa
     });
     assert.match(textOf(mounted.tree()), /write denied/);
     assert.equal(findTextInputByPlaceholder(mounted.tree(), instrPlaceholder).props.value, "Will fail");
-    assert.equal(closeCalls, 2);
+    assert.equal(closeCalls, 3);
 
-    // Busy ignores dismissal
     ctx.state.saveProjectTeam.isPending = true;
     mounted.rerender({ ...baseProps });
-    mounted.act(() => findOverlayRoot(mounted.tree()).props.onKeyDown(makeEscapeEvent().event));
-    mounted.act(() => findPressableByA11yLabel(mounted.tree(), "Close").props.onPress());
+    assert.equal(blockedHistory.at(-1), true);
     mounted.act(() => findPressableByText(mounted.tree(), "Cancel").props.onPress());
-    assert.equal(closeCalls, 2);
+    mounted.act(() => findPressableByA11yLabel(mounted.tree(), "Back to projects").props.onPress());
+    assert.equal(closeCalls, 3);
     ctx.state.saveProjectTeam.isPending = false;
     mounted.rerender({ ...baseProps });
 
-    // Save success closes cleanly
     const saved = [];
     ctx.state.saveProjectTeam.mutateAsync = async (payload) => {
       saved.push(payload);
@@ -1535,87 +1680,61 @@ test("ProjectAssignmentDialog guards dirty close, handles repeated dismissal, sa
     });
     assert.equal(saved.length, 1);
     assert.equal(saved[0].config.engineers.fe.instructions, "Will fail");
-    assert.equal(closeCalls, 3);
+    assert.equal(closeCalls, 4);
+
+    // Nested Manage Knowledge hides editor, blocks navigation, and survives suspended toggle.
+    mounted.act(() => findPressableByText(mounted.tree(), "Manage Knowledge").props.onPress());
+    assert.ok(findOne(mounted.tree(), (n) => n.type === "KnowledgeManagerDialogStub", "KnowledgeManagerDialogStub"));
+    assert.equal(blockedHistory.at(-1), true);
+    assert.equal(
+      findAll(mounted.tree(), (n) => n.type === "View" && n.props?.["aria-hidden"] === true).length > 0,
+      true,
+    );
+    mounted.rerender({ ...baseProps, suspended: true });
+    assert.equal(findAll(mounted.tree(), (n) => n.type === "KnowledgeManagerDialogStub").length, 0);
+    mounted.rerender({ ...baseProps, suspended: false });
+    assert.ok(findOne(mounted.tree(), (n) => n.type === "KnowledgeManagerDialogStub", "KnowledgeManagerDialogStub"));
+    mounted.act(() => ctx.knowledgeDialogProps.at(-1).onRequestClose());
+    assert.equal(findTextInputByPlaceholder(mounted.tree(), instrPlaceholder).props.value, "Will fail");
   } finally {
     mounted.unmount();
   }
-});
 
-test("ProjectAssignmentDialog handles parseError initially vs after local edits and preserves nested knowledgeEngineer across suspension", () => {
-  const ctx = setupProjectAssignmentHarness();
-  const { ProjectAssignmentDialog } = ctx.mod;
-  let closeCalls = 0;
-
-  const baseProps = {
-    ...ctx.hostProps,
+  // parseError: initially broken closes cleanly; local edit + refetch parseError omits Save & close.
+  const brokenCtx = setupProjectAssignmentHarness({ version: 1, engineers: {} });
+  brokenCtx.state.projectTeamQuery.data = {
+    config: { version: 1, engineers: {} },
+    configPath: "/repo/app/.paseo/engineers.json",
+    exists: true,
+    parseError: "Unexpected token }",
+  };
+  let brokenCloses = 0;
+  const brokenMount = brokenCtx.harness.mount(brokenCtx.mod.ProjectAssignmentEditor, {
+    ...brokenCtx.hostProps,
     projectPath: "/repo/app",
-    open: true,
-    suspended: false,
-    onClose: () => {
-      closeCalls += 1;
-    },
-  };
-
-  // Case A: initially broken config stays clean and closes directly
-  ctx.state.projectTeamQuery = {
-    ...ctx.state.projectTeamQuery,
-    data: {
-      config: { version: 1, engineers: {} },
-      configPath: "/repo/app/.paseo/engineers.json",
-      exists: true,
-      parseError: "Unexpected token }",
-    },
-  };
-  const brokenMount = ctx.harness.mount(ProjectAssignmentDialog, baseProps);
+    onClose: () => { brokenCloses += 1; },
+  });
   try {
-    brokenMount.act(() => findOverlayRoot(brokenMount.tree()).props.onKeyDown(makeEscapeEvent().event));
-    assert.equal(closeCalls, 1);
+    brokenMount.act(() => findPressableByA11yLabel(brokenMount.tree(), "Back to projects").props.onPress());
+    assert.equal(brokenCloses, 1);
   } finally {
     brokenMount.unmount();
   }
 
-  // Case B: valid load -> no local edits -> refetch develops parseError -> stays clean
-  ctx.state.projectTeamQuery = {
-    ...ctx.state.projectTeamQuery,
-    data: {
-      config: { version: 1, engineers: { fe: { instructions: "Initial rule" } } },
-      configPath: "/repo/app/.paseo/engineers.json",
-      exists: true,
-    },
+  const raceCtx = setupProjectAssignmentHarness();
+  let raceCloses = 0;
+  const raceProps = {
+    ...raceCtx.hostProps,
+    projectPath: "/repo/app",
+    onClose: () => { raceCloses += 1; },
   };
-  const mounted = ctx.harness.mount(ProjectAssignmentDialog, baseProps);
+  const raceMount = raceCtx.harness.mount(raceCtx.mod.ProjectAssignmentEditor, raceProps);
   try {
-    ctx.state.projectTeamQuery = {
-      ...ctx.state.projectTeamQuery,
-      data: {
-        config: { version: 1, engineers: {} },
-        configPath: "/repo/app/.paseo/engineers.json",
-        exists: true,
-        parseError: "Broken JSON after refetch",
-      },
-    };
-    mounted.rerender({ ...baseProps });
-    mounted.act(() => findPressableByText(mounted.tree(), "Cancel").props.onPress());
-    assert.equal(closeCalls, 2);
-
-    // Case C: valid load -> local edit -> refetch develops parseError -> guards close and omits Save & close
-    ctx.state.projectTeamQuery = {
-      ...ctx.state.projectTeamQuery,
-      data: {
-        config: { version: 1, engineers: { fe: { instructions: "Initial rule" } } },
-        configPath: "/repo/app/.paseo/engineers.json",
-        exists: true,
-      },
-    };
-    mounted.rerender({ ...baseProps, open: false });
-    mounted.rerender({ ...baseProps, open: true });
     const instrPlaceholder = "Project-specific rules or conventions...";
-    mounted.act(() =>
-      findTextInputByPlaceholder(mounted.tree(), instrPlaceholder).props.onChangeText("Local draft"),
-    );
-
-    ctx.state.projectTeamQuery = {
-      ...ctx.state.projectTeamQuery,
+    raceMount.act(() => findPressableByA11yLabel(raceMount.tree(), "Project settings for Frontend").props.onPress());
+    raceMount.act(() => findTextInputByPlaceholder(raceMount.tree(), instrPlaceholder).props.onChangeText("Local draft"));
+    raceCtx.state.projectTeamQuery = {
+      ...raceCtx.state.projectTeamQuery,
       data: {
         config: { version: 1, engineers: {} },
         configPath: "/repo/app/.paseo/engineers.json",
@@ -1623,59 +1742,17 @@ test("ProjectAssignmentDialog handles parseError initially vs after local edits 
         parseError: "Broken JSON during edit",
       },
     };
-    mounted.rerender({ ...baseProps });
-    mounted.act(() => findPressableByText(mounted.tree(), "Cancel").props.onPress());
-    assert.equal(maybeFindPressableByText(mounted.tree(), "Save & close"), null);
-    assert.match(textOf(mounted.tree()), /parse error/);
-    assert.equal(findPressableByText(mounted.tree(), "Discard").props.disabled, false);
-
-    // Keep editing preserves local draft
-    mounted.act(() => findPressableByText(mounted.tree(), "Keep editing").props.onPress());
-    assert.equal(findTextInputByPlaceholder(mounted.tree(), instrPlaceholder).props.value, "Local draft");
-
-    // Discard closes
-    mounted.act(() => findPressableByText(mounted.tree(), "Cancel").props.onPress());
-    mounted.act(() => findPressableByText(mounted.tree(), "Discard").props.onPress());
-    assert.equal(closeCalls, 3);
+    raceMount.rerender(raceProps);
+    raceMount.act(() => findPressableByText(raceMount.tree(), "Cancel").props.onPress());
+    assert.equal(maybeFindPressableByText(raceMount.tree(), "Save & close"), null);
+    assert.match(textOf(raceMount.tree()), /parse error/);
+    raceMount.act(() => findPressableByText(raceMount.tree(), "Keep editing").props.onPress());
+    assert.equal(findTextInputByPlaceholder(raceMount.tree(), instrPlaceholder).props.value, "Local draft");
+    raceMount.act(() => findPressableByText(raceMount.tree(), "Cancel").props.onPress());
+    raceMount.act(() => findPressableByText(raceMount.tree(), "Discard").props.onPress());
+    assert.equal(raceCloses, 1);
   } finally {
-    mounted.unmount();
-  }
-
-  // Case D: nested knowledgeEngineer & dirty draft survive parent suspended toggle
-  ctx.state.projectTeamQuery = {
-    ...ctx.state.projectTeamQuery,
-    data: {
-      config: { version: 1, engineers: { fe: { instructions: "Initial rule" } } },
-      configPath: "/repo/app/.paseo/engineers.json",
-      exists: true,
-    },
-  };
-  const nestedMount = ctx.harness.mount(ProjectAssignmentDialog, baseProps);
-  try {
-    const instrPlaceholder = "Project-specific rules or conventions...";
-    nestedMount.act(() =>
-      findTextInputByPlaceholder(nestedMount.tree(), instrPlaceholder).props.onChangeText("Keep me"),
-    );
-    nestedMount.act(() =>
-      findOne(nestedMount.tree(), (n) => n.type === "CollapsibleSectionHeader", "Memory & Skills header").props.onToggle(),
-    );
-    nestedMount.act(() => findPressableByText(nestedMount.tree(), "Manage Knowledge").props.onPress());
-    assert.ok(findOne(nestedMount.tree(), (n) => n.type === "KnowledgeManagerDialogStub", "KnowledgeManagerDialogStub"));
-    assert.equal(findAll(nestedMount.tree(), (n) => n.type === "View" && n.props?.role === "dialog").length, 0);
-
-    // Suspend & resume parent dialog
-    nestedMount.rerender({ ...baseProps, suspended: true });
-    assert.equal(findAll(nestedMount.tree(), (n) => n.type === "KnowledgeManagerDialogStub").length, 0);
-    nestedMount.rerender({ ...baseProps, suspended: false });
-    assert.ok(findOne(nestedMount.tree(), (n) => n.type === "KnowledgeManagerDialogStub", "KnowledgeManagerDialogStub"));
-
-    // Closing nested dialog restores parent with dirty draft intact
-    nestedMount.act(() => ctx.knowledgeDialogProps.at(-1).onRequestClose());
-    assert.equal(findTextInputByPlaceholder(nestedMount.tree(), instrPlaceholder).props.value, "Keep me");
-    nestedMount.act(() => findPressableByText(nestedMount.tree(), "Cancel").props.onPress());
-    assert.match(textOf(nestedMount.tree()), /Save & close/);
-  } finally {
-    nestedMount.unmount();
+    raceMount.unmount();
   }
 });
 
@@ -2242,5 +2319,261 @@ test("KnowledgeManagerDialog end-to-end dismissal, save/conflict/error flows, co
     assert.ok(findOne(embeddedMount.tree(), (n) => n.type === "Pressable" && textOf(n).includes("memory.md"), "memory.md row"));
   } finally {
     embeddedMount.unmount();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 6. TeamSwitcherPopover (client/team-composer-pill.tsx)
+// ---------------------------------------------------------------------------
+
+test("TeamSwitcherPopover hides mentions/chatbox, puts guild filters above Engineers, switches active tabs, and starts idle with startOnly", async () => {
+  const harness = createReactHarness();
+  const { reactNative, ui } = createBaseReactNativeStub();
+  const layoutCalls = { focus: [], open: [] };
+  const startCalls = [];
+  let closeCalls = 0;
+  let capturedPopover = null;
+  let resolveStart;
+
+  const teamUi = transpileAndLoad("client/team-ui.tsx", {
+    react: harness.react,
+    "react/jsx-runtime": harness.jsxRuntime,
+    "react-native": reactNative,
+    "@getpaseo/plugin/client/ui": { Icon: ui.Icon, TextInput: ui.TextInput },
+  });
+
+  const makeInst = (agentId, status) => ({
+    agentId,
+    workspaceId: "ws_1",
+    title: null,
+    status,
+    provider: "codex",
+    model: "gpt-5.4",
+  });
+
+  const feEntry = {
+    engineer: makeEngineer({ slug: "fe", name: "Frontend", guilds: ["UX"] }),
+    projectInstructions: "",
+    activeInstances: [makeInst("agent_fe_1", "idle")],
+  };
+  const qaEntry = {
+    engineer: makeEngineer({ slug: "qa", name: "QA Lead", guilds: ["QA"] }),
+    projectInstructions: "",
+    activeInstances: [makeInst("agent_qa_1", "running"), makeInst("agent_qa_2", "idle")],
+  };
+  const beEntry = {
+    engineer: makeEngineer({ slug: "be", name: "Backend", guilds: ["API"] }),
+    projectInstructions: "",
+    activeInstances: [],
+  };
+  const teamState = {
+    data: {
+      workspaceId: "ws_1",
+      projectPath: "/repo/app",
+      assigned: [feEntry, qaEntry, beEntry],
+      guilds: [
+        { name: "UX", slug: "ux", engineerSlugs: ["fe"], activeCount: 1 },
+        { name: "QA", slug: "qa", engineerSlugs: ["qa"], activeCount: 2 },
+        { name: "API", slug: "api", engineerSlugs: ["be"], activeCount: 0 },
+      ],
+    },
+    isLoading: false,
+    error: null,
+    refetch: async () => ({}),
+  };
+
+  const workspaceLayout = {
+    get: () => ({
+      panes: [{ id: "pane_main" }],
+      tabs: [
+        { id: "tab_fe", paneId: "pane_main", panelId: "paseo/agent", params: { agentId: "agent_fe_1" } },
+        { id: "tab_qa2", paneId: "pane_collapsed", panelId: "paseo/agent", params: { agentId: "agent_qa_2" } },
+      ],
+    }),
+    focus: (tabId) => layoutCalls.focus.push(tabId),
+    open: (target, options) => {
+      layoutCalls.open.push({ target, options });
+      return { tabId: `tab_opened_${target.params.agentId}`, paneId: "pane_main" };
+    },
+  };
+
+  const { createTeamComposerPill, formatActiveInstanceStatus } = transpileAndLoad("client/team-composer-pill.tsx", {
+    react: harness.react,
+    "react/jsx-runtime": harness.jsxRuntime,
+    "react-native": reactNative,
+    "@getpaseo/plugin/client": { useWorkspaceLayout: () => workspaceLayout },
+    "@getpaseo/plugin/client/ui": {
+      ComposerPill: ui.ComposerPill,
+      Icon: ui.Icon,
+      ScrollView: ui.ScrollView,
+      useToast: () => ({ show: () => {}, error: () => {} }),
+    },
+    "../shared/types": { engineerGuildSlugs },
+    "./host-data": {
+      useStartOrMessageEngineer: () => ({
+        isPending: false,
+        mutateAsync: (payload) => {
+          startCalls.push(payload);
+          return new Promise((resolve) => { resolveStart = resolve; });
+        },
+      }),
+      useWorkspaceTeam: () => teamState,
+      withTeamSyncHub: (_hub, Comp) => Comp,
+    },
+    "./team-ui": {
+      EngineerTeamRow: teamUi.EngineerTeamRow,
+      GuildChip: teamUi.GuildChip,
+      StatusDot: teamUi.StatusDot,
+    },
+  });
+
+  const Pill = createTeamComposerPill({}, {});
+  const pillMount = harness.mount(Pill, {
+    workspaceId: "ws_1",
+    openPopover: (Comp) => { capturedPopover = Comp; },
+  });
+  try {
+    const pillNode = findOne(pillMount.tree(), (n) => n.type === "ComposerPill", "ComposerPill");
+    assert.equal(pillNode.props.label, "Engineers · 3");
+    pillMount.act(() => pillNode.props.onPress());
+  } finally {
+    pillMount.unmount();
+  }
+  assert.ok(capturedPopover);
+
+  const baseProps = {
+    theme: createTestTheme(),
+    layout: { compact: false, platform: "web" },
+    workspaceId: "ws_1",
+    agentId: "agent_caller",
+    close: () => { closeCalls += 1; },
+    openScreen: () => {},
+  };
+  const mounted = harness.mount(capturedPopover, baseProps);
+  try {
+    // 1. No mentions or chatbox controls.
+    assert.equal(formatActiveInstanceStatus("idle", true), "current");
+    assert.equal(formatActiveInstanceStatus("running", false), "running");
+    assert.equal(formatActiveInstanceStatus("idle", false), "open");
+    assert.equal(formatActiveInstanceStatus("waiting", false), "waiting");
+
+    const initialText = textOf(mounted.tree());
+    assert.equal(findAll(mounted.tree(), (n) => n.type === "TextInput").length, 0);
+    assert.doesNotMatch(initialText, /Insert @|\bSend\b|\bNotify\b/);
+
+    // 1b. Distinct open vs not-started labels and single Pressable hit area wrapping trailing controls.
+    const feRow = findPressableByA11yLabel(mounted.tree(), "Switch to Frontend");
+    assert.match(textOf(feRow), /@fe · open/);
+    assert.ok(findOne(feRow, (n) => n.type === "Icon" && n.props?.name === "ChevronRight", "Frontend ChevronRight"));
+
+    const qaRow = findPressableByA11yLabel(mounted.tree(), "Switch to QA Lead");
+    assert.match(textOf(qaRow), /@qa · 2 open/);
+    assert.ok(findOne(qaRow, (n) => n.type === "Icon" && n.props?.name === "ChevronRight", "QA ChevronRight"));
+    assert.match(textOf(findPressableByA11yLabel(mounted.tree(), "Switch to QA Lead #1")), /running/);
+    assert.match(textOf(findPressableByA11yLabel(mounted.tree(), "Switch to QA Lead #2")), /open/);
+
+    const beRow = findPressableByA11yLabel(mounted.tree(), "Start Backend");
+    assert.match(textOf(beRow), /@be · not started/);
+    assert.match(textOf(beRow), /Start/);
+    assert.ok(findOne(beRow, (n) => n.type === "Icon" && n.props?.name === "Play", "Backend Play icon"));
+
+    mounted.rerender({ ...baseProps, agentId: "agent_fe_1" });
+    assert.match(textOf(findPressableByA11yLabel(mounted.tree(), "Switch to Frontend")), /@fe · current tab/);
+    mounted.rerender({ ...baseProps, agentId: "agent_qa_2" });
+    assert.match(textOf(findPressableByA11yLabel(mounted.tree(), "Switch to QA Lead #2")), /current/);
+    mounted.rerender(baseProps);
+
+    // 2. Guild filters sit above Engineers and reconcile if selected guild is removed.
+    assert.ok(initialText.indexOf("Guilds") < initialText.indexOf("Engineers (3)"));
+    mounted.act(() => findPressableByA11yLabel(mounted.tree(), "Filter by guild UX").props.onPress());
+    assert.match(textOf(mounted.tree()), /Engineers in UX \(1\)/);
+    assert.ok(findPressableByA11yLabel(mounted.tree(), "Switch to Frontend"));
+    assert.equal(findAll(mounted.tree(), (n) => n.props?.accessibilityLabel === "Start Backend").length, 0);
+    assert.equal(findAll(mounted.tree(), (n) => n.props?.accessibilityLabel === "Switch to QA Lead").length, 0);
+    mounted.act(() => findPressableByA11yLabel(mounted.tree(), "Filter by guild UX").props.onPress());
+    assert.match(textOf(mounted.tree()), /Engineers \(3\)/);
+
+    mounted.act(() => findPressableByA11yLabel(mounted.tree(), "Filter by guild API").props.onPress());
+    assert.ok(findPressableByA11yLabel(mounted.tree(), "Start Backend"));
+    mounted.act(() => findPressableByA11yLabel(mounted.tree(), "Show all Engineers").props.onPress());
+    assert.match(textOf(mounted.tree()), /Engineers \(3\)/);
+
+    mounted.act(() => findPressableByA11yLabel(mounted.tree(), "Filter by guild UX").props.onPress());
+    teamState.data = { ...teamState.data, guilds: teamState.data.guilds.filter((g) => g.slug !== "ux") };
+    mounted.rerender(baseProps);
+    assert.match(textOf(mounted.tree()), /Engineers \(3\)/);
+
+    // 3. Switch to existing visible tab (focus only) and hidden collapsed tab (reveal + focus).
+    mounted.act(() => findPressableByA11yLabel(mounted.tree(), "Switch to Frontend").props.onPress());
+    assert.deepEqual(layoutCalls.focus, ["tab_fe"]);
+    assert.equal(layoutCalls.open.length, 0);
+    assert.equal(startCalls.length, 0);
+    assert.equal(closeCalls, 1);
+
+    mounted.act(() => findPressableByA11yLabel(mounted.tree(), "Switch to QA Lead #2").props.onPress());
+    assert.deepEqual(layoutCalls.open, [
+      { target: { panelId: "paseo/agent", params: { agentId: "agent_qa_2" } }, options: { intent: "reveal" } },
+    ]);
+    assert.deepEqual(layoutCalls.focus, ["tab_fe", "tab_opened_agent_qa_2"]);
+    assert.equal(startCalls.length, 0);
+    assert.equal(closeCalls, 2);
+
+    // 4. Start idle engineer without message (startOnly: true), dedup double-click, reveal + focus + close.
+    const startBtn = findPressableByA11yLabel(mounted.tree(), "Start Backend");
+    mounted.act(() => {
+      startBtn.props.onPress();
+      startBtn.props.onPress();
+    });
+    assert.deepEqual(startCalls, [
+      { workspaceId: "ws_1", engineerSlug: "be", startOnly: true, source: "ui" },
+    ]);
+    assert.equal("message" in startCalls[0], false);
+
+    const startingBtn = findPressableByA11yLabel(mounted.tree(), "Start Backend");
+    assert.equal(startingBtn.props.disabled, true);
+    assert.match(textOf(startingBtn), /@be · starting\.\.\./);
+    assert.ok(findOne(startingBtn, (n) => n.type === "ActivityIndicator", "starting ActivityIndicator"));
+
+    await mounted.actAsync(async () => {
+      resolveStart({
+        action: "started",
+        agentId: "agent_be_new",
+        engineerSlug: "be",
+        engineerName: "Backend",
+        workspaceId: "ws_1",
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    assert.deepEqual(layoutCalls.open.at(-1), {
+      target: { panelId: "paseo/agent", params: { agentId: "agent_be_new" } },
+      options: { intent: "reveal" },
+    });
+    assert.equal(layoutCalls.focus.at(-1), "tab_opened_agent_be_new");
+    assert.equal(closeCalls, 3);
+  } finally {
+    mounted.unmount();
+  }
+
+  let trailingPresses = 0;
+  const rowMount = harness.mount(teamUi.EngineerTeamRow, {
+    theme: createTestTheme(),
+    name: "Frontend",
+    subtitle: "@fe · open",
+    activeCount: 1,
+    trailing: harness.jsxRuntime.jsx(reactNative.Pressable, {
+      accessibilityLabel: "Trailing Action",
+      onPress: () => { trailingPresses += 1; },
+      children: "Act",
+    }),
+  });
+  try {
+    const pressables = findAll(rowMount.tree(), (n) => n.type === "Pressable");
+    assert.equal(pressables.length, 1);
+    assert.equal(pressables[0].props.accessibilityLabel, "Trailing Action");
+    rowMount.act(() => pressables[0].props.onPress());
+    assert.equal(trailingPresses, 1);
+  } finally {
+    rowMount.unmount();
   }
 });

@@ -215,6 +215,7 @@ export function createMockPaseo(options = {}) {
     agentRuns: [],
     agentsArchive: [],
     agentsSend: [],
+    agentsSetMetadata: [],
     agentsRefresh: [],
     timelineRefetch: [],
     timelineAppend: [],
@@ -348,6 +349,16 @@ export function createMockPaseo(options = {}) {
             calls.agentsSend.push({ agentId, text, options: sendOptions });
             if (options.onAgentSend) {
               return options.onAgentSend(agentId, text, sendOptions);
+            }
+          },
+          async setMetadata(metadata) {
+            calls.agentsSetMetadata.push({ agentId, metadata });
+            const existing = agentsById.get(agentId);
+            if (existing && metadata && typeof metadata === "object") {
+              existing.metadata = { ...(existing.metadata ?? {}), ...metadata };
+            }
+            if (options.onAgentSetMetadata) {
+              return options.onAgentSetMetadata(agentId, metadata);
             }
           },
           async archive() {

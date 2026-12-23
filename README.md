@@ -57,7 +57,7 @@ Review project files before trusting them or sharing them. Ignore `.paseo/` in G
 
 ## Optional CLI and agent skill
 
-From a checkout on the daemon host, use the same environment as the daemon. The Git plugin install does not add a command to your shell.
+Use Node.js 20 or later and a checkout on the daemon host. Run the CLI with the same environment as the daemon. The Git plugin install does not add a command to your shell.
 
 ```sh
 node scripts/paseo-engineers.mjs list --json
@@ -68,6 +68,12 @@ See the [CLI reference](skills/paseo-engineers/references/cli-reference.md). For
 
 ## Development
 
-Run `npm ci --ignore-scripts` and `./bin/check` in a checkout. Test plugin changes on a separate daemon with sample data. See [Paseo's publishing guide](https://paseo.sh/docs/plugins/publishing) for Git submissions. This project keeps `private: true` to prevent accidental publication to npm.
+Use Node.js 24 or 26 for development. Run `npm ci --ignore-scripts` and `./bin/check` in a checkout. Test plugin changes on a separate daemon with sample data.
+
+## Releases
+
+This project ships from GitHub. Keep `"private": true` in `package.json` to prevent accidental npm publication. For a tagged release, update the package version and lockfile together, then run `./bin/deploy --dry-run` on the merged main branch before `./bin/deploy`.
+
+For each [directory submission](https://github.com/getpaseo/plugins/issues/new?template=submit-plugin.yml), use **Paseo Engineers** as the title, the [repository URL](https://github.com/MagicalWOW/paseo-plugin-engineering-team) and tested commit or tag as the source, and **Orchestration** and **Workspaces** as categories. Keep the English screenshot and [listing](OVERVIEW.md) current. [Paseo reviews each Git update](https://paseo.sh/docs/plugins/publishing) separately.
 
 [MIT license](LICENSE)

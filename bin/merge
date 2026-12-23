@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+# Merges a branch into main locally (no GitHub PRs, no gh), verifies the merged main, and pushes it.
+# Usage: bin/merge [<branch>]   (default: the current branch; run it from your worktree)
+#   1. serializes concurrent merges with a lock in the common git dir
+#   2. fast-forwards main to origin/main, merges <branch> with --no-ff
+#   3. runs ./bin/check on the merged main; on failure main is reset to where it was
+#   4. git push origin main (.githooks/pre-push accepts the commit stamped by bin/check)
+#   5. deletes the merged branch unless a worktree still has it checked out
+set -euo pipefail
+
+# Fall back to the user ssh-agent socket when the environment points SSH_AUTH_SOCK at an empty agent (e.g. gpg-agent).
+if command -v ssh-add >/dev/null 2>&1 && ! ssh-add -l >/dev/null 2>&1; then
+    _ssh_sock="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/ssh-agent.socket"
+    if [[ -S "$_ssh_sock" ]]; then
+        export SSH_AUTH_SOCK="$_ssh_sock"
+    fi
+fi
+
+fail() { echo "merge: $*" >&2; exit 1; }
+
+[[ $# -le 1 ]] || { echo "Usage: bin/merge [<branch>]" >&2; exit 2; }
+branch="${1:-$(git branch --show-current)}"
+[[ -n "$branch" ]] || fail "no branch given and HEAD is detached"
+[[ "$branch" != main ]] || fail "refusing to merge main into itself; run bin/merge from a feature branch or pass one"
+git show-ref --verify --quiet "refs/heads/$branch" || fail "branch '$branch' does not exist"
+
+# One merge at a time per repository (all worktrees share the common git dir).
+common="$(git rev-parse --path-format=absolute --git-common-dir)"
+exec 9>"$common/merge.lock"
+flock -n 9 || { echo "merge: another merge is running, waiting for it ..."; flock 9; }
+
+# Find the worktrees that have main and <branch> checked out.
+main_wt="" branch_wt="" wt=""
+while IFS= read -r line; do
+    case "$line" in
+        "worktree "*) wt="${line#worktree }" ;;
+        "branch refs/heads/main") main_wt="$wt" ;;
+        "branch refs/heads/$branch") branch_wt="$wt" ;;
+    esac
+done < <(git worktree list --porcelain)
+[[ -n "$main_wt" ]] || fail "no worktree has main checked out; check out main in the original clone first"
+
+dirty() { [[ -n "$(git -C "$1" status --porcelain)" ]]; }
+dirty "$main_wt" && fail "main worktree $main_wt has uncommitted changes"
+if [[ -n "$branch_wt" ]] && dirty "$branch_wt"; then fail "worktree $branch_wt (branch $branch) has uncommitted changes; commit first"; fi
+
+echo "==> Updating main from origin"
+git -C "$main_wt" fetch --quiet origin
+git -C "$main_wt" merge --ff-only --quiet origin/main || fail "local main has diverged from origin/main; resolve that by hand first"
+orig="$(git -C "$main_wt" rev-parse HEAD)"
+
+if git merge-base --is-ancestor "$branch" "$orig"; then
+    echo "==> $branch is already contained in main; nothing to merge"
+else
+    echo "==> Merging $branch into main"
+    git -C "$main_wt" merge --no-ff --no-edit "$branch" || {
+        git -C "$main_wt" merge --abort || true
+        fail "conflicts merging $branch into main; in your worktree run 'git merge main', fix the conflicts, commit, then run bin/merge again"
+    }
+    rollback() { git -C "$main_wt" reset --hard --quiet "$orig"; echo "merge: main reset to ${orig:0:7}; nothing was pushed" >&2; }
+
+    echo "==> Running bin/check on the merged main"
+    (cd "$main_wt" && ./bin/check 9>&-) || { rollback; fail "bin/check failed on the merged main; fix it on $branch and run bin/merge again"; }
+    merged="$(git -C "$main_wt" rev-parse HEAD)"
+    [[ "$(cat "$(git -C "$main_wt" rev-parse --absolute-git-dir)/check-passed" 2>/dev/null || true)" == "$merged" ]] \
+        || { rollback; fail "bin/check did not stamp the merged commit (is the tree clean after the checks?)"; }
+
+    echo "==> Pushing main"
+    git -C "$main_wt" push origin main || { rollback; fail "push failed"; }
+    echo "==> main is now ${merged:0:7} (pushed)"
+fi
+
+if [[ -n "$branch_wt" ]]; then
+    echo "note: branch $branch is still checked out in $branch_wt; remove that worktree (or archive the workspace), then run: git branch -d $branch"
+    echo "note: to keep working on $branch, run 'git merge main' there first"
+else
+    git -C "$main_wt" branch -d "$branch" >/dev/null && echo "==> Deleted merged branch $branch"
+fi

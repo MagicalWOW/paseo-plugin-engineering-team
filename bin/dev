@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Paseo Engineers is a Paseo plugin with no standalone dev server.
+set -euo pipefail
+
+if [[ $# -gt 0 ]]; then
+    case "$1" in
+        -h|--help) ;;
+        *) echo "Usage: bin/dev" >&2; exit 2 ;;
+    esac
+fi
+
+cat <<'EOF'
+Paseo Engineers is a Paseo plugin and has no standalone dev server.
+
+Common local commands:
+  ./bin/check                                 full syntax, typecheck, and test suite
+  npm run typecheck                           TypeScript checks for server and client
+  npm test                                    unit tests
+  node ./scripts/paseo-engineers.mjs --help   companion CLI help
+  paseo plugin install "$PWD"                 install this local checkout in Paseo
+  paseo plugin reload paseo-engineers         reload after source edits
+  paseo plugin logs paseo-engineers           inspect daemon-side plugin logs
+EOF

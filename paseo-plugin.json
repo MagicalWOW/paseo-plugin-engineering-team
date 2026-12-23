@@ -2,7 +2,7 @@
   "id": "paseo-engineers",
   "name": "Paseo Engineers",
   "description": "Configure global Engineers and guilds, assign them to projects with project-specific instructions, and collaborate across tabs and workspaces.",
-  "media": [],
+  "media": ["assets/engineering-team.png"],
   "requirements": {
     "paseo": ">=0.21.2"
   }

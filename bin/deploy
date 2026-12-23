@@ -1,0 +1,144 @@
+#!/usr/bin/env bash
+# Tags and pushes the current package.json version (v<version>) from synced, checked main.
+# Usage: bin/deploy [--dry-run] [--no-gh-release] [--notes TEXT]
+# The last line is RESULT: RELEASED, DRY-RUN, or FAILED.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+if command -v ssh-add >/dev/null 2>&1 && ! ssh-add -l >/dev/null 2>&1; then
+    _ssh_sock="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/ssh-agent.socket"
+    if [[ -S "$_ssh_sock" ]]; then
+        export SSH_AUTH_SOCK="$_ssh_sock"
+    fi
+fi
+
+REGISTRY_URL="https://github.com/getpaseo/plugins/issues/new?template=submit-plugin.yml"
+FALLBACK_GH_REPO="MagicalWOW/paseo-plugin-engineering-team"
+
+usage() {
+    cat <<'EOF'
+Usage: bin/deploy [--dry-run] [--no-gh-release] [--notes TEXT]
+
+Tags and pushes v<version> from package.json on clean, synced, checked main,
+optionally creating a GitHub Release when gh is installed and authenticated.
+EOF
+}
+
+fail() {
+    echo "ERROR: $*" >&2
+    echo "RESULT: FAILED"
+    exit 1
+}
+
+DRY_RUN=0
+NO_GH_RELEASE=0
+NOTES=""
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --dry-run) DRY_RUN=1 ;;
+        --no-gh-release) NO_GH_RELEASE=1 ;;
+        --notes)
+            [[ $# -ge 2 ]] || { usage >&2; exit 2; }
+            NOTES="$2"
+            shift
+            ;;
+        -h|--help) usage; exit 0 ;;
+        *) echo "Unknown argument: $1" >&2; usage >&2; exit 2 ;;
+    esac
+    shift
+done
+
+guard() {
+    if [[ "$DRY_RUN" == 1 ]]; then
+        echo "WARNING (dry run): $*" >&2
+    else
+        fail "$*"
+    fi
+}
+
+echo "==> 1. Git and version preflight"
+[[ -z "$(git status --porcelain)" ]] || guard "working tree is not clean; commit first"
+[[ "$(git branch --show-current)" == "main" ]] || guard "not on main"
+git fetch --quiet --tags origin main || guard "git fetch origin main failed"
+if git rev-parse --verify --quiet origin/main >/dev/null 2>&1; then
+    [[ "$(git rev-parse HEAD)" == "$(git rev-parse origin/main)" ]] || guard "HEAD is not origin/main; push (or pull) first"
+else
+    guard "origin/main ref is not available"
+fi
+
+tracked_paseo="$(comm -23 <(git ls-files .paseo/ | sort) <(git ls-files --deleted .paseo/ | sort))"
+[[ -z "$tracked_paseo" ]] || guard ".paseo/ files must not be tracked in this public repository"
+
+VERSION="$(node -e 'const pkg = JSON.parse(require("node:fs").readFileSync("package.json", "utf8")); process.stdout.write(String(pkg.version ?? ""));')"
+[[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || fail "package.json version '$VERSION' is not valid semver"
+TAG="v${VERSION}"
+
+if git show-ref --verify --quiet "refs/tags/${TAG}" || [[ -n "$(git ls-remote --tags origin "refs/tags/${TAG}" 2>/dev/null || true)" ]]; then
+    fail "tag ${TAG} already exists locally or on origin; bump package.json on a branch first"
+fi
+
+REMOTE_URL="$(git remote get-url origin 2>/dev/null || true)"
+GH_REPO="$(node -e 'const m = process.argv[1].trim().match(/github\.com[:/]([^/\s]+\/[^/\s]+?)(?:\.git)?\/?$/i); if (m) process.stdout.write(m[1]);' "$REMOTE_URL")"
+[[ -n "$GH_REPO" ]] || GH_REPO="$FALLBACK_GH_REPO"
+
+echo "    repo: ${GH_REPO}"
+echo "    tag: ${TAG}"
+
+echo "==> 2. Running ./bin/check"
+./bin/check || fail "bin/check failed"
+
+GH_AVAILABLE="no"
+if [[ "$NO_GH_RELEASE" == 0 ]] && command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1; then
+    GH_AVAILABLE="yes"
+fi
+
+if [[ "$DRY_RUN" == 1 ]]; then
+    echo ""
+    echo "Dry run plan:"
+    echo "  - create and push annotated tag ${TAG} at $(git rev-parse --short HEAD)"
+    if [[ "$NO_GH_RELEASE" == 1 ]]; then
+        echo "  - skip GitHub Release (--no-gh-release)"
+    elif [[ "$GH_AVAILABLE" == "yes" ]]; then
+        echo "  - create GitHub Release ${TAG} via gh"
+    else
+        echo "  - gh unavailable or not authenticated (GitHub Release skipped)"
+    fi
+    echo "  - direct Git install: paseo plugin add git:${GH_REPO} --ref ${TAG}"
+    echo "  - registry submission: ${REGISTRY_URL}"
+    echo "RESULT: DRY-RUN"
+    exit 0
+fi
+
+HEAD_SHA="$(git rev-parse HEAD)"
+STAMP_FILE="$(git rev-parse --git-dir)/check-passed"
+[[ "$(cat "$STAMP_FILE" 2>/dev/null || true)" == "$HEAD_SHA" ]] || fail "HEAD is not stamped as checked"
+
+rollback() { git tag -d "$TAG" >/dev/null 2>&1 || true; }
+trap rollback ERR
+
+echo "==> 3. Tagging and pushing ${TAG}"
+git tag -a "$TAG" -m "Release ${TAG}"
+git push origin "refs/tags/${TAG}"
+trap - ERR
+
+echo "==> 4. GitHub Release"
+if [[ "$NO_GH_RELEASE" == 1 ]]; then
+    echo "    skipped (--no-gh-release)"
+elif [[ "$GH_AVAILABLE" == "yes" ]]; then
+    if [[ -n "$NOTES" ]]; then
+        gh release create "$TAG" --title "Paseo Engineers ${TAG}" --notes "$NOTES"
+    else
+        gh release create "$TAG" --title "Paseo Engineers ${TAG}" --generate-notes
+    fi
+else
+    echo "    gh unavailable or not authenticated; tag ${TAG} is pushed."
+    echo "    create release manually or run: gh release create ${TAG} --title \"Paseo Engineers ${TAG}\" --generate-notes"
+fi
+
+echo ""
+echo "Released ${TAG} at ${HEAD_SHA}"
+echo "Tag URL: https://github.com/${GH_REPO}/releases/tag/${TAG}"
+echo "Direct Git install: paseo plugin add git:${GH_REPO} --ref ${TAG}"
+echo "Paseo registry submission: ${REGISTRY_URL}"
+echo "RESULT: RELEASED"

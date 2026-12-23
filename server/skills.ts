@@ -53,42 +53,55 @@ export const BUILTIN_SKILL_CREATOR_ID = "skill-creator";
 
 export const BUILTIN_SKILL_CREATOR_CONTENT = `---
 name: skill-creator
-description: Author and refine reusable procedural skills with engineers_skill_manage.
+description: Use when creating, updating, or refining an Engineer skill (including via /learn) to capture a repeatable workflow, troubleshooting procedure, or domain checklist with engineers_skill_manage. Not for project facts, session notes, or architectural decision logs (put those in memory.md or decisions.md).
 ---
 
-# Skill Creator
+# Skill creator
 
-Use this skill when capturing a repeatable workflow, troubleshooting procedure, or domain checklist into a durable Engineer skill.
+Capture repeatable, non-trivial procedures as durable Engineer skills using \`engineers_skill_manage\`. Keep one-off facts, project notes, and decision rationale in \`memory.md\` or \`decisions.md\` instead.
 
-## When to Create vs. Patch
+## Before you start
 
-- **List first**: Always call \`engineers_skill_manage\` with \`action: "list"\` in the target scope before writing.
-- **Patch existing skills**: If an existing skill already covers the same topic or workflow, read it and use \`action: "patch"\` (unique literal \`oldText\` -> \`newText\`) to refine it instead of creating duplicates.
-- **Create a new skill**: Create a skill only for non-trivial, reusable procedures (multi-step workflows, sharp edge cases, recurring verification sequences) — not one-off facts or ephemeral task notes (those belong in \`memory.md\` or \`decisions.md\`).
+1. Pick the target scope:
+   - \`project\` (default): repository-specific workflows, build/test/deploy recipes, and codebase conventions.
+   - \`global\`: cross-project habits for this Engineer.
+   - \`shared\`: team-wide procedures reusable by every Engineer. New \`shared\` skills start pending (\`enabled: false\`) until a user enables them in the Team Global Skills UI.
+2. Call \`engineers_skill_manage\` with \`{ action: "list", scope }\` before writing. Check whether an existing skill already covers the job and whether a higher-precedence scope (\`project > global > shared\`) would shadow the new skill.
 
-## Scope Selection
+## Steps
 
-- **\`project\` (default)**: Repository-specific workflows, build/deploy recipes, and codebase conventions. If project skills are disabled, stop and inform the user — never spill over into \`global\` or \`shared\`.
-- **\`global\`**: Personal cross-project engineering habits that apply across repositories.
-- **\`shared\`**: Team-wide skills reusable across all Engineers. Newly created \`shared\` skills start pending (\`enabled: false\`) until the user activates them in the UI.
+1. Decide whether to update or create. If an existing skill already covers the same job, call \`read\` to inspect it and get its current \`revision\`, then refine it with \`patch\` (or \`edit\` for a full rewrite). Create a new skill only when no existing skill fits.
+2. Distill the repeatable method. Drop one-off names, dates, ticket IDs, and general knowledge any agent already has. Keep exact commands, ordering, edge cases, gotchas, and verification checks.
+3. Pick a clear skill ID. Use 1-80 lowercase characters matching \`^[a-z0-9][a-z0-9_-]{0,79}$\` (never \`_shared\`). Prefer a short hyphenated job name (for example \`run-db-migrations\`) and set frontmatter \`name\` to match the skill ID.
+4. Write \`SKILL.md\` with trigger conditions in frontmatter. Put "Use when ..." triggers and "Not for ..." boundaries in the single-line YAML frontmatter \`description\`, because Engineers only see \`name\` and \`description\` before opening \`SKILL.md\`. Quote \`description\` if it contains \`:\` followed by a space or special YAML characters. Keep the body imperative and concise: Purpose, Before you start (if needed), numbered Steps, Rules or Gotchas, Done when, and pointers to any supporting files.
+5. Add supporting files only for long or situational detail. After \`create\` writes \`SKILL.md\`, use \`write_file\` to add reference docs (\`references/...\`), scripts (\`scripts/...\`), or templates (\`assets/...\`). Keep references one level deep from \`SKILL.md\`, and state in \`SKILL.md\` exactly when to open each file.
+6. Verify and report. Re-read the skill if you made several edits to confirm clean formatting and accurate paths. If you created a new \`shared\` skill, tell the user it is pending activation in the Team Global Skills UI.
 
-## Required SKILL.md Structure
+## Rules
 
-1. **YAML frontmatter** with \`name\` and a crisp single-line \`description\` (used in the automatic skill index).
-2. **When to use**: Concrete trigger conditions for applying the skill.
-3. **Ordered steps**: Clear, imperative, copy-pastable steps with exact commands, paths, or invariants.
-4. **Verification**: How to confirm the procedure succeeded.
-5. **Negative boundaries**: What this skill does NOT cover and common pitfalls to avoid.
+- If the requested scope is disabled (\`DISABLED\`), stop and inform the user. Never spill over into \`global\` or \`shared\` when \`project\` skills are disabled.
+- Never put API keys, tokens, passwords, or personal data in any skill file.
+- Never put trigger conditions only in a "When to use" body section; the body is read only after the skill has triggered.
+- Do not try to activate a \`shared\` skill with a tool call; agents cannot enable \`shared\` skills.
 
-## Using \`engineers_skill_manage\`
+## Tool reference and gotchas
 
-- \`list\`: Inspect existing skills in a scope.
-- \`read\`: Read \`SKILL.md\` (default) or a supporting file (\`path\`), returning its current \`revision\`.
-- \`create\`: Create a brand-new skill's \`SKILL.md\` (fails with \`CONFLICT\` if the skill already exists).
-- \`patch\`: Make a surgical single-match literal replacement (\`oldText\` -> \`newText\`) in \`SKILL.md\` or a supporting \`path\`.
-- \`edit\`: Replace the full \`SKILL.md\` (pass \`expectedRevision\` to avoid conflicts).
-- \`write_file\` / \`remove_file\`: Manage supporting scripts, templates, or reference files alongside \`SKILL.md\` (never \`SKILL.md\` itself).
-- \`delete\`: Remove an entire skill directory.
+- Actions on \`engineers_skill_manage\`:
+  - \`list\`: list skills, status, revision, and files in a scope.
+  - \`read\`: read \`SKILL.md\` (default) or a supporting \`path\`, returning \`revision\`.
+  - \`create\`: create a new skill's \`SKILL.md\` (fails with \`CONFLICT\` if the skill exists; \`expectedRevision\` must be omitted or \`null\`).
+  - \`patch\`: apply one unique literal replacement (\`oldText\` -> \`newText\`) in \`SKILL.md\` or a supporting \`path\`.
+  - \`edit\`: replace the full \`SKILL.md\` (pass \`expectedRevision\` to avoid overwriting concurrent changes).
+  - \`write_file\` / \`remove_file\`: add, update, or remove supporting files only (never \`SKILL.md\`). Create \`SKILL.md\` first.
+  - \`delete\`: remove the entire skill directory.
+- Path and size limits: use forward-slash relative paths only (no \`..\`, no leading or trailing \`/\`, max depth 8). Each file is limited to 512 KB.
+- Revision behavior: \`SKILL.md\` uses a root revision across the entire skill tree (plus \`enabled\` state for \`shared\`), so adding or editing a supporting file changes \`SKILL.md\`'s revision. Supporting files use per-file revisions, and \`write_file\` refuses to overwrite an existing file unless you pass \`expectedRevision\` (or use \`patch\`).
+- Error recovery: on \`CONFLICT\` (stale \`expectedRevision\` or \`oldText\` matched 0 or multiple places), call \`read\` for the latest text and \`revision\`, then retry with unique surrounding context.
+
+## Done when
+
+- The skill is saved in the requested scope with valid YAML frontmatter (\`name\` and trigger-ready \`description\`), concrete steps, and verification criteria.
+- Any new \`shared\` skill is clearly flagged to the user as pending activation in the Team Global Skills UI.
 `;
 
 // Cache seeding completion per (dataDir, globalRoot) pair so repeated reads stay fast.

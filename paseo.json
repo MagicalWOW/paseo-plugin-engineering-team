@@ -1,0 +1,19 @@
+{
+  "worktree": {
+    "setup": "git config core.hooksPath .githooks && npm ci --ignore-scripts --no-audit --no-fund"
+  },
+  "scripts": {
+    "dev": {
+      "command": "bin/dev"
+    },
+    "check": {
+      "command": "bin/check"
+    },
+    "deploy": {
+      "command": "bin/deploy"
+    },
+    "merge": {
+      "command": "bin/merge"
+    }
+  }
+}

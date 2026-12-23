@@ -624,7 +624,11 @@ export async function deleteSafeTextFile(
   if (pruneWithinSegments && pruneWithinSegments.length > 0) {
     const stopDir = path.resolve(rootDir, ...pruneWithinSegments);
     let dir = path.dirname(fullPath);
-    while (dir !== stopDir && dir.startsWith(`${stopDir}${path.sep}`)) {
+    while (dir !== stopDir) {
+      const rel = path.relative(stopDir, dir);
+      if (!rel || rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
+        break;
+      }
       try {
         const entries = await fs.readdir(dir);
         if (entries.length > 0) break;
@@ -632,7 +636,9 @@ export async function deleteSafeTextFile(
       } catch {
         break;
       }
-      dir = path.dirname(dir);
+      const parent = path.dirname(dir);
+      if (parent === dir) break;
+      dir = parent;
     }
   }
 

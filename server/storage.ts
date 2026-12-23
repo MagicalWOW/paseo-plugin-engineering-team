@@ -57,6 +57,23 @@ interface EngineersCacheEntry {
 let engineersCache: EngineersCacheEntry | null = null;
 let engineersLoadInFlight: { dir: string; promise: Promise<EngineerConfig[]> } | null = null;
 
+// Track watcher health per engineers directory so fs.watch failures (e.g. EMFILE) or runtime
+// watcher errors bypass the in-memory cache instead of serving a permanently stale roster.
+const activeWatchersByDir = new Map<string, Set<fsSync.FSWatcher>>();
+const degradedWatchCountByDir = new Map<string, number>();
+
+function isWatchDegraded(dir: string): boolean {
+  const active = activeWatchersByDir.get(dir);
+  if (active && active.size > 0) {
+    return false;
+  }
+  return (degradedWatchCountByDir.get(dir) ?? 0) > 0;
+}
+
+export function isEngineersDirWatchDegraded(dir = getEngineersDir()): boolean {
+  return isWatchDegraded(path.resolve(dir));
+}
+
 // Track recent self-originated writes/deletes per directory so fs.watch does not emit duplicate teamChanged events.
 const SELF_WRITE_SUPPRESS_MS = 500;
 const selfWriteStateByDir = new Map<
@@ -84,12 +101,24 @@ function markSelfWrite(dir: string, filenames: string[]): void {
   }
 }
 
+function normalizeWatchedFilename(filename: string | Buffer | null): string | null {
+  if (typeof filename === "string") {
+    return filename.length > 0 ? filename : null;
+  }
+  if (Buffer.isBuffer(filename)) {
+    const decoded = filename.toString("utf8");
+    return decoded.length > 0 ? decoded : null;
+  }
+  return null;
+}
+
 function isSuppressedSelfWrite(dir: string, filename: string | Buffer | null): boolean {
   const state = selfWriteStateByDir.get(dir);
   if (!state) return false;
   const now = Date.now();
-  if (typeof filename === "string" && filename.length > 0) {
-    const exp = state.filenames.get(filename);
+  const normalizedFilename = normalizeWatchedFilename(filename);
+  if (normalizedFilename) {
+    const exp = state.filenames.get(normalizedFilename);
     if (exp !== undefined && exp > now) {
       return true;
     }
@@ -167,7 +196,7 @@ export function getEngineersDir(): string {
     return path.resolve(override);
   }
   const paseoHome = process.env.PASEO_HOME?.trim() || path.join(os.homedir(), ".paseo");
-  return path.join(paseoHome, "paseo-engineers", "engineers");
+  return path.join(path.resolve(paseoHome), "paseo-engineers", "engineers");
 }
 
 export function getEngineerFilePath(slug: string): string {
@@ -218,7 +247,8 @@ async function loadEngineersFromDisk(dir: string): Promise<EngineerConfig[]> {
 
 export async function listEngineers(): Promise<EngineerConfig[]> {
   const dir = getEngineersDir();
-  if (engineersCache && engineersCache.dir === dir) {
+  const bypassCache = isWatchDegraded(dir);
+  if (!bypassCache && engineersCache && engineersCache.dir === dir) {
     return engineersCache.engineers.map(cloneEngineer);
   }
 
@@ -231,8 +261,8 @@ export async function listEngineers(): Promise<EngineerConfig[]> {
   engineersLoadInFlight = { dir, promise: loadPromise };
   try {
     const loaded = await loadPromise;
-    // Only populate cache if this load was not invalidated mid-flight.
-    if (engineersLoadInFlight?.promise === loadPromise) {
+    // Only populate cache when the watcher is not degraded and this load was not invalidated mid-flight.
+    if (!isWatchDegraded(dir) && engineersLoadInFlight?.promise === loadPromise) {
       engineersCache = { dir, engineers: loaded };
     }
     return loaded.map(cloneEngineer);
@@ -250,7 +280,7 @@ export async function getEngineer(slug: string): Promise<EngineerConfig | null> 
   }
 
   const dir = getEngineersDir();
-  if (engineersCache && engineersCache.dir === dir) {
+  if (!isWatchDegraded(dir) && engineersCache && engineersCache.dir === dir) {
     const hit = engineersCache.engineers.find((item) => item.slug === normalized);
     return hit ? cloneEngineer(hit) : null;
   }
@@ -475,18 +505,40 @@ export function onTeamChange(listener: (event: TeamChangeEvent) => void): () => 
   };
 }
 
-export function startWatchingEngineersDir(): () => void {
+export function startWatchingEngineersDir(options?: {
+  watch?: typeof fsSync.watch;
+}): () => void {
   const dir = getEngineersDir();
+  const watchImpl = options?.watch ?? fsSync.watch;
   let watcher: fsSync.FSWatcher | null = null;
   let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+  let markedDegraded = false;
+  let stopped = false;
+
+  const unregisterActiveWatcher = (target: fsSync.FSWatcher) => {
+    const set = activeWatchersByDir.get(dir);
+    if (!set) return;
+    set.delete(target);
+    if (set.size === 0) {
+      activeWatchersByDir.delete(dir);
+    }
+  };
+
+  const markDegraded = () => {
+    if (stopped || markedDegraded) return;
+    markedDegraded = true;
+    degradedWatchCountByDir.set(dir, (degradedWatchCountByDir.get(dir) ?? 0) + 1);
+    invalidateEngineersCache(dir);
+  };
 
   try {
     fsSync.mkdirSync(dir, { recursive: true });
-    watcher = fsSync.watch(dir, { persistent: false }, (_eventType, filename) => {
-      if (typeof filename === "string" && filename.startsWith(".") && filename.includes(".tmp-")) {
+    watcher = watchImpl(dir, { persistent: false }, (_eventType, filename) => {
+      const normalizedFilename = normalizeWatchedFilename(filename);
+      if (normalizedFilename && normalizedFilename.startsWith(".") && normalizedFilename.includes(".tmp-")) {
         return;
       }
-      if (isSuppressedSelfWrite(dir, filename)) {
+      if (isSuppressedSelfWrite(dir, normalizedFilename)) {
         return;
       }
       // Immediately drop the cached engineers list on external filesystem changes.
@@ -499,25 +551,57 @@ export function startWatchingEngineersDir(): () => void {
         emitTeamChange("engineers");
       }, 150);
     });
+
+    let activeSet = activeWatchersByDir.get(dir);
+    if (!activeSet) {
+      activeSet = new Set();
+      activeWatchersByDir.set(dir, activeSet);
+    }
+    activeSet.add(watcher);
+
+    const attachedWatcher = watcher;
     watcher.on("error", (error) => {
       console.error(`[paseo-engineers] Engineers directory watcher error for "${dir}":`, error);
+      unregisterActiveWatcher(attachedWatcher);
+      if (watcher === attachedWatcher) {
+        watcher = null;
+      }
+      try {
+        attachedWatcher.close();
+      } catch {
+        // Ignore close errors after watcher failure.
+      }
+      markDegraded();
     });
   } catch (error) {
     console.error(`[paseo-engineers] Could not watch engineers directory "${dir}":`, error);
+    markDegraded();
   }
 
   return () => {
+    stopped = true;
     if (debounceTimer) {
       clearTimeout(debounceTimer);
       debounceTimer = null;
     }
     if (watcher) {
+      const target = watcher;
+      watcher = null;
+      unregisterActiveWatcher(target);
       try {
-        watcher.close();
+        target.close();
       } catch {
         // Ignore close errors during teardown.
       }
-      watcher = null;
+    }
+    if (markedDegraded) {
+      markedDegraded = false;
+      const nextCount = (degradedWatchCountByDir.get(dir) ?? 1) - 1;
+      if (nextCount <= 0) {
+        degradedWatchCountByDir.delete(dir);
+      } else {
+        degradedWatchCountByDir.set(dir, nextCount);
+      }
     }
   };
 }

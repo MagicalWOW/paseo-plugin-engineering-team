@@ -34,6 +34,10 @@ test("engineers_call requires the destination identity on both rosters, includin
     await writeProjectTeam(env.projectDir, { version: 1, engineers: { review: {} } });
     await writeProjectTeam(other, { version: 1, engineers: { external: {} } });
     const { paseo, calls } = createMockPaseo({
+      projects: [
+        { projectId: "prj_demo", projectRootPath: env.projectDir },
+        { projectId: "other", projectRootPath: other },
+      ],
       workspaces: [
         makeWorkspace({ id: "home", projectRootPath: env.projectDir }),
         makeWorkspace({ id: "tree", projectRootPath: env.projectDir, workspaceDirectory: worktree }),
@@ -61,6 +65,44 @@ test("engineers_call requires the destination identity on both rosters, includin
     const allowed = await call.execute(local, ctx);
     assert.match(allowed.text, /Started Local Reviewer/);
     assert.equal(calls.agentsCreate.length, 1);
+
+    await writeProjectTeam(other, { version: 1, engineers: { review: {} } });
+    const shared = await call.execute({ ...input, engineer: "@review" }, ctx);
+    assert.match(shared.text, /Started Local Reviewer/);
+    assert.equal(calls.agentsCreate.length, 2);
+  } finally {
+    await env.cleanup();
+  }
+});
+
+test("engineers_call cannot borrow a roster through cwd or an unregistered workspace", async () => {
+  const env = await createTempEnv();
+  try {
+    await saveEngineer(makeEngineer({ slug: "review", name: "Reviewer" }));
+    await writeProjectTeam(env.projectDir, { version: 1, engineers: { review: {} } });
+    const home = makeWorkspace({ id: "home", projectRootPath: env.projectDir });
+    const { paseo, calls } = createMockPaseo({
+      projects: [home],
+      agents: [makeAgent({ id: "active", workspaceId: "stale", engineerSlug: "review" })],
+      workspaces: [
+        home,
+        { ...home, id: "stale", projectId: "removed" },
+        { ...home, id: "orphan", projectId: null, projectRootPath: null, workspaceDirectory: null },
+      ],
+    });
+    const call = createEngineerTools().find((tool) => tool.name === "engineers_call");
+    const input = { engineer: "@review", message: "Review", forceNew: true };
+    const ctx = makeToolContext(paseo, { workspaceId: home.id, cwd: env.projectDir });
+    const active = await call.execute({ ...input, workspaceId: "stale", forceNew: false }, ctx);
+    assert.equal(active.isError, true);
+    for (const workspaceId of ["stale", "orphan", "missing"]) {
+      const unknown = makeToolContext(paseo, { workspaceId, cwd: env.projectDir });
+      assert.equal((await call.execute(input, unknown)).isError, true);
+      assert.equal((await call.execute({ ...input, workspaceId: home.id }, unknown)).isError, true);
+      assert.equal((await call.execute({ ...input, workspaceId }, ctx)).isError, true);
+    }
+    assert.equal(calls.agentsCreate.length, 0);
+    assert.equal(calls.agentsSend.length, 0);
   } finally {
     await env.cleanup();
   }

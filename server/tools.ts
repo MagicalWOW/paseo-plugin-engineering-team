@@ -13,6 +13,7 @@ import {
   listAllWorkspacesActiveEngineers,
   listWorkspaceTeam,
   messageGuild,
+  resolveBoundTeam,
   resolveWorkspaceContext,
   startOrMessageEngineer,
   type WorkspaceTeamSnapshot,
@@ -223,13 +224,12 @@ export function createEngineerTools(): AgentToolDefinition[] {
 
       try {
         const targetWorkspaceId = input.workspaceId?.trim() || callerWorkspaceId;
-        const callerTeam = await listWorkspaceTeam(context.paseo, callerWorkspaceId, context.agent.cwd);
-        if (!callerTeam.workspace) {
-          return { isError: true, text: "Cannot verify the current workspace." };
-        }
+        // A tool caller's cwd is not evidence of project membership.
+        const callerTeam = await listWorkspaceTeam(context.paseo, callerWorkspaceId);
 
         let team = callerTeam;
         if (targetWorkspaceId !== callerWorkspaceId) {
+          await resolveBoundTeam(context.paseo, callerTeam);
           team = await listWorkspaceTeam(context.paseo, targetWorkspaceId);
           // Resolve the destination name once, then check the exact identity in the caller's roster.
           const target = findEngineerByHandle(team.assigned, input.engineer);

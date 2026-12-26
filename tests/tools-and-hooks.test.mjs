@@ -227,7 +227,7 @@ test("index.server.ts hooks preserve inlineContextInjected, skip unnecessary tea
       workspaces: [ws],
       projects: [{ projectId: "prj_h", projectDisplayName: "HookProj", projectRootPath: env.projectDir }],
     });
-    assert.equal(server.hookCount(), 7);
+    assert.equal(server.hookCount(), 9);
 
     // 1. agent.create.before
     assert.equal(

@@ -855,9 +855,9 @@ function DraftComposerEngineerPicker({
 }
 
 export function createComposerEngineerPicker(client: PluginClientContext) {
-  return function ComposerEngineerPicker({ host }: PluginComposerItemProps) {
+  return function ComposerEngineerPicker({ host, layout }: PluginComposerItemProps) {
     const composer = useComposer();
-    if (composer.context !== "new-workspace" && composer.context !== "draft") {
+    if (composer.context !== "draft" && (composer.context !== "new-workspace" || layout.compact)) {
       return null;
     }
     return (

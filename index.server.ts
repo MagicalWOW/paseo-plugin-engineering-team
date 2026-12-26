@@ -80,6 +80,7 @@ import {
   resolveKnowledgeTarget,
   type ResolvedKnowledgeTarget,
 } from "./server/knowledge";
+import { initialSessionConfig, registerInitialEngineer } from "./server/initial-engineer";
 import { handleTurnMentions } from "./server/mentions";
 import {
   clearAllPendingInlineContextState,
@@ -94,6 +95,7 @@ import {
   previewRoleContext,
   recordProviderAppendPromptSupport,
   resolveBoundTeam,
+  resolveEngineerAgentConfig,
   startOrMessageEngineer,
 } from "./server/orchestrator";
 import { resolveBoundProjectPath, resolveBoundWorkspace } from "./server/project-binding";
@@ -121,11 +123,15 @@ async function requireAssignedEngineer(
   paseo: PaseoApi,
   workspaceId: string | null,
   slug: string,
+  expectedProjectId?: string,
 ) {
   if (!workspaceId) {
     throw new Error("A project workspace is required to start an Engineer.");
   }
   const bound = await resolveBoundWorkspace(paseo, workspaceId);
+  if (expectedProjectId && bound.projectId !== expectedProjectId) {
+    throw new Error("The selected Engineer belongs to a different project.");
+  }
   const [team, engineer] = await Promise.all([
     readProjectTeam(bound.projectPath, bound.projectRootPath),
     getEngineer(slug),
@@ -470,34 +476,38 @@ export default function contribute(server: PluginServerContext) {
   // Lifecycle Hooks
   // ==========================================================================
 
+  const initialEngineer = registerInitialEngineer(server);
   const removeCreateBeforeHook = server.addHook("agent.create.before", async ({ request }, { paseo }) => {
+    const selection = initialEngineer.consume(request.workspaceId);
     const rawMeta = request.metadata?.[ENGINEER_METADATA_KEY];
     if (isDreamAgent(request)) {
       if (rawMeta != null) throw new Error("Dream helpers cannot carry an Engineer identity.");
       return;
     }
 
-    if (!rawMeta || typeof rawMeta !== "object" || Array.isArray(rawMeta)) {
-      return;
-    }
+    const initial = rawMeta == null ? selection : undefined;
+    if (!rawMeta && !initial) return;
+    const parsed = EngineerAgentMetadataSchema.safeParse(rawMeta ?? initial);
+    if (!parsed.success) return;
 
-    const parsed = EngineerAgentMetadataSchema.safeParse(rawMeta);
-    if (!parsed.success) {
-      return;
-    }
-
-    const engineer = await requireAssignedEngineer(paseo, request.workspaceId, parsed.data.engineerSlug);
+    const engineer = await requireAssignedEngineer(
+      paseo, request.workspaceId, parsed.data.engineerSlug, initial?.projectId,
+    );
+    const launch = initial
+      ? await resolveEngineerAgentConfig(paseo, engineer, request.config.cwd)
+      : null;
 
     return {
       ...request,
       config: {
-        ...request.config,
+        ...(launch ? initialSessionConfig(request.config, launch) : request.config),
         title: request.config.title?.trim() ? request.config.title : engineer.name,
       },
       metadata: {
         ...(request.metadata ?? {}),
         [ENGINEER_METADATA_KEY]: {
           ...parsed.data,
+          ...(launch?.needsInlineContext ? { pendingInlineContext: true } : {}),
           engineerSlug: engineer.slug,
           engineerName: engineer.name,
           guilds: engineer.guilds,
@@ -742,6 +752,7 @@ export default function contribute(server: PluginServerContext) {
       lifecycleDebounceTimer = null;
       pendingLifecycleWorkspaceId = undefined;
     }
+    initialEngineer.dispose();
     removeCreateBeforeHook();
     removeOpenBeforeHook();
     removeCreateAfterHook();

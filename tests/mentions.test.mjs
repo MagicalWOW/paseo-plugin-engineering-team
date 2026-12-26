@@ -256,6 +256,7 @@ test("engineer and guild mentions deduplicate in both orders and start inactive 
     const t3 = "turn_inactive_start";
     const mock3 = createMockPaseo({
       workspaces: [ws],
+      projects: [ws],
       agents,
       timelines: { agent_caller: [userTurnEntry(t3, "Need @qa review")] },
     });

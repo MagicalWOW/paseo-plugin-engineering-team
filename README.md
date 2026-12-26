@@ -38,7 +38,7 @@ On a phone, select a project in **New workspace**, then tap the model name or pr
 
 In a workspace, open **Engineers** above the message box. Filter by guild, switch to an open tab, or start an Engineer without sending a message. Use the main composer for requests such as `@test-architect Check the search regression`. The workspace team panel also supports direct messages.
 
-When an Engineer calls a teammate in another workspace, that teammate must be assigned to both projects.
+To start a teammate from an agent, use `engineers_call`. Both workspaces must belong to registered Paseo projects, and both projects must assign the same Engineer. Paseo’s native `create_agent` labels alone cannot start an Engineer.
 
 Providers that support system instructions receive the role when the tab opens. For other providers, the plugin sends the role as a follow-up to your first message. If the provider queues messages, it may answer before it receives the role.
 

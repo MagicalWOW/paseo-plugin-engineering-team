@@ -1,5 +1,7 @@
-import { useNewWorkspace } from "@getpaseo/plugin/client";
+import { type PluginNewWorkspaceItemProps, useNewWorkspace } from "@getpaseo/plugin/client";
 import { useEffect, useSyncExternalStore } from "react";
+import { Text } from "react-native";
+import { useEngineersList, useProjectsList, useProjectTeam } from "./host-data";
 
 export interface NewWorkspaceProjectState {
   hostId: string | null;
@@ -38,12 +40,12 @@ export function useTrackedNewWorkspaceProject(): NewWorkspaceProjectState {
 }
 
 /**
- * Invisible New workspace item that mirrors the currently chosen project and
+ * New workspace item that mirrors the currently chosen project and
  * dialog session mount token into our client store so the composer Engineer
  * picker can filter to Engineers assigned to that exact project and reliably
  * auto-apply the project default each time New workspace is opened.
  */
-export function NewWorkspaceProjectTracker() {
+export function NewWorkspaceProjectTracker({ theme, layout }: PluginNewWorkspaceItemProps) {
   const newWorkspace = useNewWorkspace();
   const hostId = newWorkspace.host.id;
   const projectId = newWorkspace.project?.id ?? null;
@@ -82,5 +84,29 @@ export function NewWorkspaceProjectTracker() {
     }
   }, [hostId, projectId]);
 
-  return null;
+  return layout.compact && projectId ? (
+    <EngineerPickerHint hostId={hostId} projectId={projectId} theme={theme} />
+  ) : null;
+}
+
+// On phones Paseo mounts composer controls only when the model menu opens.
+function EngineerPickerHint({
+  hostId,
+  projectId,
+  theme,
+}: Pick<PluginNewWorkspaceItemProps, "theme"> & { hostId: string; projectId: string }) {
+  const projects = useProjectsList(true, hostId);
+  const path = projects.data?.find((project) => project.id === projectId)?.path;
+  const team = useProjectTeam(path);
+  const engineers = useEngineersList();
+  const assigned = team.data?.config.engineers;
+  if (!assigned || !engineers.data?.engineers.some(({ slug }) => Object.hasOwn(assigned, slug))) {
+    return null;
+  }
+
+  return (
+    <Text style={{ color: theme.colors.foregroundMuted, fontSize: 13 }}>
+      Tap the model below to choose an Engineer.
+    </Text>
+  );
 }

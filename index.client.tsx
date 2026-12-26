@@ -98,7 +98,7 @@ export default function contribute(client: PluginClientContext) {
   cleanups.push(
     client.addNewWorkspaceItem({
       id: "project-tracker",
-      Component: NewWorkspaceProjectTracker,
+      Component: withTeamSyncHub(syncHub, NewWorkspaceProjectTracker),
     }),
   );
 

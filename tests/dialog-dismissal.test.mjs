@@ -2577,3 +2577,36 @@ test("TeamSwitcherPopover hides mentions/chatbox, puts guild filters above Engin
     rowMount.unmount();
   }
 });
+
+test("New workspace shows the model menu hint only on compact projects with selectable Engineers", () => {
+  const harness = createReactHarness();
+  const workspace = { host: { id: "host" }, project: null };
+  const { NewWorkspaceProjectTracker } = transpileAndLoad("client/project-context-store.tsx", {
+    react: harness.react,
+    "react/jsx-runtime": harness.jsxRuntime,
+    "react-native": createBaseReactNativeStub().reactNative,
+    "@getpaseo/plugin/client": { useNewWorkspace: () => workspace },
+    "./host-data": {
+      useProjectsList: () => ({ data: [{ id: "one", path: "/one" }, { id: "two", path: "/two" }] }),
+      useProjectTeam: (path) => ({
+        data: { config: { engineers: path === "/one" ? { dev: {} } : { deleted: {} } } },
+      }),
+      useEngineersList: () => ({ data: { engineers: [{ slug: "dev" }] } }),
+    },
+  });
+  const props = { layout: { compact: true }, theme: createTestTheme() };
+  const mounted = harness.mount(NewWorkspaceProjectTracker, props);
+  try {
+    assert.equal(textOf(mounted.tree()), "");
+    workspace.project = { id: "one" };
+    mounted.rerender(props);
+    assert.match(textOf(mounted.tree()), /model.*Engineer/);
+    mounted.rerender({ ...props, layout: { compact: false } });
+    assert.equal(textOf(mounted.tree()), "");
+    workspace.project = { id: "two" };
+    mounted.rerender(props);
+    assert.equal(textOf(mounted.tree()), "");
+  } finally {
+    mounted.unmount();
+  }
+});

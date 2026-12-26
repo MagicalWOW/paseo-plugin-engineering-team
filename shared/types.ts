@@ -6,6 +6,7 @@ export const ENGINEER_LABEL_KEY = "paseo-engineers/engineer";
 export const ENGINEER_NAME_LABEL_KEY = "paseo-engineers/name";
 export const ENGINEER_GUILDS_LABEL_KEY = "paseo-engineers/guilds";
 export const ENGINEER_METADATA_KEY = "paseo-engineers";
+export const INITIAL_ENGINEER_METADATA_KEY = "paseo-engineers.initial";
 
 export const ROUTING_TIMELINE_KIND = "engineer-routing";
 export const ROUTING_TIMELINE_VERSION = 1;

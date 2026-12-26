@@ -15,6 +15,8 @@ import {
 } from "../client/knowledge-data.ts";
 import {
   ENGINEER_SLUG_REGEX,
+  getDefaultProjectEngineerSlug,
+  INITIAL_ENGINEER_METADATA_KEY,
   engineerGuildSlugs,
   isGlobalMemoryEnabled,
   isGlobalMemoryIncluded,
@@ -2578,34 +2580,72 @@ test("TeamSwitcherPopover hides mentions/chatbox, puts guild filters above Engin
   }
 });
 
-test("New workspace shows the model menu hint only on compact projects with selectable Engineers", () => {
+test("compact New workspace selects assigned Engineers, respects None, and resets by project", async () => {
   const harness = createReactHarness();
-  const workspace = { host: { id: "host" }, project: null };
+  const workspace = {
+    host: { id: "host" },
+    project: null,
+    metadata: { unrelated: true },
+    async setMetadata(patch) {
+      for (const [key, value] of Object.entries(patch)) {
+        if (value === null) delete this.metadata[key];
+        else this.metadata[key] = value;
+      }
+    },
+  };
+  const teams = {
+    one: { dev: { default: true }, qa: {}, missing: {} },
+    two: { qa: { default: true } },
+    empty: { missing: {} },
+  };
   const { NewWorkspaceProjectTracker } = transpileAndLoad("client/project-context-store.tsx", {
     react: harness.react,
     "react/jsx-runtime": harness.jsxRuntime,
-    "react-native": createBaseReactNativeStub().reactNative,
     "@getpaseo/plugin/client": { useNewWorkspace: () => workspace },
+    "@getpaseo/plugin/client/ui": { Select: hostTag("Select") },
+    "../shared/types": { getDefaultProjectEngineerSlug, INITIAL_ENGINEER_METADATA_KEY },
     "./host-data": {
-      useProjectsList: () => ({ data: [{ id: "one", path: "/one" }, { id: "two", path: "/two" }] }),
-      useProjectTeam: (path) => ({
-        data: { config: { engineers: path === "/one" ? { dev: {} } : { deleted: {} } } },
+      useProjectsList: () => ({ data: Object.keys(teams).map((id) => ({ id, path: id })) }),
+      useProjectTeam: (path) => ({ data: { config: { engineers: teams[path] } } }),
+      useEngineersList: () => ({
+        data: { engineers: ["dev", "qa", "unassigned"].map((slug) => ({ slug, name: slug })) },
       }),
-      useEngineersList: () => ({ data: { engineers: [{ slug: "dev" }] } }),
     },
   });
-  const props = { layout: { compact: true }, theme: createTestTheme() };
+  const props = { layout: { compact: true } };
   const mounted = harness.mount(NewWorkspaceProjectTracker, props);
+  const picker = () => findOne(mounted.tree(), (node) => node.type === "Select", "Engineer").props;
+  const selected = () => workspace.metadata[INITIAL_ENGINEER_METADATA_KEY];
   try {
-    assert.equal(textOf(mounted.tree()), "");
+    assert.equal(mounted.tree(), null);
     workspace.project = { id: "one" };
     mounted.rerender(props);
-    assert.match(textOf(mounted.tree()), /model.*Engineer/);
-    mounted.rerender({ ...props, layout: { compact: false } });
-    assert.equal(textOf(mounted.tree()), "");
+    mounted.flush();
+    assert.deepEqual(picker().options.map(({ value }) => value), ["__none__", "dev", "qa"]);
+    assert.equal(picker().value, "dev");
+    assert.deepEqual(selected(), { engineerSlug: "dev", projectId: "one" });
+    await mounted.actAsync(() => picker().onValueChange({ value: "qa" }));
+    assert.deepEqual(selected(), { engineerSlug: "qa", projectId: "one" });
+    await mounted.actAsync(() => picker().onValueChange({ value: "__none__" }));
+    mounted.rerender(props);
+    assert.equal(picker().value, "__none__");
+    assert.equal(selected(), undefined);
+
+    await mounted.actAsync(() => picker().onValueChange({ value: "dev" }));
     workspace.project = { id: "two" };
     mounted.rerender(props);
-    assert.equal(textOf(mounted.tree()), "");
+    assert.deepEqual(selected(), { engineerSlug: "qa", projectId: "two" });
+    assert.deepEqual(picker().options.map(({ value }) => value), ["__none__", "qa"]);
+    workspace.project = { id: "empty" };
+    mounted.rerender(props);
+    assert.equal(mounted.tree(), null);
+    assert.equal(selected(), undefined);
+
+    workspace.project = { id: "one" };
+    mounted.rerender(props);
+    mounted.rerender({ layout: { compact: false } });
+    assert.equal(mounted.tree(), null);
+    assert.deepEqual(workspace.metadata, { unrelated: true });
   } finally {
     mounted.unmount();
   }

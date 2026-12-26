@@ -95,7 +95,7 @@ test("engineers_list, engineers_call, engineers_message, engineers_message_guild
     assert.equal(allWs.structuredContent.activeEngineers[0].instance.workspaceName, "Workspace Two");
 
     // 2. engineers_call (starts inactive, messages active, cross-workspace, errors)
-    const callMock = createMockPaseo({ workspaces: [ws1, ws2], agents });
+    const callMock = createMockPaseo({ projects: [ws1], workspaces: [ws1, ws2], agents });
     const started = await tools.get("engineers_call").execute(
       { engineer: "be", message: "Start API" },
       makeToolContext(callMock.paseo, {
@@ -1147,7 +1147,7 @@ test("messaging tools reject queue in schema, describe steering defaults, and co
         engineerGuilds: ["UX"],
       }),
     ];
-    const mock = createMockPaseo({ workspaces: [ws], agents });
+    const mock = createMockPaseo({ projects: [ws], workspaces: [ws], agents });
     const ctx = makeToolContext(mock.paseo, {
       id: "a_caller",
       workspaceId: "ws_steer",

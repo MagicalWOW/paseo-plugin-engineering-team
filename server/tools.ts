@@ -207,7 +207,7 @@ export function createEngineerTools(): AgentToolDefinition[] {
     name: "engineers_call",
     title: "Call Project Engineer",
     description:
-      'Call an Engineer assigned to this project by @slug or name in the current workspace (or another workspaceId). Unassigned Engineers cannot be called. Messages an existing active tab by default instead of spawning a duplicate; starts a new tab only if inactive or forceNew is true. Messages steer a running turn by default (omit activeTurnBehavior to steer; use "interrupt" only when explicitly asked to stop a running turn).',
+      'Call an Engineer assigned to this project by @slug or name in the current workspace (or another workspaceId). Cross-workspace calls require assignment to both projects. Messages an existing active tab by default instead of spawning a duplicate; starts a new tab only if inactive or forceNew is true. Messages steer a running turn by default (omit activeTurnBehavior to steer; use "interrupt" only when explicitly asked to stop a running turn).',
     input: z.object({
       engineer: z.string().min(1),
       message: z.string().min(1),
@@ -216,16 +216,28 @@ export function createEngineerTools(): AgentToolDefinition[] {
       activeTurnBehavior: ActiveTurnBehaviorToolSchema,
     }),
     async execute(input, context) {
-      const targetWorkspaceId = input.workspaceId?.trim() || context.agent.workspaceId;
-      if (!targetWorkspaceId) {
-        return {
-          isError: true,
-          text: "No workspaceId available. Provide workspaceId explicitly.",
-        };
+      const callerWorkspaceId = context.agent.workspaceId;
+      if (!callerWorkspaceId) {
+        return { isError: true, text: "A current workspace is required to call an Engineer." };
       }
 
       try {
-        const { team, caller } = await resolveTeamAndCaller(context, targetWorkspaceId);
+        const targetWorkspaceId = input.workspaceId?.trim() || callerWorkspaceId;
+        const callerTeam = await listWorkspaceTeam(context.paseo, callerWorkspaceId, context.agent.cwd);
+        if (!callerTeam.workspace) {
+          return { isError: true, text: "Cannot verify the current workspace." };
+        }
+
+        let team = callerTeam;
+        if (targetWorkspaceId !== callerWorkspaceId) {
+          team = await listWorkspaceTeam(context.paseo, targetWorkspaceId);
+          // Resolve the destination name once, then check the exact identity in the caller's roster.
+          const target = findEngineerByHandle(team.assigned, input.engineer);
+          if (!target || !callerTeam.assigned.some(({ engineer }) => engineer.slug === target.engineer.slug)) {
+            return { isError: true, text: "The Engineer must be assigned to both the current and destination projects." };
+          }
+        }
+        const caller = await resolveCallerAttribution(context, callerTeam);
         const result = await startOrMessageEngineer(context.paseo, {
           workspaceId: targetWorkspaceId,
           engineerSlug: input.engineer,

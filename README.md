@@ -34,7 +34,7 @@ Open **Engineering Team → Projects** and select a project. Switch on the Engin
 
 ![A project roster with assignment switches and one Engineer’s settings open inline](assets/project-assignments.png)
 
-On a phone, select a project in **New workspace**, then tap the model name or provider icon beside the message box. Scroll to **Engineer** and choose a teammate or **None (standard session)**. The picker appears only for projects with assigned Engineers.
+On a phone, select a project in **New workspace** and tap **Engineer** above **What to launch**. Choose an assigned teammate or **None (standard session)**. Send a message to start the first chat with that choice. An empty workspace has no initial chat. The field appears only for projects with assigned Engineers.
 
 In a workspace, open **Engineers** above the message box. Filter by guild, switch to an open tab, or start an Engineer without sending a message. Use the main composer for requests such as `@test-architect Check the search regression`. The workspace team panel also supports direct messages.
 

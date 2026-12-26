@@ -13,6 +13,7 @@ import {
   recordProviderAppendPromptSupport,
   startOrMessageEngineer,
 } from "../server/orchestrator.ts";
+import { DREAM_METADATA_KEY } from "../server/knowledge.ts";
 import { createEngineerTools } from "../server/tools.ts";
 import { emitTeamChange, saveEngineer, writeProjectTeam } from "../server/storage.ts";
 import {
@@ -95,7 +96,7 @@ test("engineers_list, engineers_call, engineers_message, engineers_message_guild
     assert.equal(allWs.structuredContent.activeEngineers[0].instance.workspaceName, "Workspace Two");
 
     // 2. engineers_call (starts inactive, messages active, cross-workspace, errors)
-    const callMock = createMockPaseo({ workspaces: [ws1, ws2], agents });
+    const callMock = createMockPaseo({ projects: [ws1], workspaces: [ws1, ws2], agents });
     const started = await tools.get("engineers_call").execute(
       { engineer: "be", message: "Start API" },
       makeToolContext(callMock.paseo, {
@@ -263,13 +264,42 @@ test("index.server.ts hooks preserve inlineContextInjected, skip unnecessary tea
       }, { paseo: mock.paseo });
     const metadata = { [ENGINEER_METADATA_KEY]: { engineerSlug: "fe" } };
     for (const background of [false, true]) {
-      await assert.rejects(openLabeled({ background }), /not assigned/);
+      await assert.rejects(openLabeled({ background }), /require Engineer metadata/);
+      await assert.rejects(
+        openLabeled({ background, labels: { [ENGINEER_LABEL_KEY]: "fe" } }),
+        /require Engineer metadata/,
+      );
       await assert.rejects(openLabeled({ background, metadata }), /same Engineer/);
     }
+    const dream = { [DREAM_METADATA_KEY]: "job" };
+    await assert.rejects(
+      server.invokeHook("agent.create.before", {
+        request: { workspaceId: ws.id, config: {}, metadata: { ...dream, ...metadata } },
+      }, { paseo: mock.paseo }),
+      /Dream helpers cannot carry/,
+    );
+    await assert.rejects(openLabeled({ metadata: dream, background: true }), /Dream helpers cannot carry/);
+    await assert.rejects(
+      openLabeled({ metadata: { ...dream, ...metadata }, labels: {}, background: true }),
+      /Dream helpers cannot carry/,
+    );
     assert.equal(await openLabeled({ purpose: "history", metadata }), undefined);
     assert.equal(await openLabeled({
       labels: { [ENGINEER_LABEL_KEY]: "fe" }, metadata, background: true,
     }), undefined);
+
+    // Replies remain possible after removal, without injecting a global or same-name role.
+    await saveEngineer(makeEngineer({ slug: "removed", name: "Removed" }));
+    for (const engineerSlug of ["frontend-dev", "removed"]) {
+      const resumed = await openLabeled({
+        reason: "resume",
+        labels: { [ENGINEER_LABEL_KEY]: engineerSlug },
+        capabilities: { appendSystemPrompt: true },
+      });
+      assert.equal(resumed.appendSystemPrompt.length, 1);
+      assert.match(resumed.appendSystemPrompt[0], /Project Engineering Team Roster/);
+      assert.doesNotMatch(resumed.appendSystemPrompt[0], /## Engineer Role/);
+    }
 
     const enrichedTrue = await server.invokeHook(
       "agent.create.before",
@@ -312,6 +342,7 @@ test("index.server.ts hooks preserve inlineContextInjected, skip unnecessary tea
     assert.equal(enrichedFalse.metadata[ENGINEER_METADATA_KEY].inlineContextInjected, false);
 
     mock.calls.workspacesRefresh.length = 0;
+    mock.calls.agentsList.length = 0;
 
     // 2. agent.open.before
     // Skips history and background
@@ -1147,7 +1178,7 @@ test("messaging tools reject queue in schema, describe steering defaults, and co
         engineerGuilds: ["UX"],
       }),
     ];
-    const mock = createMockPaseo({ workspaces: [ws], agents });
+    const mock = createMockPaseo({ projects: [ws], workspaces: [ws], agents });
     const ctx = makeToolContext(mock.paseo, {
       id: "a_caller",
       workspaceId: "ws_steer",
@@ -1269,6 +1300,7 @@ test("startOnly first-user-turn inline role context covers known inline, unknown
     let hangSetMetadata = false;
     const mock = createMockPaseo({
       workspaces: [ws],
+      projects: [{ projectId: "prj_first", projectDisplayName: "First", projectRootPath: env.projectDir }],
       onTimelineRefetch: (agentId) => ({ entries: timelines.get(agentId) ?? [] }),
       onAgentSetMetadata: () => (hangSetMetadata ? new Promise(() => {}) : undefined),
     });

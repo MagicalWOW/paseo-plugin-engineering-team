@@ -513,6 +513,13 @@ test("project-binding enforces exact canonical paths, pagination, and symlink re
     await assert.rejects(() => resolveBoundWorkspace(paseo, "ws_orphan"), /not bound to a registered Paseo project/);
     await assert.rejects(() => resolveBoundWorkspace(paseo, "ws_bad_root"), /symlinked "\.paseo" directory/);
 
+    const stale = { ...wsByRootOnly, projectId: "prj_missing" };
+    await assert.rejects(() => resolveBoundWorkspace(paseo, stale.id, stale), /not bound/);
+    const conflicting = { ...wsByRootOnly, projectId: "prj_other" };
+    await assert.rejects(() => resolveBoundWorkspace(paseo, conflicting.id, conflicting), /conflicting project root/);
+    const mismatch = createMockPaseo({ projects, onWorkspaceRefresh: () => wsPage1 });
+    await assert.rejects(() => resolveBoundWorkspace(mismatch.paseo, "wrong"), /not registered/);
+
     // resolveBoundTarget combinations
     await assert.rejects(() => resolveBoundTarget(paseo, {}), /Either workspaceId or projectPath/);
     assert.equal((await resolveBoundTarget(paseo, { projectPath: projectRoot })).projectId, "prj_main");

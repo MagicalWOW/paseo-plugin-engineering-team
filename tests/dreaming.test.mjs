@@ -150,7 +150,7 @@ test("dreaming is threshold-only, has no timers, returns immediately without hol
       cwd: env.projectDir,
       title: "Dream",
       background: false,
-      metadata: { [DREAM_METADATA_KEY]: "dream-999", [ENGINEER_METADATA_KEY]: { engineerSlug: "fe" } },
+      metadata: { [DREAM_METADATA_KEY]: "dream-999" },
     };
     const dreamMock = createMockPaseo({
       projects: [{ projectId: "prj_d1", projectDisplayName: "D1", projectRootPath: env.projectDir }],

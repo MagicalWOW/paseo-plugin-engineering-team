@@ -230,7 +230,7 @@ export async function resolveBoundWorkspace(
     workspace = allWorkspaces.find((entry) => entry.id === workspaceId) ?? null;
   }
 
-  if (!workspace) {
+  if (workspace?.id !== workspaceId) {
     throw new Error(`Workspace "${workspaceId}" is not registered.`);
   }
 
@@ -246,7 +246,8 @@ export async function resolveBoundWorkspace(
     }
   }
 
-  if (!matchedProject && workspace.projectRootPath) {
+  // A supplied ID is authoritative. Only legacy workspaces without one can bind by path.
+  if (!workspace.projectId && workspace.projectRootPath) {
     const wsCanonicalRoot = await canonicalizeCandidate(workspace.projectRootPath);
     for (const project of projects) {
       if (!project.projectRootPath) continue;
@@ -263,6 +264,15 @@ export async function resolveBoundWorkspace(
     throw new Error(
       `Workspace "${workspaceId}" is not bound to a registered Paseo project.`,
     );
+  }
+
+  if (
+    workspace.projectId &&
+    workspace.projectRootPath &&
+    workspace.projectRootPath !== matchedProject.projectRootPath &&
+    (await canonicalizeCandidate(workspace.projectRootPath)) !== canonicalProjectRoot
+  ) {
+    throw new Error(`Workspace "${workspaceId}" has a conflicting project root.`);
   }
 
   let canonicalWorkspaceDir: string | null = null;

@@ -88,12 +88,12 @@ import {
   dispatchTarget,
   extractAgentEngineerMetadata,
   extractAgentEngineerSlug,
-  findEngineerByHandle,
   listWorkspaceTeam,
   markInlineContextDelivered,
   messageGuild,
   previewRoleContext,
   recordProviderAppendPromptSupport,
+  resolveBoundTeam,
   startOrMessageEngineer,
 } from "./server/orchestrator";
 import { resolveBoundProjectPath, resolveBoundWorkspace } from "./server/project-binding";
@@ -471,11 +471,12 @@ export default function contribute(server: PluginServerContext) {
   // ==========================================================================
 
   const removeCreateBeforeHook = server.addHook("agent.create.before", async ({ request }, { paseo }) => {
-    if (isDreamAgent({ metadata: request.metadata })) {
+    const rawMeta = request.metadata?.[ENGINEER_METADATA_KEY];
+    if (isDreamAgent(request)) {
+      if (rawMeta != null) throw new Error("Dream helpers cannot carry an Engineer identity.");
       return;
     }
 
-    const rawMeta = request.metadata?.[ENGINEER_METADATA_KEY];
     if (!rawMeta || typeof rawMeta !== "object" || Array.isArray(rawMeta)) {
       return;
     }
@@ -511,21 +512,22 @@ export default function contribute(server: PluginServerContext) {
       void flushAbandonedDreamHelpers(paseo);
       recordProviderAppendPromptSupport(request.provider, request.capabilities.appendSystemPrompt);
 
-      if (request.purpose === "history" || isDreamAgent({ metadata: request.metadata })) {
+      if (request.purpose === "history") return;
+
+      // Labels first become visible here. New launches need metadata validated at creation.
+      const labelSlug = extractAgentEngineerSlug({ labels: request.labels });
+      if (isDreamAgent(request)) {
+        if (labelSlug || request.metadata?.[ENGINEER_METADATA_KEY] != null) {
+          throw new Error("Dream helpers cannot carry an Engineer identity.");
+        }
         return;
       }
 
-      // Labels first become visible at open, including for background launches.
-      if (request.reason === "create") {
-        const labelSlug = extractAgentEngineerSlug({ labels: request.labels });
-        if (labelSlug) {
-          const metadataSlug = extractAgentEngineerSlug({ metadata: request.metadata });
-          if (metadataSlug && metadataSlug !== labelSlug) {
-            throw new Error("Engineer label and metadata must identify the same Engineer.");
-          }
-          if (!metadataSlug) {
-            await requireAssignedEngineer(paseo, request.workspaceId, labelSlug);
-          }
+      if (request.reason === "create" && labelSlug) {
+        const metadataSlug = extractAgentEngineerSlug({ metadata: request.metadata });
+        if (!metadataSlug) throw new Error("New Engineer launches require Engineer metadata.");
+        if (metadataSlug !== labelSlug) {
+          throw new Error("Engineer label and metadata must identify the same Engineer.");
         }
       }
 
@@ -560,24 +562,12 @@ export default function contribute(server: PluginServerContext) {
             })
           : null;
 
-        // Reuse the already-fetched workspace snapshot so workspaces.ref(id).refresh() is called only once.
-        const boundWorkspace = request.workspaceId
-          ? await resolveBoundWorkspace(paseo, request.workspaceId, team?.workspace).catch(
-              () => null,
-            )
+        const boundWorkspace = team ? await resolveBoundTeam(paseo, team).catch(() => null) : null;
+
+        const assignedEntry = engineerMeta && boundWorkspace
+          ? team?.assigned.find(({ engineer }) => engineer.slug === engineerMeta.engineerSlug)
           : null;
-
-        const assignedEntry =
-          engineerMeta && team
-            ? findEngineerByHandle(team.assigned, engineerMeta.engineerSlug)
-            : null;
-        const engineer =
-          assignedEntry?.engineer ??
-          (engineerMeta ? await getEngineer(engineerMeta.engineerSlug).catch(() => null) : null);
-
-        const verifiedAssigned = Boolean(
-          engineerMeta && assignedEntry && boundWorkspace && engineer,
-        );
+        const engineer = assignedEntry?.engineer ?? null;
 
         const resolvedContext = await resolveEngineerContext({
           paseo,
@@ -589,14 +579,14 @@ export default function contribute(server: PluginServerContext) {
                   instructions: assignedEntry.projectInstructions ?? "",
                 })
               : null,
-          projectPath: verifiedAssigned ? boundWorkspace!.projectPath : null,
+          projectPath: engineer && boundWorkspace ? boundWorkspace.projectPath : null,
           projectName: team?.projectName ?? boundWorkspace?.projectName ?? null,
-          isAssignedEngineer: verifiedAssigned,
+          isAssignedEngineer: Boolean(engineer),
         });
 
         addedPrompts.push(...resolvedContext.appendPrompts);
 
-        if (engineerMeta) {
+        if (engineerMeta && engineer) {
           await recordAgentContextFingerprint(
             request.agentId,
             engineerMeta.engineerSlug,

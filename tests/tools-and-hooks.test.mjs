@@ -249,7 +249,7 @@ test("index.server.ts hooks preserve inlineContextInjected, skip unnecessary tea
     await assert.rejects(create("fe", "unknown"), /not registered/);
     // An assigned Engineer's display name must never authorize another slug.
     await assert.rejects(create("frontend-dev"), /not assigned/);
-    await assert.rejects(
+    const openLabeled = (overrides = {}) =>
       server.invokeHook("agent.open.before", {
         request: {
           workspaceId: ws.id,
@@ -258,10 +258,18 @@ test("index.server.ts hooks preserve inlineContextInjected, skip unnecessary tea
           provider: "synth-label",
           labels: { [ENGINEER_LABEL_KEY]: "frontend-dev" },
           capabilities: { appendSystemPrompt: false },
+          ...overrides,
         },
-      }, { paseo: mock.paseo }),
-      /not assigned/,
-    );
+      }, { paseo: mock.paseo });
+    const metadata = { [ENGINEER_METADATA_KEY]: { engineerSlug: "fe" } };
+    for (const background of [false, true]) {
+      await assert.rejects(openLabeled({ background }), /not assigned/);
+      await assert.rejects(openLabeled({ background, metadata }), /same Engineer/);
+    }
+    assert.equal(await openLabeled({ purpose: "history", metadata }), undefined);
+    assert.equal(await openLabeled({
+      labels: { [ENGINEER_LABEL_KEY]: "fe" }, metadata, background: true,
+    }), undefined);
 
     const enrichedTrue = await server.invokeHook(
       "agent.create.before",

@@ -87,6 +87,7 @@ import {
   deliverPendingInlineContextOnFirstTurn,
   dispatchTarget,
   extractAgentEngineerMetadata,
+  extractAgentEngineerSlug,
   findEngineerByHandle,
   listWorkspaceTeam,
   markInlineContextDelivered,
@@ -510,27 +511,30 @@ export default function contribute(server: PluginServerContext) {
       void flushAbandonedDreamHelpers(paseo);
       recordProviderAppendPromptSupport(request.provider, request.capabilities.appendSystemPrompt);
 
-      if (
-        request.purpose === "history" ||
-        request.background ||
-        isDreamAgent({ metadata: request.metadata })
-      ) {
+      if (request.purpose === "history" || isDreamAgent({ metadata: request.metadata })) {
         return;
       }
+
+      // Labels first become visible at open, including for background launches.
+      if (request.reason === "create") {
+        const labelSlug = extractAgentEngineerSlug({ labels: request.labels });
+        if (labelSlug) {
+          const metadataSlug = extractAgentEngineerSlug({ metadata: request.metadata });
+          if (metadataSlug && metadataSlug !== labelSlug) {
+            throw new Error("Engineer label and metadata must identify the same Engineer.");
+          }
+          if (!metadataSlug) {
+            await requireAssignedEngineer(paseo, request.workspaceId, labelSlug);
+          }
+        }
+      }
+
+      if (request.background) return;
 
       const engineerMeta = extractAgentEngineerMetadata({
         labels: request.labels,
         metadata: request.metadata,
       });
-
-      // Legacy labels first become visible at open. Metadata was checked at creation.
-      if (
-        request.reason === "create" &&
-        engineerMeta &&
-        !extractAgentEngineerMetadata({ metadata: request.metadata })
-      ) {
-        await requireAssignedEngineer(paseo, request.workspaceId, engineerMeta.engineerSlug);
-      }
 
       const addedPrompts: string[] = [];
       const skipDueToInlineOnCreate = Boolean(

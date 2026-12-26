@@ -6,7 +6,7 @@ import {
   saveProjectTeamRpc,
   teamChangedSubscription,
 } from "../shared/rpc.ts";
-import { ENGINEER_METADATA_KEY } from "../shared/types.ts";
+import { ENGINEER_LABEL_KEY, ENGINEER_METADATA_KEY } from "../shared/types.ts";
 import {
   clearAllPendingInlineContextState,
   deliverPendingInlineContextOnFirstTurn,
@@ -237,15 +237,37 @@ test("index.server.ts hooks preserve inlineContextInjected, skip unnecessary tea
       await server.invokeHook("agent.create.before", { request: { config: {}, metadata: { [ENGINEER_METADATA_KEY]: { bad: true } } } }, { paseo: mock.paseo }),
       undefined,
     );
-    assert.equal(
-      await server.invokeHook("agent.create.before", { request: { config: {}, metadata: { [ENGINEER_METADATA_KEY]: { engineerSlug: "missing" } } } }, { paseo: mock.paseo }),
-      undefined,
+    const create = (engineerSlug, workspaceId = ws.id) =>
+      server.invokeHook(
+        "agent.create.before",
+        { request: { workspaceId, config: {}, metadata: { [ENGINEER_METADATA_KEY]: { engineerSlug } } } },
+        { paseo: mock.paseo },
+      );
+    await saveEngineer(makeEngineer({ slug: "frontend-dev", name: "Other" }));
+    await assert.rejects(create("missing"), /not assigned/);
+    await assert.rejects(create("fe", null), /workspace is required/);
+    await assert.rejects(create("fe", "unknown"), /not registered/);
+    // An assigned Engineer's display name must never authorize another slug.
+    await assert.rejects(create("frontend-dev"), /not assigned/);
+    await assert.rejects(
+      server.invokeHook("agent.open.before", {
+        request: {
+          workspaceId: ws.id,
+          reason: "create",
+          purpose: "interactive",
+          provider: "synth-label",
+          labels: { [ENGINEER_LABEL_KEY]: "frontend-dev" },
+          capabilities: { appendSystemPrompt: false },
+        },
+      }, { paseo: mock.paseo }),
+      /not assigned/,
     );
 
     const enrichedTrue = await server.invokeHook(
       "agent.create.before",
       {
         request: {
+          workspaceId: ws.id,
           config: { title: "   " },
           metadata: {
             [ENGINEER_METADATA_KEY]: {
@@ -266,6 +288,7 @@ test("index.server.ts hooks preserve inlineContextInjected, skip unnecessary tea
       "agent.create.before",
       {
         request: {
+          workspaceId: ws.id,
           config: { title: "Custom Title" },
           metadata: {
             [ENGINEER_METADATA_KEY]: {
@@ -279,6 +302,8 @@ test("index.server.ts hooks preserve inlineContextInjected, skip unnecessary tea
     );
     assert.equal(enrichedFalse.config.title, "Custom Title");
     assert.equal(enrichedFalse.metadata[ENGINEER_METADATA_KEY].inlineContextInjected, false);
+
+    mock.calls.workspacesRefresh.length = 0;
 
     // 2. agent.open.before
     // Skips history and background

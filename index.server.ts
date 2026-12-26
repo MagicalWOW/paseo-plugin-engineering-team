@@ -116,6 +116,25 @@ type PaseoApi = PluginHandlerContext["paseo"];
 
 const LIFECYCLE_CHANGE_DEBOUNCE_MS = 150;
 
+async function requireAssignedEngineer(
+  paseo: PaseoApi,
+  workspaceId: string | null,
+  slug: string,
+) {
+  if (!workspaceId) {
+    throw new Error("A project workspace is required to start an Engineer.");
+  }
+  const bound = await resolveBoundWorkspace(paseo, workspaceId);
+  const [team, engineer] = await Promise.all([
+    readProjectTeam(bound.projectPath, bound.projectRootPath),
+    getEngineer(slug),
+  ]);
+  if (team.parseError || !engineer || !Object.hasOwn(team.config.engineers, engineer.slug)) {
+    throw new Error(`Engineer "@${slug}" is not assigned to this project or is unavailable.`);
+  }
+  return engineer;
+}
+
 async function resolveEnabledMemoryTargetsForTurn(
   paseo: PaseoApi,
   agent: PluginHookAgent,
@@ -450,7 +469,7 @@ export default function contribute(server: PluginServerContext) {
   // Lifecycle Hooks
   // ==========================================================================
 
-  const removeCreateBeforeHook = server.addHook("agent.create.before", async ({ request }) => {
+  const removeCreateBeforeHook = server.addHook("agent.create.before", async ({ request }, { paseo }) => {
     if (isDreamAgent({ metadata: request.metadata })) {
       return;
     }
@@ -465,17 +484,7 @@ export default function contribute(server: PluginServerContext) {
       return;
     }
 
-    const engineer = await getEngineer(parsed.data.engineerSlug).catch((error) => {
-      console.error(
-        `[paseo-engineers] Failed to load Engineer "${parsed.data.engineerSlug}" in agent.create.before:`,
-        error,
-      );
-      return null;
-    });
-
-    if (!engineer) {
-      return;
-    }
+    const engineer = await requireAssignedEngineer(paseo, request.workspaceId, parsed.data.engineerSlug);
 
     return {
       ...request,
@@ -490,15 +499,6 @@ export default function contribute(server: PluginServerContext) {
           engineerSlug: engineer.slug,
           engineerName: engineer.name,
           guilds: engineer.guilds,
-          ...(parsed.data.inlineContextInjected !== undefined
-            ? { inlineContextInjected: parsed.data.inlineContextInjected }
-            : {}),
-          ...(parsed.data.pendingInlineContext !== undefined
-            ? { pendingInlineContext: parsed.data.pendingInlineContext }
-            : {}),
-          ...(parsed.data.contextFingerprint !== undefined
-            ? { contextFingerprint: parsed.data.contextFingerprint }
-            : {}),
         },
       },
     };
@@ -522,6 +522,15 @@ export default function contribute(server: PluginServerContext) {
         labels: request.labels,
         metadata: request.metadata,
       });
+
+      // Legacy labels first become visible at open. Metadata was checked at creation.
+      if (
+        request.reason === "create" &&
+        engineerMeta &&
+        !extractAgentEngineerMetadata({ metadata: request.metadata })
+      ) {
+        await requireAssignedEngineer(paseo, request.workspaceId, engineerMeta.engineerSlug);
+      }
 
       const addedPrompts: string[] = [];
       const skipDueToInlineOnCreate = Boolean(

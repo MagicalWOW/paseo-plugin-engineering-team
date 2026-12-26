@@ -9,6 +9,10 @@ import {
 import { listAllWorkspaces } from "../server/project-binding.ts";
 import {
   clearAllPendingInlineContextState,
+  deliverPendingInlineContextOnFirstTurn,
+  extractAgentEngineerSlug,
+  findEngineerByHandle,
+  findGlobalEngineerByHandle,
   dispatchTarget,
   inferNeedsInlineContext,
   listAllWorkspacesActiveEngineers,
@@ -25,6 +29,7 @@ import {
   createMockPaseo,
   createTempEnv,
   makeAgent,
+  makeHookAgent,
   makeEngineer,
   makeWorkspace,
 } from "./helpers/mock-paseo.mjs";
@@ -72,6 +77,7 @@ test("startOrMessageEngineer start path merges profile options, sets metadata/la
     const ws = makeWorkspace({ id: "ws_s", projectId: "prj_s", projectRootPath: env.projectDir });
     const mock = createMockPaseo({
       workspaces: [ws],
+      projects: [ws],
       agentProfiles: [
         {
           id: "prof_1",
@@ -206,7 +212,7 @@ test("INSTANCE_STATUS_PRIORITY sorts idle before running, forceNew starts new ta
       makeAgent({ id: "a_idle", workspaceId: "ws_p", status: "idle", engineerSlug: "fe", engineerName: "FE" }),
     ];
 
-    const mock = createMockPaseo({ workspaces: [ws], agents });
+    const mock = createMockPaseo({ workspaces: [ws], projects: [ws], agents });
     const team = await listWorkspaceTeam(mock.paseo, "ws_p");
     assert.deepEqual(
       team.assigned[0].activeInstances.map((i) => i.status),
@@ -686,6 +692,7 @@ test("resolveEngineerAgentConfig and startOrMessageEngineer resolve blank model 
     // 1. Blank custom model resolves host snapshot default (skipping unselectable defaults) and reuses snapshot for inline check
     const snapMock = createMockPaseo({
       workspaces: [ws],
+      projects: [ws],
       agentProfiles: [
         { id: "prof_blank_model", name: "Codex Default Profile", provider: "codex" },
       ],
@@ -845,6 +852,7 @@ test("startOrMessageEngineer startOnly returns existing active tab, starts idle 
     let createCalls = 0;
     const mock = createMockPaseo({
       workspaces: [ws],
+      projects: [ws],
       agents: [existingFe],
       onAgentCreate: async (workspaceId, payload) => {
         createCalls += 1;
@@ -906,6 +914,70 @@ test("startOrMessageEngineer startOnly returns existing active tab, starts idle 
     assert.equal(mock.calls.agentsCreate[0].prompt, undefined);
     assert.equal(mock.calls.agentsCreate[0].metadata[ENGINEER_METADATA_KEY].inlineContextInjected, false);
     assert.equal(mock.calls.agentsCreate[0].metadata[ENGINEER_METADATA_KEY].pendingInlineContext, true);
+  } finally {
+    clearAllPendingInlineContextState();
+    await env.cleanup();
+  }
+});
+
+test("metadata identifies an active Engineer and exact handles take priority over display names", () => {
+  const alias = makeEngineer({ slug: "alias", name: "Review" });
+  const exact = makeEngineer({ slug: "review", name: "Quality Engineer" });
+  const assigned = [alias, exact].map((engineer) => ({ engineer }));
+  assert.equal(findEngineerByHandle(assigned, "@review").engineer, exact);
+  assert.equal(findGlobalEngineerByHandle([alias, exact], "@review"), exact);
+  assert.equal(findEngineerByHandle(assigned, "Quality Engineer").engineer, exact);
+  const labels = { [ENGINEER_LABEL_KEY]: "alias" };
+  assert.equal(extractAgentEngineerSlug({ labels }), "alias");
+  assert.equal(extractAgentEngineerSlug(makeAgent({ labels, engineerSlug: "review" })), "review");
+});
+
+test("starts reject mismatched snapshots and unregistered projects before creating an agent", async () => {
+  const env = await createTempEnv();
+  try {
+    await setupProject(env, [makeEngineer()]);
+    const ws = makeWorkspace({ projectRootPath: env.projectDir });
+    const mock = createMockPaseo({ workspaces: [ws], projects: [ws] });
+    const team = await listWorkspaceTeam(mock.paseo, ws.id);
+    const input = { team, workspaceId: ws.id, engineerSlug: "frontenddev", startOnly: true };
+    await assert.rejects(
+      startOrMessageEngineer(mock.paseo, { ...input, workspaceId: "different" }),
+      /does not match the requested workspace/,
+    );
+    await assert.rejects(
+      startOrMessageEngineer(mock.paseo, { ...input, team: { ...team, projectPath: env.root } }),
+      /does not match the workspace project/,
+    );
+    const unbound = createMockPaseo({ workspaces: [ws], projects: [] });
+    await assert.rejects(startOrMessageEngineer(unbound.paseo, input), /not bound/);
+    assert.equal(mock.calls.agentsCreate.length + unbound.calls.agentsCreate.length, 0);
+  } finally {
+    await env.cleanup();
+  }
+});
+
+test("pending first-turn context requires a bound workspace and a current exact assignment", async () => {
+  const env = await createTempEnv();
+  try {
+    const removed = makeEngineer({ slug: "review", name: "Reviewer" });
+    const alias = makeEngineer({ slug: "other", name: "Review" });
+    await setupProject(env, [removed, alias], { other: {} });
+    const ws = makeWorkspace({ projectRootPath: env.projectDir });
+    const mock = createMockPaseo({ workspaces: [ws], projects: [ws] });
+    for (const engineerSlug of ["review", "ghost"]) {
+      const agent = makeHookAgent({
+        id: "pending-" + engineerSlug,
+        metadata: { [ENGINEER_METADATA_KEY]: { engineerSlug, pendingInlineContext: true } },
+      });
+      assert.equal(await deliverPendingInlineContextOnFirstTurn(mock.paseo, agent, null), false);
+    }
+    assert.equal(mock.calls.agentsSend.length, 0);
+    const unbound = createMockPaseo({ workspaces: [ws], projects: [] });
+    const agent = makeHookAgent({
+      metadata: { [ENGINEER_METADATA_KEY]: { engineerSlug: "other", pendingInlineContext: true } },
+    });
+    assert.equal(await deliverPendingInlineContextOnFirstTurn(unbound.paseo, agent, null), false);
+    assert.equal(unbound.calls.agentsSend.length, 0);
   } finally {
     clearAllPendingInlineContextState();
     await env.cleanup();

@@ -41,7 +41,7 @@ import {
   aggregateAssignedGuilds,
   formatAttributedMessage,
 } from "./prompts";
-import { getEngineer, listEngineers, readProjectTeam } from "./storage";
+import { listEngineers, readProjectTeam } from "./storage";
 
 const MAX_DELIVERED_INLINE_CONTEXT_AGENTS = 2000;
 const providerAppendPromptSupport = new Map<string, boolean>();
@@ -117,20 +117,7 @@ export function extractAgentEngineerSlug(agent: {
   labels?: Readonly<Record<string, string>> | null;
   metadata?: Readonly<Record<string, JsonValue>> | null;
 }): string | null {
-  const fromLabel = agent.labels?.[ENGINEER_LABEL_KEY]?.trim();
-  if (fromLabel) {
-    return slugify(fromLabel) || null;
-  }
-
-  const rawMeta = agent.metadata?.[ENGINEER_METADATA_KEY];
-  if (rawMeta && typeof rawMeta === "object" && !Array.isArray(rawMeta)) {
-    const parsed = EngineerAgentMetadataSchema.safeParse(rawMeta);
-    if (parsed.success) {
-      return slugify(parsed.data.engineerSlug) || null;
-    }
-  }
-
-  return null;
+  return extractAgentEngineerMetadata(agent)?.engineerSlug ?? null;
 }
 
 export function extractAgentEngineerMetadata(agent: {
@@ -376,6 +363,7 @@ export async function listWorkspaceTeam(
   const assignedMap = teamRead?.config.engineers ?? {};
   const assigned: WorkspaceEngineerEntry[] = [];
   for (const engineer of allEngineers) {
+    if (!Object.hasOwn(assignedMap, engineer.slug)) continue;
     const assignment = assignedMap[engineer.slug];
     if (!assignment) continue;
     assigned.push({
@@ -419,12 +407,11 @@ export function findEngineerByHandle(
   const targetSlug = slugify(clean);
   if (!targetSlug) return null;
 
-  for (const entry of assigned) {
-    if (entry.engineer.slug === targetSlug || slugify(entry.engineer.name) === targetSlug) {
-      return entry;
-    }
-  }
-  return null;
+  return (
+    assigned.find((entry) => entry.engineer.slug === targetSlug) ??
+    assigned.find((entry) => slugify(entry.engineer.name) === targetSlug) ??
+    null
+  );
 }
 
 export function findGlobalEngineerByHandle(
@@ -435,12 +422,11 @@ export function findGlobalEngineerByHandle(
   const targetSlug = slugify(clean);
   if (!targetSlug) return null;
 
-  for (const engineer of engineers) {
-    if (engineer.slug === targetSlug || slugify(engineer.name) === targetSlug) {
-      return engineer;
-    }
-  }
-  return null;
+  return (
+    engineers.find((engineer) => engineer.slug === targetSlug) ??
+    engineers.find((engineer) => slugify(engineer.name) === targetSlug) ??
+    null
+  );
 }
 
 export function findGuildByHandle(
@@ -666,6 +652,7 @@ export async function previewRoleContext(
     assignments = !teamRead.parseError ? teamRead.config.engineers : {};
     assigned = [];
     for (const engineer of allEngineers) {
+      if (!Object.hasOwn(assignments, engineer.slug)) continue;
       const assignment = assignments[engineer.slug];
       if (!assignment) continue;
       assigned.push({
@@ -880,6 +867,21 @@ export interface StartOrMessageEngineerResult<
   workspaceId: string;
 }
 
+export async function resolveBoundTeam(paseo: PaseoApi, team: WorkspaceTeamSnapshot) {
+  if (!team.workspace || team.workspace.id !== team.workspaceId) {
+    throw new Error("Cannot verify the workspace for this Engineer roster.");
+  }
+  const bound = await resolveBoundWorkspace(paseo, team.workspaceId, team.workspace);
+  if (
+    bound.projectPath !== team.projectPath ||
+    bound.projectRootPath !== team.projectRootPath ||
+    (team.projectId !== null && bound.projectId !== team.projectId)
+  ) {
+    throw new Error("Engineer roster does not match the workspace project.");
+  }
+  return bound;
+}
+
 async function startOrMessageEngineerInternal(
   paseo: PaseoApi,
   input: StartOrMessageEngineerInput,
@@ -914,6 +916,7 @@ async function startOrMessageEngineerInternal(
   const isStartOnly = input.startOnly === true && trimmedMessage.length === 0;
 
   if (!input.forceNew && candidateInstances.length > 0) {
+    if (input.source === "tool") await resolveBoundTeam(paseo, team);
     const targetInstance = candidateInstances[0]!;
     if (isStartOnly) {
       return {
@@ -950,6 +953,7 @@ async function startOrMessageEngineerInternal(
     };
   }
 
+  const bound = await resolveBoundTeam(paseo, team);
   const { config, needsInlineContext } = await resolveEngineerAgentConfig(
     paseo,
     globalEngineer,
@@ -974,22 +978,14 @@ async function startOrMessageEngineerInternal(
     : "";
 
   if (shouldInjectInlineContext) {
-    let verifiedProjectPath: string | null = null;
-    try {
-      const bound = await resolveBoundWorkspace(paseo, input.workspaceId, team.workspace);
-      verifiedProjectPath = bound.projectPath;
-    } catch {
-      verifiedProjectPath = null;
-    }
-
     const resolvedContext = await resolveEngineerContext({
       paseo,
       engineer: globalEngineer,
       assigned: team.assigned,
       assignment: team.assignments[globalEngineer.slug] ?? { instructions: projectInstructions },
-      projectPath: verifiedProjectPath,
+      projectPath: bound.projectPath,
       projectName: team.projectName,
-      isAssignedEngineer: Boolean(verifiedProjectPath),
+      isAssignedEngineer: true,
     });
 
     inlineContextFingerprint = resolvedContext.contextFingerprint;
@@ -1063,6 +1059,10 @@ export async function startOrMessageEngineer(
   paseo: PaseoApi,
   input: StartOrMessageEngineerInput,
 ): Promise<StartOrMessageEngineerResult> {
+  if (input.team && input.team.workspaceId !== input.workspaceId) {
+    throw new Error("Engineer roster does not match the requested workspace.");
+  }
+
   const isDedupableStartOnly =
     input.startOnly === true &&
     !input.forceNew &&
@@ -1168,36 +1168,23 @@ export async function deliverPendingInlineContextOnFirstTurn(
     }
 
     const team = await listWorkspaceTeam(paseo, agent.workspaceId, agent.cwd).catch(() => null);
-    const boundWorkspace = await resolveBoundWorkspace(
-      paseo,
-      agent.workspaceId,
-      team?.workspace,
-    ).catch(() => null);
+    if (!team) return false;
+    const assignedEntry = team.assigned.find(
+      ({ engineer }) => engineer.slug === engineerMeta.engineerSlug,
+    );
+    if (!assignedEntry) return false;
+    const bound = await resolveBoundTeam(paseo, team).catch(() => null);
+    if (!bound) return false;
 
-    const assignedEntry = team
-      ? findEngineerByHandle(team.assigned, engineerMeta.engineerSlug)
-      : null;
-    const engineer =
-      assignedEntry?.engineer ?? (await getEngineer(engineerMeta.engineerSlug).catch(() => null));
-    if (!engineer) {
-      clearPendingInlineContextAgent(agent.id);
-      return false;
-    }
-
-    const verifiedAssigned = Boolean(assignedEntry && boundWorkspace);
+    const { engineer } = assignedEntry;
     const resolvedContext = await resolveEngineerContext({
       paseo,
       engineer,
-      assigned: team?.assigned ?? [],
-      assignment:
-        assignedEntry && team
-          ? (team.assignments[engineer.slug] ?? {
-              instructions: assignedEntry.projectInstructions ?? "",
-            })
-          : null,
-      projectPath: verifiedAssigned ? boundWorkspace!.projectPath : null,
-      projectName: team?.projectName ?? boundWorkspace?.projectName ?? null,
-      isAssignedEngineer: verifiedAssigned,
+      assigned: team.assigned,
+      assignment: team.assignments[engineer.slug],
+      projectPath: bound.projectPath,
+      projectName: team.projectName ?? bound.projectName,
+      isAssignedEngineer: true,
     });
 
     const contextBlock = resolvedContext.buildInlinePrompt();

@@ -1,0 +1,85 @@
+#!/usr/bin/env bash
+# Push a checked tag from main. GitHub Actions publishes to npm and creates the GitHub Release.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+usage() { echo "Usage: bin/release [--dry-run] <major|minor|patch|security|X.Y.Z>"; }
+fail() { echo "release: $*" >&2; exit 1; }
+
+dry_run=0 bump= title=Release
+for arg in "$@"; do
+    case "$arg" in
+        -h|--help) usage; exit 0 ;;
+        --dry-run) dry_run=1 ;;
+        -*) fail "unknown option: $arg" ;;
+        *) [[ -n "$arg" && -z "$bump" ]] || fail "expected one version argument"; bump="$arg" ;;
+    esac
+done
+[[ -n "$bump" ]] || { usage >&2; exit 2; }
+[[ "$bump" == security ]] && { bump=patch; title="Security release"; }
+
+semver_re='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+case "$bump" in
+    major|minor|patch) ;;
+    *) [[ "$bump" =~ $semver_re ]] || fail "expected a stable X.Y.Z version" ;;
+esac
+
+current="$(node -p "require('./package.json').version")"
+[[ "$current" =~ $semver_re ]] || fail "invalid current version $current"
+IFS=. read -r maj min pat <<<"$current"
+case "$bump" in
+    major) version="$((maj + 1)).0.0" ;;
+    minor) version="$maj.$((min + 1)).0" ;;
+    patch) version="$maj.$min.$((pat + 1))" ;;
+    *)
+        IFS=. read -r a b c <<<"$bump"
+        (( a > maj || (a == maj && (b > min || (b == min && c >= pat))) )) || fail "cannot downgrade $current"
+        version="$bump" ;;
+esac
+tag="v$version"
+
+export npm_config_offline=true
+if (( dry_run )); then
+    echo "Dry run: $current -> $version, push main and $tag, then GitHub Actions publishes to npm and creates the GitHub Release"
+    ./bin/check
+    exit 0
+fi
+
+[[ "$(git branch --show-current)" == main ]] || fail "run from main"
+[[ -z "$(git status --porcelain)" ]] || fail "working tree must be clean"
+if command -v ssh-add >/dev/null 2>&1 && ! ssh-add -l >/dev/null 2>&1; then
+    _ssh_sock="${XDG_RUNTIME_DIR:-/run/user/${UID}}/ssh-agent.socket"
+    [[ -S "$_ssh_sock" ]] && export SSH_AUTH_SOCK="$_ssh_sock"
+fi
+git fetch --quiet origin main
+base="$(git rev-parse FETCH_HEAD)"
+[[ "$(git rev-parse HEAD)" == "$base" ]] || fail "main must match origin/main"
+git show-ref --verify --quiet "refs/tags/$tag" && fail "$tag already exists"
+remote_tag="$(git ls-remote --tags origin "refs/tags/$tag")"
+[[ -z "$remote_tag" ]] || fail "$tag already exists on origin"
+[[ "$(git rev-parse HEAD)" == "$base" && -z "$(git status --porcelain)" ]] || fail "checkout changed during preflight"
+
+if [[ "$version" != "$current" ]]; then
+    node -e '
+const fs = require("node:fs"), v = process.argv[1];
+for (const f of ["package.json", "package-lock.json"]) {
+  const d = JSON.parse(fs.readFileSync(f, "utf8"));
+  d.version = v;
+  if (d.packages?.[""]) d.packages[""].version = v;
+  fs.writeFileSync(f, JSON.stringify(d, null, 2) + "\n");
+}
+' "$version"
+    git commit -m "$title $tag" -- package.json package-lock.json
+fi
+
+commit="$(git rev-parse HEAD)"
+./bin/check || fail "checks failed before tagging or pushing. Inspect local main before retrying."
+[[ "$(git rev-parse HEAD)" == "$commit" && -z "$(git status --porcelain)" ]] || fail "checkout changed during checks"
+git tag -a "$tag" -m "$title $tag"
+if ! git push --atomic origin main "refs/tags/$tag"; then
+    git tag -d "$tag" >/dev/null 2>&1 || true
+    fail "push failed; removed local tag $tag"
+fi
+
+echo "Pushed main and $tag. GitHub Actions will publish to npm, then create the GitHub Release."
+echo "https://github.com/MagicalWOW/paseo-plugin-engineering-team/actions/workflows/release.yml"

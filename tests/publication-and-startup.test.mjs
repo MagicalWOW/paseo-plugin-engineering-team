@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { existsSync, readFileSync, statSync } from "node:fs";
-import { mkdtemp, realpath, rm, unlink, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, realpath, rm, symlink, unlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { promisify } from "node:util";
 import contribute from "../index.server.ts";
 import { getEngineersDir as getCliEngineersDir, runCli } from "../scripts/paseo-engineers.mjs";
 import { ensureDreamRecovered } from "../server/dreaming.ts";
@@ -36,6 +38,7 @@ import {
 } from "./helpers/mock-paseo.mjs";
 
 const PLUGIN_ROOT = path.resolve(import.meta.dirname, "..");
+const execFileAsync = promisify(execFile);
 const ENV_KEYS = ["PASEO_HOME", "PASEO_ENGINEERS_DIR", "PASEO_ENGINEERS_DATA_DIR"];
 
 const norm = (raw) => raw.replace(/\\/g, "/").replace(/^\.\//, "").replace(/\/+$/, "");
@@ -116,7 +119,8 @@ test("package.json private guard, no npm publish lifecycle, manifest media/icon 
 
   for (const rel of [
     "paseo-plugin.json", "OVERVIEW.md", "index.client.tsx", "index.server.ts",
-    "client", "server", "shared", cliRel, "skills", "skills/paseo-engineers/SKILL.md",
+    "client", "server", "server/engineer-format.mjs", "shared", "shared/slash-commands.mjs",
+    cliRel, "skills", "skills/paseo-engineers/SKILL.md", "skills/paseo-engineers/references/cli-reference.md",
   ]) {
     assert.equal(existsSync(path.join(PLUGIN_ROOT, rel)), true, `Missing "${rel}"`);
     assert.equal(isCoveredByFiles(pkg.files, rel), true, `package.json files must cover "${rel}"`);
@@ -307,5 +311,92 @@ test("fs.watch EMFILE and watcher errors invalidate cache and bypass stale reads
   } finally {
     if (stop) stop();
     await env.cleanup();
+  }
+});
+
+test("packaged plugin copy executes CLI standalone via symlinked bin and shebang without node_modules", async () => {
+  const root = await realpath(await mkdtemp(path.join(os.tmpdir(), "paseo-eng-pkg-cli-")));
+  const installedDir = path.join(root, "plugins", "paseo-engineers");
+  const binDir = path.join(root, "bin");
+  const symlinkBin = path.join(binDir, "paseo-engineers");
+  const paseoHome = path.join(root, "paseo-home");
+  const repoDir = path.join(root, "sample-repo");
+
+  try {
+    const pkg = JSON.parse(readFileSync(path.join(PLUGIN_ROOT, "package.json"), "utf8"));
+    await mkdir(installedDir, { recursive: true });
+    await cp(path.join(PLUGIN_ROOT, "package.json"), path.join(installedDir, "package.json"));
+    for (const rawEntry of pkg.files ?? []) {
+      if (typeof rawEntry !== "string" || rawEntry.startsWith("!") || rawEntry.includes("*")) {
+        continue;
+      }
+      const rel = norm(rawEntry);
+      const src = path.join(PLUGIN_ROOT, rel);
+      if (!existsSync(src)) continue;
+      const dst = path.join(installedDir, rel);
+      await mkdir(path.dirname(dst), { recursive: true });
+      await cp(src, dst, { recursive: true });
+    }
+
+    assert.equal(existsSync(path.join(installedDir, "node_modules")), false);
+    const installedCli = path.join(installedDir, norm(pkg.bin["paseo-engineers"]));
+    assert.equal(existsSync(installedCli), true);
+    assert.equal(existsSync(path.join(installedDir, "skills/paseo-engineers/SKILL.md")), true);
+    assert.equal(
+      existsSync(path.join(installedDir, "skills/paseo-engineers/references/cli-reference.md")),
+      true,
+    );
+
+    await mkdir(binDir, { recursive: true });
+    await symlink(installedCli, symlinkBin);
+    await mkdir(path.join(repoDir, ".git"), { recursive: true });
+    const subEnv = {
+      ...process.env,
+      PASEO_HOME: paseoHome,
+      PATH: `${path.dirname(process.execPath)}${path.delimiter}${process.env.PATH ?? ""}`,
+    };
+    delete subEnv.PASEO_ENGINEERS_DIR;
+
+    // Invoke via symlinked bin through Node (exercises isDirectExecution symlink resolution)
+    const helpRes = await execFileAsync(process.execPath, [symlinkBin, "--help"], {
+      cwd: repoDir,
+      env: subEnv,
+    });
+    assert.equal(helpRes.stderr, "");
+    assert.match(helpRes.stdout, /^Usage:\s+paseo-engineers <command>/m);
+
+    // Invoke directly via shebang on symlinked bin on POSIX
+    const runner = process.platform === "win32" ? process.execPath : symlinkBin;
+    const prefix = process.platform === "win32" ? [symlinkBin] : [];
+
+    const createRes = await execFileAsync(
+      runner,
+      [...prefix, "create", "--name", "Installed Agent", "--provider", "codex", "--json"],
+      { cwd: repoDir, env: subEnv },
+    );
+    assert.equal(createRes.stderr, "");
+    assert.equal(JSON.parse(createRes.stdout).slug, "installed-agent");
+
+    const assignRes = await execFileAsync(
+      runner,
+      [...prefix, "project", "assign", "installed-agent", "--default", "--json"],
+      { cwd: repoDir, env: subEnv },
+    );
+    assert.equal(assignRes.stderr, "");
+    assert.equal(JSON.parse(assignRes.stdout).default, true);
+
+    const listRes = await execFileAsync(
+      runner,
+      [...prefix, "project", "list", "--json"],
+      { cwd: repoDir, env: subEnv },
+    );
+    assert.equal(listRes.stderr, "");
+    const listed = JSON.parse(listRes.stdout);
+    assert.equal(listed.projectPath, repoDir);
+    assert.equal(listed.engineers.length, 1);
+    assert.equal(listed.engineers[0].slug, "installed-agent");
+    assert.equal(listed.engineers[0].exists, true);
+  } finally {
+    await rm(root, { recursive: true, force: true });
   }
 });

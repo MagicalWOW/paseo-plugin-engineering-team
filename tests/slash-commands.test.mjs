@@ -255,6 +255,15 @@ test("dynamic slash commands normalize names, skip invalid/reserved names, dedup
     makeEngineer({ slug: "review", name: "Review Bot", guilds: [] }),
     makeEngineer({ slug: "engineer", name: "Eng Bot", guilds: [] }),
     makeEngineer({ slug: "docs", name: "Docs", goal: longGoal, guilds: ["Frontend"] }),
+    makeEngineer({
+      slug: "long-name",
+      name: "Principal Distributed Systems Reliability Architect",
+      goal: "Own incident response and SLOs across clusters",
+      guilds: [],
+    }),
+    makeEngineer({ slug: "quiet", name: "Quiet Bot", goal: "", guilds: [] }),
+    makeEngineer({ slug: "exact-72", name: "Exact", goal: "x".repeat(64), guilds: [] }),
+    makeEngineer({ slug: "over-73", name: "Exact", goal: "x".repeat(65), guilds: [] }),
   ];
 
   const harness = createSlashTestHarness({
@@ -320,11 +329,37 @@ test("dynamic slash commands normalize names, skip invalid/reserved names, dedup
       source: "slash",
     });
 
-    // Long description truncated to 72 chars with "..."
+    // Combined "${name} - ${goal}" description truncates at 72 chars with "..."
     const docsCmd = harness.registered.get("docs");
     assert.ok(docsCmd);
+    assert.equal(docsCmd.description.startsWith("Docs - "), true);
     assert.equal(docsCmd.description.length, 72);
     assert.equal(docsCmd.description.endsWith("..."), true);
+
+    const longNameCmd = harness.registered.get("long-name");
+    assert.ok(longNameCmd);
+    assert.equal(
+      longNameCmd.description.startsWith("Principal Distributed Systems Reliability Architect - "),
+      true,
+    );
+    assert.equal(longNameCmd.description.length, 72);
+    assert.equal(longNameCmd.description.endsWith("..."), true);
+
+    const quietCmd = harness.registered.get("quiet");
+    assert.ok(quietCmd);
+    assert.equal(quietCmd.description, "Start or message Quiet Bot");
+
+    // Exact 72-char combined description is not truncated; 73-char is truncated to 72 with "..."
+    const exact72 = harness.registered.get("exact-72");
+    assert.ok(exact72);
+    assert.equal(exact72.description, `Exact - ${"x".repeat(64)}`);
+    assert.equal(exact72.description.length, 72);
+
+    const over73 = harness.registered.get("over-73");
+    assert.ok(over73);
+    assert.equal(over73.description.length, 72);
+    assert.equal(over73.description.endsWith("..."), true);
+    assert.equal(over73.description, `Exact - ${"x".repeat(61)}...`);
   } finally {
     dispose();
   }

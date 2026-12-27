@@ -1,4 +1,11 @@
 import { z } from "zod";
+import {
+  RESERVED_SLASH_COMMANDS,
+  VALID_SLASH_COMMAND_NAME,
+  toSlashCommandName,
+} from "./slash-commands.mjs";
+
+export { RESERVED_SLASH_COMMANDS, VALID_SLASH_COMMAND_NAME, toSlashCommandName };
 
 export const ENGINEER_SLUG_REGEX = /^[a-z0-9][a-z0-9_-]*$/;
 
@@ -10,40 +17,6 @@ export const INITIAL_ENGINEER_METADATA_KEY = "paseo-engineers.initial";
 
 export const ROUTING_TIMELINE_KIND = "engineer-routing";
 export const ROUTING_TIMELINE_VERSION = 1;
-
-export const RESERVED_SLASH_COMMANDS = new Set([
-  "engineer",
-  "engineers",
-  "guild",
-  "team",
-  "help",
-  "clear",
-  "compact",
-  "new",
-  "model",
-  "mode",
-  "status",
-  "exit",
-  "quit",
-  "reset",
-  "plan",
-  "review",
-  "diff",
-  "init",
-  "config",
-  "settings",
-  "cost",
-  "usage",
-  "memory",
-  "permissions",
-  "resume",
-  "rename",
-  "fork",
-  "stop",
-  "cancel",
-  "dream",
-  "learn",
-]);
 
 export const ProviderOptionValueSchema = z.union([
   z.string(),

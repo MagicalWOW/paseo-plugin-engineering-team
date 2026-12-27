@@ -17,6 +17,7 @@ import {
   RESERVED_SLASH_COMMANDS,
   type RoutingDelivery,
   slugify,
+  toSlashCommandName,
 } from "../shared/types";
 import type { TeamSyncHub } from "./host-data";
 
@@ -74,13 +75,6 @@ function parseTargetAndMessage(rawArgs: string): { target: string; message: stri
     target: (match[1] ?? "").trim(),
     message: (match[2] ?? "").trim(),
   };
-}
-
-const VALID_SLASH_COMMAND_NAME = /^[a-z][a-z0-9-]*$/;
-
-function toSlashCommandName(raw: string): string | null {
-  const candidate = raw.toLowerCase().replace(/_/g, "-");
-  return VALID_SLASH_COMMAND_NAME.test(candidate) ? candidate : null;
 }
 
 function registerSafeSlashCommand(
@@ -155,6 +149,36 @@ function truncateDescription(text: string, maxLength = 72): string {
   return `${clean.slice(0, maxLength - 3)}...`;
 }
 
+function runCleanups(cleanups: readonly PluginCleanup[]) {
+  for (const cleanup of cleanups) {
+    try {
+      void cleanup();
+    } catch {
+      // Ignore cleanup errors.
+    }
+  }
+}
+
+async function dispatchSlashTarget(
+  client: PluginClientContext,
+  workspace: { id: string },
+  workspaceLayout: PluginWorkspaceLayout,
+  target: string,
+  message: string,
+  openTabs: boolean,
+) {
+  const fromAgentId = getFocusedAgentId(workspaceLayout);
+  const result = await client.rpc(dispatchTargetRpc, {
+    workspaceId: workspace.id,
+    target,
+    ...(message ? { message } : {}),
+    ...(fromAgentId ? { fromAgentId } : {}),
+    source: "slash",
+  });
+  if (openTabs) openDeliveredTabs(workspaceLayout, result.deliveries, Boolean(message));
+  surfaceWarningsIfUndelivered(result.deliveries, result.warnings);
+}
+
 export function registerTeamSlashCommands(
   client: PluginClientContext,
   syncHub: TeamSyncHub,
@@ -182,16 +206,7 @@ export function registerTeamSlashCommands(
           workspaceLayout.open({ panelId: "team" });
           return;
         }
-        const fromAgentId = getFocusedAgentId(workspaceLayout);
-        const result = await client.rpc(dispatchTargetRpc, {
-          workspaceId: workspace.id,
-          target,
-          ...(message ? { message } : {}),
-          ...(fromAgentId ? { fromAgentId } : {}),
-          source: "slash",
-        });
-        openDeliveredTabs(workspaceLayout, result.deliveries, Boolean(message));
-        surfaceWarningsIfUndelivered(result.deliveries, result.warnings);
+        await dispatchSlashTarget(client, workspace, workspaceLayout, target, message, true);
       },
     }),
   );
@@ -258,13 +273,7 @@ export function registerTeamSlashCommands(
   );
 
   function clearDynamicCommands() {
-    for (const cleanup of dynamicCleanups) {
-      try {
-        void cleanup();
-      } catch {
-        // Ignore cleanup errors.
-      }
-    }
+    runCleanups(dynamicCleanups);
     dynamicCleanups = [];
   }
 
@@ -295,17 +304,7 @@ export function registerTeamSlashCommands(
             description,
             argumentHint: "[message]",
             async onSubmit({ workspace, workspaceLayout, args }) {
-              const message = args.trim();
-              const fromAgentId = getFocusedAgentId(workspaceLayout);
-              const result = await client.rpc(dispatchTargetRpc, {
-                workspaceId: workspace.id,
-                target: slug,
-                ...(message ? { message } : {}),
-                ...(fromAgentId ? { fromAgentId } : {}),
-                source: "slash",
-              });
-              openDeliveredTabs(workspaceLayout, result.deliveries, Boolean(message));
-              surfaceWarningsIfUndelivered(result.deliveries, result.warnings);
+              await dispatchSlashTarget(client, workspace, workspaceLayout, slug, args.trim(), true);
             },
           });
           if (cleanup) {
@@ -338,15 +337,7 @@ export function registerTeamSlashCommands(
             if (!message) {
               throw new Error(`Usage: /${commandName} <message>`);
             }
-            const fromAgentId = getFocusedAgentId(workspaceLayout);
-            const result = await client.rpc(dispatchTargetRpc, {
-              workspaceId: workspace.id,
-              target: guildSlug,
-              message,
-              ...(fromAgentId ? { fromAgentId } : {}),
-              source: "slash",
-            });
-            surfaceWarningsIfUndelivered(result.deliveries, result.warnings);
+            await dispatchSlashTarget(client, workspace, workspaceLayout, guildSlug, message, false);
           },
         });
         if (cleanup) {
@@ -371,12 +362,6 @@ export function registerTeamSlashCommands(
     syncVersion += 1;
     unsubscribe();
     clearDynamicCommands();
-    for (const cleanup of staticCleanups) {
-      try {
-        void cleanup();
-      } catch {
-        // Ignore cleanup errors.
-      }
-    }
+    runCleanups(staticCleanups);
   };
 }

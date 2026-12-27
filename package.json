@@ -43,5 +43,6 @@
     "typescript": "^5.9.3",
     "zod": "^4.4.3"
   },
+  "author": "Stefanie Hetjens",
   "license": "MIT"
 }

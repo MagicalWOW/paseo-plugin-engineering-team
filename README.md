@@ -105,4 +105,6 @@ This project ships from GitHub. Keep `"private": true` in `package.json` to prev
 
 For each [directory submission](https://github.com/getpaseo/plugins/issues/new?template=submit-plugin.yml), use **Paseo Engineers** as the title, the [repository URL](https://github.com/MagicalWOW/paseo-plugin-engineering-team) and tested commit or tag as the source, and **Orchestration** and **Workspaces** as categories. Keep the English screenshots and [listing](OVERVIEW.md) current. [Paseo reviews each Git update](https://paseo.sh/docs/plugins/publishing) separately.
 
-[MIT license](LICENSE)
+## License
+
+[MIT license](LICENSE) - Copyright (c) 2026 Stefanie Hetjens.

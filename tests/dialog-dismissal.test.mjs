@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import test from "node:test";
+import { defaultEnglishT, messages } from "../client/i18n.ts";
 import {
   formatBytes,
   formatKnowledgeFileLabel,
@@ -13,6 +14,7 @@ import {
   knowledgeTargetSignature,
   normalizeKnowledgeTarget,
 } from "../client/knowledge-data.ts";
+import { PluginTranslationRuntime } from "../node_modules/@getpaseo/plugin/dist/client/translations.js";
 import {
   ENGINEER_SLUG_REGEX,
   getDefaultProjectEngineerSlug,
@@ -119,6 +121,12 @@ function createReactHarness() {
 
   const react = {
     Fragment: FRAGMENT,
+    memo(Component) {
+      return Component;
+    },
+    useCallback(fn, deps) {
+      return react.useMemo(() => fn, deps);
+    },
     createElement(type, props, ...children) {
       const nextProps = { ...(props ?? {}) };
       if (children.length === 1) {
@@ -497,6 +505,12 @@ function createBaseReactNativeStub() {
   };
 }
 
+const i18nStub = {
+  messages,
+  defaultEnglishT,
+  useTeamTranslation: () => ({ locale: "en", t: defaultEnglishT }),
+};
+
 function loadRealTeamDialog(harness) {
   const { reactNative, ui } = createBaseReactNativeStub();
   return transpileAndLoad("client/team-dialog.tsx", {
@@ -508,6 +522,7 @@ function loadRealTeamDialog(harness) {
       Modal: ui.Modal,
       ScrollView: ui.ScrollView,
     },
+    "./i18n": i18nStub,
   });
 }
 
@@ -678,6 +693,7 @@ test("index.client.tsx registers General settings screen that opens engineering-
       }),
       withTeamSyncHub: (_hub, Comp) => Comp,
     },
+    "./client/i18n": i18nStub,
     "./client/project-context-store": { NewWorkspaceProjectTracker: () => null },
     "./client/routing-timeline-item": { createRoutingTimelineItem: () => () => null },
     "./client/slash-commands": { registerTeamSlashCommands: () => () => {} },
@@ -692,13 +708,19 @@ test("index.client.tsx registers General settings screen that opens engineering-
     },
   });
 
+  const runtime = new PluginTranslationRuntime({
+    getLocale: () => "en",
+    subscribe: () => () => {},
+  });
   const dispose = contribute(client);
   assert.equal(registrations.length, 1);
   const settingsSpec = registrations[0];
   assert.equal(settingsSpec.id, "general");
-  assert.equal(settingsSpec.title, "General");
+  assert.equal(runtime.resolve(settingsSpec.title, "en"), "General");
+  assert.equal(runtime.resolve(settingsSpec.title, "zh-CN"), "常规");
   assert.equal(settingsSpec.icon, "Users");
   assert.equal(typeof settingsSpec.Component, "function");
+  runtime.dispose();
 
   const mounted = harness.mount(settingsSpec.Component, {});
   try {
@@ -1047,6 +1069,13 @@ function setupEngineerEditorHarness() {
       slugify,
     },
     "./host-data": {
+      EMPTY_SELECT_VALUE: "__none__",
+      ensureOptionPresent: (options, value, fmt) =>
+        !value || value === "__none__" || options.some((o) => o.value === value)
+          ? options
+          : [...options, { value, label: fmt(value) }],
+      formatAgentProfileOptionLabel: (p) => p.name,
+      getErrorMessage: (e) => (e instanceof Error ? e.message : String(e)),
       useAgentProfiles: () => emptyQuery,
       useAvailableProviders: () => emptyQuery,
       useProviderControls: () => controlsQuery,
@@ -1054,6 +1083,7 @@ function setupEngineerEditorHarness() {
       useProviderModes: () => emptyQuery,
       useSaveEngineer: () => saveState,
     },
+    "./i18n": i18nStub,
     "./knowledge-manager": {
       KnowledgeManagerDialog: (props) => {
         knowledgeDialogProps.push(props);
@@ -1431,12 +1461,14 @@ function setupProjectAssignmentHarness(initialConfig) {
       isProjectSkillsEnabled,
     },
     "./host-data": {
+      getErrorMessage: (e) => (e instanceof Error ? e.message : String(e)),
       useEngineersList: () => engineersQuery,
       useProjectsList: () => projectsQuery,
       useProjectSummaries: () => summariesQuery,
       useProjectTeam: () => state.projectTeamQuery,
       useSaveProjectTeam: () => state.saveProjectTeam,
     },
+    "./i18n": i18nStub,
     "./knowledge-manager": {
       KnowledgeManagerDialog: (props) => {
         knowledgeDialogProps.push(props);
@@ -1445,6 +1477,23 @@ function setupProjectAssignmentHarness(initialConfig) {
     },
     "./team-dialog": {
       DiscardConfirmation: teamDialog.DiscardConfirmation,
+    },
+    "./team-ui": {
+      TeamErrorBanner: (props) =>
+        harness.jsxRuntime.jsx("View", {
+          children: [
+            props.title ? harness.jsxRuntime.jsx("Text", { children: props.title }) : null,
+            harness.jsxRuntime.jsx("Text", { children: props.message }),
+            props.actionLabel && props.onAction
+              ? harness.jsxRuntime.jsx("Pressable", {
+                  onPress: props.onAction,
+                  children: harness.jsxRuntime.jsx("Text", { children: props.actionLabel }),
+                })
+              : null,
+          ],
+        }),
+      TeamLoadingBox: (props) =>
+        harness.jsxRuntime.jsx("Text", { children: props.label }),
     },
   });
 
@@ -1824,6 +1873,7 @@ function setupKnowledgeHarness() {
         error: (msg) => toasts.error.push(msg),
       }),
     },
+    "./i18n": i18nStub,
     "./journal-view": {
       JournalView: hostTag("JournalView"),
     },
@@ -1869,6 +1919,24 @@ function setupKnowledgeHarness() {
       useSharedSkillSetEnabled: () => ({ isPending: false, async mutateAsync() {} }),
     },
     "./team-dialog": teamDialog,
+    "./team-ui": {
+      MONOSPACE_FONT: "monospace",
+      TeamErrorBanner: (props) =>
+        harness.jsxRuntime.jsx("View", {
+          children: [
+            props.title ? harness.jsxRuntime.jsx("Text", { children: props.title }) : null,
+            harness.jsxRuntime.jsx("Text", { children: props.message }),
+            props.actionLabel && props.onAction
+              ? harness.jsxRuntime.jsx("Pressable", {
+                  onPress: props.onAction,
+                  children: harness.jsxRuntime.jsx("Text", { children: props.actionLabel }),
+                })
+              : null,
+          ],
+        }),
+      TeamLoadingBox: (props) =>
+        harness.jsxRuntime.jsx("Text", { children: props.label }),
+    },
   });
 
   return {
@@ -2342,6 +2410,7 @@ test("TeamSwitcherPopover hides mentions/chatbox, puts guild filters above Engin
     "react/jsx-runtime": harness.jsxRuntime,
     "react-native": reactNative,
     "@getpaseo/plugin/client/ui": { Icon: ui.Icon, TextInput: ui.TextInput },
+    "./i18n": i18nStub,
   });
 
   const makeInst = (agentId, status) => ({
@@ -2412,6 +2481,7 @@ test("TeamSwitcherPopover hides mentions/chatbox, puts guild filters above Engin
     },
     "../shared/types": { engineerGuildSlugs },
     "./host-data": {
+      getErrorMessage: (e) => (e instanceof Error ? e.message : String(e)),
       useStartOrMessageEngineer: () => ({
         isPending: false,
         mutateAsync: (payload) => {
@@ -2422,11 +2492,8 @@ test("TeamSwitcherPopover hides mentions/chatbox, puts guild filters above Engin
       useWorkspaceTeam: () => teamState,
       withTeamSyncHub: (_hub, Comp) => Comp,
     },
-    "./team-ui": {
-      EngineerTeamRow: teamUi.EngineerTeamRow,
-      GuildChip: teamUi.GuildChip,
-      StatusDot: teamUi.StatusDot,
-    },
+    "./i18n": i18nStub,
+    "./team-ui": teamUi,
   });
 
   const Pill = createTeamComposerPill({}, {});
@@ -2611,6 +2678,7 @@ test("compact New workspace selects assigned Engineers, respects None, and reset
         data: { engineers: ["dev", "qa", "unassigned"].map((slug) => ({ slug, name: slug })) },
       }),
     },
+    "./i18n": i18nStub,
   });
   const props = { layout: { compact: true } };
   const mounted = harness.mount(NewWorkspaceProjectTracker, props);

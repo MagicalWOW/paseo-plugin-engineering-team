@@ -29,16 +29,55 @@ import {
   type ProjectTeamSummary,
 } from "../shared/types";
 import {
+  getErrorMessage,
   useEngineersList,
   useProjectsList,
   useProjectSummaries,
   useProjectTeam,
   useSaveProjectTeam,
 } from "./host-data";
+import { useTeamTranslation } from "./i18n";
 import { KnowledgeManagerDialog } from "./knowledge-manager";
 import { DiscardConfirmation } from "./team-dialog";
+import { TeamErrorBanner, TeamLoadingBox } from "./team-ui";
 
 const EMPTY_PROJECT_CONFIG: ProjectTeamConfig = { version: 1, engineers: {} };
+const EMPTY_PROJECTS: readonly never[] = [];
+const EMPTY_ENGINEERS: readonly EngineerConfig[] = [];
+
+function ProjectStatusBadge({
+  icon,
+  iconColor,
+  label,
+  labelColor,
+  borderColor,
+  backgroundColor,
+  truncate = false,
+}: {
+  icon: "Users" | "AlertTriangle" | "AlertCircle" | "Star";
+  iconColor: string;
+  label: string;
+  labelColor: string;
+  borderColor: string;
+  backgroundColor: string;
+  truncate?: boolean;
+}) {
+  return (
+    <View style={[styles.statusBadge, { backgroundColor, borderColor }]}>
+      <Icon name={icon} size={11} color={iconColor} />
+      <Text
+        numberOfLines={truncate ? 1 : undefined}
+        style={[
+          styles.statusBadgeText,
+          truncate ? styles.defaultBadgeText : null,
+          { color: labelColor },
+        ]}
+      >
+        {label}
+      </Text>
+    </View>
+  );
+}
 
 function cloneAssignment(
   assignment: ProjectEngineerAssignment,
@@ -103,9 +142,9 @@ function cloneProjectConfig(source: ProjectTeamConfig): ProjectTeamConfig {
   return cloned;
 }
 
-function deriveProjectLabelFromPath(projectPath: string): string {
+function deriveProjectLabelFromPath(projectPath: string, fallback: string): string {
   const trimmed = projectPath.trim().replace(/[\\/]+$/, "");
-  if (!trimmed) return "Project Team";
+  if (!trimmed) return fallback;
   const parts = trimmed.split(/[\\/]/).filter(Boolean);
   return parts[parts.length - 1] || trimmed;
 }
@@ -120,6 +159,7 @@ export function ProjectAssignmentsList({
   layout,
   onSelectProject,
 }: ProjectAssignmentsListProps) {
+  const { t } = useTeamTranslation();
   const projectsQuery = useProjectsList(true, host.id);
   const projectRefs = useProjects();
   const summariesQuery = useProjectSummaries(true);
@@ -127,8 +167,8 @@ export function ProjectAssignmentsList({
 
   const [searchQuery, setSearchQuery] = useState("");
 
-  const projects = projectsQuery.data ?? [];
-  const engineers = engineersQuery.data?.engineers ?? [];
+  const projects = projectsQuery.data ?? EMPTY_PROJECTS;
+  const engineers = engineersQuery.data?.engineers ?? EMPTY_ENGINEERS;
 
   const engineerNameBySlug = useMemo(() => {
     const map = new Map<string, string>();
@@ -185,7 +225,7 @@ export function ProjectAssignmentsList({
         <TextInput
           value={searchQuery}
           onChangeText={setSearchQuery}
-          placeholder="Search projects by name or path..."
+          placeholder={t("project.searchProjectsPlaceholder")}
           placeholderTextColor={theme.colors.foregroundMuted}
           style={[
             styles.searchInput,
@@ -198,7 +238,7 @@ export function ProjectAssignmentsList({
         />
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel="Refresh projects"
+          accessibilityLabel={t("project.refreshProjects")}
           disabled={isRefreshing}
           onPress={handleRefresh}
           style={[
@@ -232,38 +272,19 @@ export function ProjectAssignmentsList({
           <Text
             style={[styles.subtleWarningText, { color: theme.colors.foregroundMuted }]}
           >
-            Could not load project summary counts. You can still select any project to
-            configure its team.
+            {t("project.summariesError")}
           </Text>
         </View>
       ) : null}
 
       {projectsQuery.isLoading ? (
-        <View style={styles.loadingBox}>
-          <ActivityIndicator size="small" color={theme.colors.accent} />
-          <Text style={[styles.loadingText, { color: theme.colors.foregroundMuted }]}>
-            Loading projects...
-          </Text>
-        </View>
+        <TeamLoadingBox theme={theme} label={t("project.loadingProjects")} />
       ) : projectsQuery.error ? (
-        <View
-          style={[
-            styles.errorCard,
-            {
-              backgroundColor: theme.colors.surface1,
-              borderColor: theme.colors.statusDanger,
-            },
-          ]}
-        >
-          <Text style={[styles.errorTitle, { color: theme.colors.statusDanger }]}>
-            Could not load projects
-          </Text>
-          <Text style={[styles.errorBody, { color: theme.colors.foregroundMuted }]}>
-            {projectsQuery.error instanceof Error
-              ? projectsQuery.error.message
-              : String(projectsQuery.error)}
-          </Text>
-        </View>
+        <TeamErrorBanner
+          theme={theme}
+          title={t("project.loadProjectsError")}
+          message={getErrorMessage(projectsQuery.error)}
+        />
       ) : projects.length === 0 ? (
         <View
           style={[
@@ -276,10 +297,10 @@ export function ProjectAssignmentsList({
         >
           <Icon name="FolderKanban" size={24} color={theme.colors.foregroundMuted} />
           <Text style={[styles.emptyTitle, { color: theme.colors.foreground }]}>
-            No Paseo projects found
+            {t("project.noProjectsTitle")}
           </Text>
           <Text style={[styles.emptyHint, { color: theme.colors.foregroundMuted }]}>
-            Add a project in Paseo first to assign Engineers to it.
+            {t("project.noProjectsHint")}
           </Text>
         </View>
       ) : filteredProjects.length === 0 ? (
@@ -293,7 +314,7 @@ export function ProjectAssignmentsList({
           ]}
         >
           <Text style={[styles.emptyTitle, { color: theme.colors.foreground }]}>
-            No matching projects
+            {t("project.noMatchingProjects")}
           </Text>
           <Pressable
             accessibilityRole="button"
@@ -304,7 +325,7 @@ export function ProjectAssignmentsList({
             ]}
           >
             <Text style={[styles.clearSearchText, { color: theme.colors.foreground }]}>
-              Clear search
+              {t("project.clearSearch")}
             </Text>
           </Pressable>
         </View>
@@ -329,111 +350,54 @@ export function ProjectAssignmentsList({
                 ]}
               >
                 {summary.status === "ok" ? (
-                  <View
-                    style={[
-                      styles.statusBadge,
-                      {
-                        backgroundColor: theme.colors.surface2,
-                        borderColor: theme.colors.border,
-                      },
-                    ]}
-                  >
-                    <Icon
-                      name="Users"
-                      size={11}
-                      color={
-                        (summary.assignedCount ?? 0) > 0
-                          ? theme.colors.accent
-                          : theme.colors.foregroundMuted
-                      }
-                    />
-                    <Text
-                      style={[
-                        styles.statusBadgeText,
-                        {
-                          color:
-                            (summary.assignedCount ?? 0) > 0
-                              ? theme.colors.foreground
-                              : theme.colors.foregroundMuted,
-                        },
-                      ]}
-                    >
-                      {summary.assignedCount ?? 0}{" "}
-                      {(summary.assignedCount ?? 0) === 1 ? "Engineer" : "Engineers"}
-                    </Text>
-                  </View>
+                  <ProjectStatusBadge
+                    icon="Users"
+                    iconColor={
+                      (summary.assignedCount ?? 0) > 0
+                        ? theme.colors.accent
+                        : theme.colors.foregroundMuted
+                    }
+                    label={t("common.engineerCount", {
+                      count: summary.assignedCount ?? 0,
+                    })}
+                    labelColor={
+                      (summary.assignedCount ?? 0) > 0
+                        ? theme.colors.foreground
+                        : theme.colors.foregroundMuted
+                    }
+                    backgroundColor={theme.colors.surface2}
+                    borderColor={theme.colors.border}
+                  />
                 ) : summary.status === "invalid" ? (
-                  <View
-                    style={[
-                      styles.statusBadge,
-                      {
-                        backgroundColor: theme.colors.surface2,
-                        borderColor: theme.colors.statusDanger,
-                      },
-                    ]}
-                  >
-                    <Icon
-                      name="AlertTriangle"
-                      size={11}
-                      color={theme.colors.statusDanger}
-                    />
-                    <Text
-                      style={[
-                        styles.statusBadgeText,
-                        { color: theme.colors.statusDanger },
-                      ]}
-                    >
-                      Invalid config
-                    </Text>
-                  </View>
+                  <ProjectStatusBadge
+                    icon="AlertTriangle"
+                    iconColor={theme.colors.statusDanger}
+                    label={t("project.invalidConfig")}
+                    labelColor={theme.colors.statusDanger}
+                    backgroundColor={theme.colors.surface2}
+                    borderColor={theme.colors.statusDanger}
+                  />
                 ) : (
-                  <View
-                    style={[
-                      styles.statusBadge,
-                      {
-                        backgroundColor: theme.colors.surface2,
-                        borderColor: theme.colors.border,
-                      },
-                    ]}
-                  >
-                    <Icon
-                      name="AlertCircle"
-                      size={11}
-                      color={theme.colors.foregroundMuted}
-                    />
-                    <Text
-                      style={[
-                        styles.statusBadgeText,
-                        { color: theme.colors.foregroundMuted },
-                      ]}
-                    >
-                      Unavailable
-                    </Text>
-                  </View>
+                  <ProjectStatusBadge
+                    icon="AlertCircle"
+                    iconColor={theme.colors.foregroundMuted}
+                    label={t("project.unavailable")}
+                    labelColor={theme.colors.foregroundMuted}
+                    backgroundColor={theme.colors.surface2}
+                    borderColor={theme.colors.border}
+                  />
                 )}
 
                 {defaultLabel ? (
-                  <View
-                    style={[
-                      styles.statusBadge,
-                      {
-                        backgroundColor: theme.colors.surface2,
-                        borderColor: theme.colors.accent,
-                      },
-                    ]}
-                  >
-                    <Icon name="Star" size={11} color={theme.colors.accent} />
-                    <Text
-                      numberOfLines={1}
-                      style={[
-                        styles.statusBadgeText,
-                        styles.defaultBadgeText,
-                        { color: theme.colors.foreground },
-                      ]}
-                    >
-                      {defaultLabel}
-                    </Text>
-                  </View>
+                  <ProjectStatusBadge
+                    icon="Star"
+                    iconColor={theme.colors.accent}
+                    label={defaultLabel}
+                    labelColor={theme.colors.foreground}
+                    backgroundColor={theme.colors.surface2}
+                    borderColor={theme.colors.accent}
+                    truncate
+                  />
                 ) : null}
               </View>
             ) : summariesQuery.isLoading ? (
@@ -444,7 +408,9 @@ export function ProjectAssignmentsList({
               <Pressable
                 key={project.id}
                 accessibilityRole="button"
-                accessibilityLabel={`Configure team for ${project.name}`}
+                accessibilityLabel={t("project.configureTeamFor", {
+                  name: project.name,
+                })}
                 onPress={() => onSelectProject(project.path)}
                 style={({ pressed }) => [
                   styles.projectRowCard,
@@ -528,6 +494,7 @@ export function ProjectAssignmentEditor({
   onClose,
   onCreateEngineer,
 }: ProjectAssignmentEditorProps) {
+  const { t } = useTeamTranslation();
   const toast = useToast();
   const cleanPath = projectPath.trim();
   const isActive = cleanPath.length > 0;
@@ -565,6 +532,15 @@ export function ProjectAssignmentEditor({
   const syncedConfigRef = useRef<ProjectTeamConfig>(syncedConfig);
   syncedConfigRef.current = syncedConfig;
 
+  function applySyncedConfig(next: ProjectTeamConfig) {
+    const cloned = cloneProjectConfig(next);
+    syncedConfigRef.current = cloned;
+    setSyncedConfig(cloned);
+    draftConfigRef.current = cloned;
+    setDraftConfig(cloned);
+    setRemoteChangedWhileDirty(false);
+  }
+
   // TeamScreen keys this editor by project path.
   // Dirty-aware sync: apply server refetches only when the user has no unsaved local edits.
   useEffect(() => {
@@ -574,27 +550,18 @@ export function ProjectAssignmentEditor({
     const hasUnsavedEdits = !configsEqual(draftConfigRef.current, syncedConfigRef.current);
 
     if (!hasUnsavedEdits) {
-      if (
-        configsEqual(syncedConfigRef.current, incoming) &&
-        configsEqual(draftConfigRef.current, incoming)
-      ) {
+      if (configsEqual(syncedConfigRef.current, incoming)) {
         setRemoteChangedWhileDirty(false);
         return;
       }
       removedAssignments.current.clear();
-      const cloned = cloneProjectConfig(incoming);
-      const syncedCloned = cloneProjectConfig(cloned);
-      syncedConfigRef.current = syncedCloned;
-      setSyncedConfig(syncedCloned);
-      draftConfigRef.current = cloned;
-      setDraftConfig(cloned);
-      setRemoteChangedWhileDirty(false);
+      applySyncedConfig(incoming);
     } else {
       setRemoteChangedWhileDirty(!configsEqual(incoming, syncedConfigRef.current));
     }
   }, [cleanPath, projectTeamQuery.data?.config]);
 
-  const projects = projectsQuery.data ?? [];
+  const projects = projectsQuery.data ?? EMPTY_PROJECTS;
   const selectedProject = useMemo(
     () => projects.find((entry) => entry.path === cleanPath) ?? null,
     [projects, cleanPath],
@@ -616,9 +583,7 @@ export function ProjectAssignmentEditor({
   const parseError = projectTeamQuery.data?.parseError ?? null;
   const hasParseError = Boolean(parseError);
   const fetchError = projectTeamQuery.error
-    ? projectTeamQuery.error instanceof Error
-      ? projectTeamQuery.error.message
-      : String(projectTeamQuery.error)
+    ? getErrorMessage(projectTeamQuery.error)
     : null;
   const hasBlockingFetchError = Boolean(fetchError) && !projectTeamQuery.data;
   const editingDisabled =
@@ -627,13 +592,24 @@ export function ProjectAssignmentEditor({
     hasBlockingFetchError ||
     projectTeamQuery.isLoading;
 
-  const isDirty =
-    cleanPath.length > 0 &&
-    !hasBlockingFetchError &&
-    !projectTeamQuery.isLoading &&
-    (hasParseError
-      ? !configsEqual(draftConfig, syncedConfig)
-      : !configsEqual(draftConfig, savedConfig));
+  const isDirty = useMemo(
+    () =>
+      cleanPath.length > 0 &&
+      !hasBlockingFetchError &&
+      !projectTeamQuery.isLoading &&
+      (hasParseError
+        ? !configsEqual(draftConfig, syncedConfig)
+        : !configsEqual(draftConfig, savedConfig)),
+    [
+      cleanPath.length,
+      draftConfig,
+      hasBlockingFetchError,
+      hasParseError,
+      projectTeamQuery.isLoading,
+      savedConfig,
+      syncedConfig,
+    ],
+  );
 
   useEffect(() => {
     if (!isDirty && confirmingDiscard) {
@@ -641,7 +617,7 @@ export function ProjectAssignmentEditor({
     }
   }, [isDirty, confirmingDiscard]);
 
-  const engineers = engineersQuery.data?.engineers ?? [];
+  const engineers = engineersQuery.data?.engineers ?? EMPTY_ENGINEERS;
   const knownEngineerSlugs = useMemo(
     () => new Set(engineers.map((entry) => entry.slug)),
     [engineers],
@@ -803,13 +779,7 @@ export function ProjectAssignmentEditor({
   function handleReset() {
     removedAssignments.current.clear();
     setExpandedSlugs(new Set());
-    const cloned = cloneProjectConfig(savedConfig);
-    const syncedCloned = cloneProjectConfig(cloned);
-    syncedConfigRef.current = syncedCloned;
-    setSyncedConfig(syncedCloned);
-    draftConfigRef.current = cloned;
-    setDraftConfig(cloned);
-    setRemoteChangedWhileDirty(false);
+    applySyncedConfig(savedConfig);
     setSaveError(null);
     setConfirmingDiscard(false);
   }
@@ -822,18 +792,12 @@ export function ProjectAssignmentEditor({
         projectPath: cleanPath,
         config: draftConfig,
       });
-      const confirmed = cloneProjectConfig(saved.config);
-      const syncedConfirmed = cloneProjectConfig(confirmed);
-      syncedConfigRef.current = syncedConfirmed;
-      setSyncedConfig(syncedConfirmed);
-      draftConfigRef.current = confirmed;
-      setDraftConfig(confirmed);
-      setRemoteChangedWhileDirty(false);
+      applySyncedConfig(saved.config);
       setConfirmingDiscard(false);
-      toast.show("Saved project team configuration", { variant: "success" });
+      toast.show(t("project.savedToast"), { variant: "success" });
       onClose();
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
+      const message = getErrorMessage(error);
       setSaveError(message);
       setConfirmingDiscard(false);
       toast.error(message);
@@ -859,7 +823,9 @@ export function ProjectAssignmentEditor({
     onClose();
   }
 
-  const projectTitle = selectedProject?.name ?? deriveProjectLabelFromPath(cleanPath);
+  const projectTitle =
+    selectedProject?.name ??
+    deriveProjectLabelFromPath(cleanPath, t("project.defaultTitle"));
   const configPathLabel =
     projectTeamQuery.data?.configPath ??
     (cleanPath ? `${cleanPath}/.paseo/engineers.json` : ".paseo/engineers.json");
@@ -899,7 +865,7 @@ export function ProjectAssignmentEditor({
             ]}
           >
             <Text style={[styles.buttonText, { color: theme.colors.foreground }]}>
-              Reset
+              {t("common.reset")}
             </Text>
           </Pressable>
         ) : null}
@@ -917,7 +883,7 @@ export function ProjectAssignmentEditor({
           ]}
         >
           <Text style={[styles.buttonText, { color: theme.colors.foreground }]}>
-            Cancel
+            {t("common.cancel")}
           </Text>
         </Pressable>
 
@@ -942,7 +908,7 @@ export function ProjectAssignmentEditor({
           <Text
             style={[styles.buttonText, { color: theme.colors.accentForeground }]}
           >
-            Save changes
+            {t("common.saveChanges")}
           </Text>
         </Pressable>
       </View>
@@ -957,15 +923,14 @@ export function ProjectAssignmentEditor({
       <DiscardConfirmation
         message={
           hasParseError
-            ? "You have unsaved changes, and the project configuration file currently has a parse error. Keep editing or discard your changes?"
+            ? t("project.discardParseError")
             : saveBlockedByState
-              ? "You have unsaved changes, and saving is currently unavailable. Keep editing or discard your changes?"
-              : "You have unsaved changes. Keep editing, discard, or save before closing?"
+              ? t("project.discardSaveBlocked")
+              : t("project.discardMessage")
         }
         theme={theme}
         compact={layout.compact}
         busy={saveProjectTeam.isPending}
-        saveLabel="Save & close"
         onKeepEditing={() => setConfirmingDiscard(false)}
         onDiscard={() => {
           setConfirmingDiscard(false);
@@ -1013,7 +978,7 @@ export function ProjectAssignmentEditor({
             <>
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel={`Project settings for ${engineer.name}`}
+                accessibilityLabel={t("project.settingsFor", { name: engineer.name })}
                 accessibilityState={{ expanded }}
                 onPress={() => toggleExpanded(engineer.slug)}
                 style={styles.disclosure}
@@ -1033,8 +998,8 @@ export function ProjectAssignmentEditor({
                 }}
                 accessibilityLabel={
                   isDefault
-                    ? `Clear ${engineer.name} as default for new workspaces`
-                    : `Set ${engineer.name} as default for new workspaces`
+                    ? t("project.clearDefaultFor", { name: engineer.name })
+                    : t("project.setDefaultFor", { name: engineer.name })
                 }
                 disabled={editingDisabled}
                 hitSlop={4}
@@ -1070,7 +1035,7 @@ export function ProjectAssignmentEditor({
             </View>
           )}
           <Switch
-            accessibilityLabel={`Assign ${engineer.name} to project`}
+            accessibilityLabel={t("project.assignToProject", { name: engineer.name })}
             value={Boolean(assignment)}
             disabled={editingDisabled}
             thumbColor={theme.colors.accentForeground}
@@ -1087,14 +1052,14 @@ export function ProjectAssignmentEditor({
                   { color: theme.colors.foreground },
                 ]}
               >
-                Project instructions
+                {t("project.projectInstructions")}
               </Text>
               <TextInput
                 value={assignment.instructions}
                 onChangeText={(text) =>
                   handleInstructionsChange(engineer.slug, text)
                 }
-                placeholder="Project-specific rules or conventions..."
+                placeholder={t("project.projectInstructionsPlaceholder")}
                 placeholderTextColor={theme.colors.foregroundMuted}
                 multiline
                 numberOfLines={2}
@@ -1120,7 +1085,7 @@ export function ProjectAssignmentEditor({
               ]}
             >
               <SettingsSwitch
-                label="Project Memory & Decisions"
+                label={t("project.projectMemoryLabel")}
                 value={isProjectMemoryEnabled(assignment)}
                 disabled={editingDisabled}
                 onValueChange={(nextVal) =>
@@ -1133,7 +1098,7 @@ export function ProjectAssignmentEditor({
               />
 
               <SettingsSwitch
-                label="Project Skills"
+                label={t("project.projectSkillsLabel")}
                 value={isProjectSkillsEnabled(assignment)}
                 disabled={editingDisabled}
                 onValueChange={(nextVal) =>
@@ -1146,7 +1111,7 @@ export function ProjectAssignmentEditor({
               />
 
               <SettingsSwitch
-                label="Global Memory & Decisions"
+                label={t("common.globalMemoryLabel")}
                 value={isGlobalMemoryIncluded(assignment)}
                 disabled={editingDisabled}
                 onValueChange={(nextVal) =>
@@ -1190,7 +1155,7 @@ export function ProjectAssignmentEditor({
                           { color: theme.colors.foreground },
                         ]}
                       >
-                        Manage Knowledge
+                        {t("common.manageKnowledge")}
                       </Text>
                     </Pressable>
                     {hasUnsavedKnowledgeToggles ? (
@@ -1200,7 +1165,7 @@ export function ProjectAssignmentEditor({
                           { color: theme.colors.foregroundMuted },
                         ]}
                       >
-                        Unsaved toggle changes apply after saving.
+                        {t("project.unsavedToggleHint")}
                       </Text>
                     ) : null}
                   </View>
@@ -1211,7 +1176,7 @@ export function ProjectAssignmentEditor({
                       { color: theme.colors.foregroundMuted },
                     ]}
                   >
-                    Save first to manage files.
+                    {t("common.saveFirstHint")}
                   </Text>
                 )}
               </View>
@@ -1223,6 +1188,16 @@ export function ProjectAssignmentEditor({
   }
 
   const hidden = suspended || knowledgeEngineer !== null;
+  const knowledgePendingToggleNotice =
+    knowledgeEngineer &&
+    draftConfig.engineers[knowledgeEngineer.slug] &&
+    savedConfig.engineers[knowledgeEngineer.slug] &&
+    !assignmentKnowledgeFlagsEqual(
+      draftConfig.engineers[knowledgeEngineer.slug],
+      savedConfig.engineers[knowledgeEngineer.slug],
+    )
+      ? t("project.pendingToggleNotice")
+      : undefined;
   return (
     <>
       <View
@@ -1234,14 +1209,14 @@ export function ProjectAssignmentEditor({
         <View style={styles.projectHeader}>
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="Back to projects"
+            accessibilityLabel={t("project.backToProjects")}
             disabled={saveProjectTeam.isPending}
             onPress={handleRequestClose}
             style={styles.backButton}
           >
             <Icon name="ChevronLeft" size={18} color={theme.colors.foreground} />
             <Text style={[styles.buttonText, { color: theme.colors.foreground }]}>
-              Projects
+              {t("common.projects")}
             </Text>
           </Pressable>
           {projectIcon}
@@ -1275,106 +1250,57 @@ export function ProjectAssignmentEditor({
                   <View style={styles.parseErrorHeader}>
                     <Icon name="AlertTriangle" size={16} color={theme.colors.statusDanger} />
                     <Text style={[styles.parseErrorTitle, { color: theme.colors.statusDanger }]}>
-                      Could not parse project team configuration
+                      {t("project.parseErrorTitle")}
                     </Text>
                   </View>
                   <Text style={[styles.parseErrorBody, { color: theme.colors.foreground }]}>
                     {parseError}
                   </Text>
                   <Text style={[styles.parseErrorHint, { color: theme.colors.foregroundMuted }]}>
-                    Fix {configPathLabel} manually before making changes here. Editing is disabled
-                    to avoid overwriting the file.
+                    {t("project.parseErrorHint", { configPath: configPathLabel })}
                   </Text>
                 </View>
               ) : null}
 
               {fetchError ? (
-                <View
-                  style={[
-                    styles.parseErrorBanner,
-                    {
-                      backgroundColor: theme.colors.surface2,
-                      borderColor: theme.colors.statusDanger,
-                    },
-                  ]}
-                >
-                  <View style={styles.parseErrorHeader}>
-                    <Icon name="AlertTriangle" size={16} color={theme.colors.statusDanger} />
-                    <Text style={[styles.parseErrorTitle, { color: theme.colors.statusDanger }]}>
-                      Could not load project team configuration
-                    </Text>
-                  </View>
-                  <Text style={[styles.parseErrorBody, { color: theme.colors.foreground }]}>
-                    {fetchError}
-                  </Text>
-                  <Pressable
-                    accessibilityRole="button"
-                    onPress={() => void projectTeamQuery.refetch()}
-                    style={[
-                      styles.retryButton,
-                      {
-                        backgroundColor: theme.colors.surface1,
-                        borderColor: theme.colors.border,
-                      },
-                    ]}
-                  >
-                    <Icon name="RefreshCw" size={13} color={theme.colors.foreground} />
-                    <Text style={[styles.retryButtonText, { color: theme.colors.foreground }]}>
-                      Retry
-                    </Text>
-                  </Pressable>
-                </View>
+                <TeamErrorBanner
+                  theme={theme}
+                  title={t("project.loadConfigErrorTitle")}
+                  message={fetchError}
+                  icon="AlertTriangle"
+                  actionLabel={t("common.retry")}
+                  actionIcon="RefreshCw"
+                  onAction={() => void projectTeamQuery.refetch()}
+                />
               ) : null}
 
               {saveError ? (
-                <View
-                  style={[
-                    styles.saveErrorBanner,
-                    {
-                      backgroundColor: theme.colors.surface2,
-                      borderColor: theme.colors.statusDanger,
-                    },
-                  ]}
-                >
-                  <Icon name="AlertTriangle" size={15} color={theme.colors.statusDanger} />
-                  <Text style={[styles.saveErrorText, { color: theme.colors.statusDanger }]}>
-                    {saveError}
-                  </Text>
-                </View>
+                <TeamErrorBanner
+                  theme={theme}
+                  message={saveError}
+                  icon="AlertTriangle"
+                />
               ) : null}
 
               {isDirty && remoteChangedWhileDirty ? (
-                <View
-                  style={[
-                    styles.remoteChangedBanner,
-                    {
-                      backgroundColor: theme.colors.surface2,
-                      borderColor: theme.colors.statusWarning,
-                    },
-                  ]}
-                >
-                  <Icon name="AlertTriangle" size={15} color={theme.colors.statusWarning} />
-                  <Text style={[styles.remoteChangedText, { color: theme.colors.foreground }]}>
-                    The saved file changed on disk while you were editing. Save changes to apply
-                    your draft or Reset to reload.
-                  </Text>
-                </View>
+                <TeamErrorBanner
+                  theme={theme}
+                  tone="warning"
+                  message={t("project.remoteChangedNotice")}
+                />
               ) : null}
 
               {engineersQuery.isLoading || projectTeamQuery.isLoading ? (
-                <View style={styles.loadingBox}>
-                  <ActivityIndicator size="small" color={theme.colors.accent} />
-                  <Text style={[styles.loadingText, { color: theme.colors.foregroundMuted }]}>
-                    Loading project team...
-                  </Text>
-                </View>
+                <TeamLoadingBox theme={theme} label={t("project.loadingProjectTeam")} />
               ) : engineersQuery.error && !engineersQuery.data ? (
                 <View style={styles.listRoot}>
                   <Text style={{ color: theme.colors.statusDanger }}>
-                    Could not load Engineers. {String(engineersQuery.error)}
+                    {t("project.loadEngineersError", {
+                      error: String(engineersQuery.error),
+                    })}
                   </Text>
                   <Pressable accessibilityRole="button" onPress={() => void engineersQuery.refetch()}>
-                    <Text style={{ color: theme.colors.accent }}>Retry</Text>
+                    <Text style={{ color: theme.colors.accent }}>{t("common.retry")}</Text>
                   </Pressable>
                 </View>
               ) : (
@@ -1398,15 +1324,13 @@ export function ProjectAssignmentEditor({
                         <Text
                           style={[styles.parseErrorTitle, { color: theme.colors.foreground }]}
                         >
-                          Unknown Engineer {orphanedSlugs.length === 1 ? "entry" : "entries"} in
-                          config
+                          {t("project.orphanTitle", { count: orphanedSlugs.length })}
                         </Text>
                       </View>
                       <Text
                         style={[styles.parseErrorHint, { color: theme.colors.foregroundMuted }]}
                       >
-                        These handles are listed in .paseo/engineers.json but no longer exist as
-                        global Engineers on this host.
+                        {t("project.orphanHint")}
                       </Text>
                       <View style={styles.orphanList}>
                         {orphanedSlugs.map((slug) => (
@@ -1428,7 +1352,7 @@ export function ProjectAssignmentEditor({
                             </Text>
                             <Pressable
                               accessibilityRole="button"
-                              accessibilityLabel={`Remove unknown engineer @${slug}`}
+                              accessibilityLabel={t("project.removeOrphanA11y", { slug })}
                               disabled={editingDisabled}
                               onPress={() => handleRemoveOrphanedSlug(slug)}
                               style={[
@@ -1451,7 +1375,7 @@ export function ProjectAssignmentEditor({
                                   { color: theme.colors.statusDanger },
                                 ]}
                               >
-                                Remove
+                                {t("common.remove")}
                               </Text>
                             </Pressable>
                           </View>
@@ -1471,11 +1395,10 @@ export function ProjectAssignmentEditor({
                     >
                       <Icon name="Users" size={26} color={theme.colors.foregroundMuted} />
                       <Text style={[styles.emptyTitle, { color: theme.colors.foreground }]}>
-                        No global Engineers defined yet
+                        {t("project.noGlobalEngineersTitle")}
                       </Text>
                       <Text style={[styles.emptyHint, { color: theme.colors.foregroundMuted }]}>
-                        Create Engineers first, then assign them to this project with custom
-                        instructions.
+                        {t("project.noGlobalEngineersHint")}
                       </Text>
                       {onCreateEngineer ? (
                         <Pressable
@@ -1490,7 +1413,7 @@ export function ProjectAssignmentEditor({
                           <Text
                             style={[styles.buttonText, { color: theme.colors.accentForeground }]}
                           >
-                            Create first Engineer
+                            {t("project.createFirstEngineer")}
                           </Text>
                         </Pressable>
                       ) : null}
@@ -1501,7 +1424,7 @@ export function ProjectAssignmentEditor({
                         <TextInput
                           value={searchQuery}
                           onChangeText={setSearchQuery}
-                          placeholder="Search by name, handle or guild"
+                          placeholder={t("project.searchEngineersPlaceholder")}
                           placeholderTextColor={theme.colors.foregroundMuted}
                           style={[
                             styles.searchInput,
@@ -1510,7 +1433,9 @@ export function ProjectAssignmentEditor({
                         />
                       </View>
                       {visibleEngineers.length === 0 ? (
-                        <Text style={{ color: theme.colors.foregroundMuted }}>No matching Engineers.</Text>
+                        <Text style={{ color: theme.colors.foregroundMuted }}>
+                          {t("project.noMatchingEngineers")}
+                        </Text>
                       ) : null}
                       {visibleEngineers.map(renderAssignment)}
                     </>
@@ -1529,16 +1454,9 @@ export function ProjectAssignmentEditor({
           onRequestClose={() => setKnowledgeEngineer(null)}
           hostId={host.id}
           target={projectKnowledgeTarget}
-          title={`${knowledgeEngineer.name} · Project Knowledge`}
+          title={t("project.knowledgeDialogTitle", { name: knowledgeEngineer.name })}
           subtitle={`${projectTitle} · @${knowledgeEngineer.slug}`}
-          pendingToggleNotice={(() => {
-            const draftEntry = draftConfig.engineers[knowledgeEngineer.slug];
-            const savedEntry = savedConfig.engineers[knowledgeEngineer.slug];
-            if (!draftEntry || !savedEntry) return undefined;
-            return !assignmentKnowledgeFlagsEqual(draftEntry, savedEntry)
-              ? "Unsaved Memory & Skills toggle changes apply after saving project settings."
-              : undefined;
-          })()}
+          pendingToggleNotice={knowledgePendingToggleNotice}
           theme={theme}
           compact={layout.compact}
           platform={layout.platform}

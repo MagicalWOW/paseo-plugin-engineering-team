@@ -2,22 +2,37 @@ import type {
   PluginButtonContentProps,
   PluginButtonRegistration,
   PluginClientContext,
+  PluginText,
 } from "@getpaseo/plugin/client";
 import { useWorkspaceLayout } from "@getpaseo/plugin/client";
 import { Icon, ScrollView, useToast } from "@getpaseo/plugin/client/ui";
 import { useEffect, useState } from "react";
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from "react-native";
 import {
+  getErrorMessage,
   type TeamSyncHub,
   useMessageGuild,
   useStartOrMessageEngineer,
   useWorkspaceTeam,
   withTeamSyncHub,
 } from "./host-data";
-import { EngineerTeamRow, GuildChip, QuickMessageBar } from "./team-ui";
+import { messages, useTeamTranslation } from "./i18n";
+import {
+  EngineerTeamRow,
+  focusAgentTabInWorkspace,
+  formatActiveInstanceStatus,
+  getEngineerStatusTone,
+  GuildChip,
+  QuickMessageBar,
+  TeamLoadingBox,
+} from "./team-ui";
 
 const WORKSPACE_LIST_PAGE_LIMIT = 200;
 const WORKSPACE_LIST_MAX_PAGES = 25;
+const HEADER_BUTTON_TITLE = messages.message("nav.engineeringTeam");
+const HEADER_BUTTON_LABEL = messages.message("nav.engineers");
+const EMPTY_ASSIGNED: readonly never[] = [];
+const EMPTY_GUILDS: readonly never[] = [];
 
 export function registerWorkspaceTeamHeaderButtons(
   client: PluginClientContext,
@@ -29,6 +44,7 @@ export function registerWorkspaceTeamHeaderButtons(
     workspaceId,
     close,
   }: PluginButtonContentProps) {
+    const { t } = useTeamTranslation();
     const toast = useToast();
     const workspaceLayout = useWorkspaceLayout(workspaceId);
     const teamQuery = useWorkspaceTeam(workspaceId);
@@ -38,8 +54,8 @@ export function registerWorkspaceTeamHeaderButtons(
     const [activeGuildSlug, setActiveGuildSlug] = useState<string | null>(null);
     const [pendingSlug, setPendingSlug] = useState<string | null>(null);
 
-    const assigned = teamQuery.data?.assigned ?? [];
-    const guilds = teamQuery.data?.guilds ?? [];
+    const assigned = teamQuery.data?.assigned ?? EMPTY_ASSIGNED;
+    const guilds = teamQuery.data?.guilds ?? EMPTY_GUILDS;
     const projectPath = teamQuery.data?.projectPath ?? null;
     const projectName = teamQuery.data?.projectName ?? null;
 
@@ -48,21 +64,12 @@ export function registerWorkspaceTeamHeaderButtons(
       setPendingSlug(null);
     }, [workspaceId]);
 
-    useEffect(() => {
-      if (activeGuildSlug && !guilds.some((guild) => guild.slug === activeGuildSlug)) {
-        setActiveGuildSlug(null);
-      }
-    }, [activeGuildSlug, guilds]);
-
     function focusAgentTab(agentId: string) {
       try {
-        workspaceLayout.open({
-          panelId: "paseo/agent",
-          params: { agentId },
-        });
+        focusAgentTabInWorkspace(workspaceLayout, agentId);
         close();
       } catch (error) {
-        toast.error(error instanceof Error ? error.message : String(error));
+        toast.error(getErrorMessage(error));
       }
     }
 
@@ -77,13 +84,13 @@ export function registerWorkspaceTeamHeaderButtons(
         });
         toast.show(
           result.action === "started"
-            ? `Started ${result.engineerName}`
-            : `Focused ${result.engineerName}`,
+            ? t("workspacePanel.startedToast", { name: result.engineerName })
+            : t("workspacePanel.focusedToast", { name: result.engineerName }),
           { variant: "success" },
         );
         focusAgentTab(result.agentId);
       } catch (error) {
-        toast.error(error instanceof Error ? error.message : String(error));
+        toast.error(getErrorMessage(error));
       } finally {
         setPendingSlug(null);
       }
@@ -105,7 +112,10 @@ export function registerWorkspaceTeamHeaderButtons(
         setActiveGuildSlug(null);
         if (result.deliveries.length > 0) {
           toast.show(
-            `Notified ${result.deliveries.length} Engineer${result.deliveries.length === 1 ? "" : "s"} in ${guildName}`,
+            t("workspacePanel.notifiedGuildToast", {
+              count: result.deliveries.length,
+              guild: guildName,
+            }),
             { variant: "success" },
           );
         } else if (result.warnings.length > 0) {
@@ -113,7 +123,7 @@ export function registerWorkspaceTeamHeaderButtons(
         }
         return true;
       } catch (error) {
-        toast.error(error instanceof Error ? error.message : String(error));
+        toast.error(getErrorMessage(error));
         return false;
       }
     }
@@ -139,7 +149,7 @@ export function registerWorkspaceTeamHeaderButtons(
           <View style={styles.headerRow}>
             <View style={styles.headerTitleCol}>
               <Text style={[styles.headerTitle, { color: theme.colors.foreground }]}>
-                Engineering Team
+                {t("nav.engineeringTeam")}
               </Text>
               {projectName ? (
                 <Text
@@ -157,7 +167,7 @@ export function registerWorkspaceTeamHeaderButtons(
                   workspaceLayout.open({ panelId: "team" });
                   close();
                 } catch (error) {
-                  toast.error(error instanceof Error ? error.message : String(error));
+                  toast.error(getErrorMessage(error));
                 }
               }}
               style={[
@@ -169,18 +179,13 @@ export function registerWorkspaceTeamHeaderButtons(
               ]}
             >
               <Text style={[styles.openPanelText, { color: theme.colors.foreground }]}>
-                Open panel
+                {t("headerPopover.openPanel")}
               </Text>
             </Pressable>
           </View>
 
           {teamQuery.isLoading ? (
-            <View style={styles.loadingBox}>
-              <ActivityIndicator size="small" color={theme.colors.accent} />
-              <Text style={[styles.loadingText, { color: theme.colors.foregroundMuted }]}>
-                Loading workspace team...
-              </Text>
-            </View>
+            <TeamLoadingBox theme={theme} label={t("common.loadingWorkspaceTeam")} />
           ) : assigned.length === 0 ? (
             <View
               style={[
@@ -193,10 +198,10 @@ export function registerWorkspaceTeamHeaderButtons(
             >
               <Icon name="Users" size={20} color={theme.colors.foregroundMuted} />
               <Text style={[styles.emptyTitle, { color: theme.colors.foreground }]}>
-                No Engineers assigned to this project
+                {t("common.noEngineersAssignedToProject")}
               </Text>
               <Text style={[styles.emptyHint, { color: theme.colors.foregroundMuted }]}>
-                Assign Engineers to start them in this workspace or mention them across tabs.
+                {t("headerPopover.emptyHint")}
               </Text>
             </View>
           ) : (
@@ -212,12 +217,20 @@ export function registerWorkspaceTeamHeaderButtons(
                       key={entry.engineer.slug}
                       theme={theme}
                       name={entry.engineer.name}
-                      subtitle={`@${entry.engineer.slug}${
+                      subtitle={`@${entry.engineer.slug} · ${
                         activeCount > 0
-                          ? ` · ${activeCount} active (${firstActive.status})`
-                          : " · not running"
+                          ? t("headerPopover.activeWithStatus", {
+                              count: activeCount,
+                              status: formatActiveInstanceStatus(
+                                firstActive.status,
+                                false,
+                                t,
+                              ),
+                            })
+                          : t("headerPopover.notRunning")
                       }`}
                       activeCount={activeCount}
+                      statusTone={getEngineerStatusTone(entry.activeInstances)}
                       trailing={
                         activeCount > 0 ? (
                           <>
@@ -236,12 +249,15 @@ export function registerWorkspaceTeamHeaderButtons(
                                   { color: theme.colors.accentForeground },
                                 ]}
                               >
-                                Focus tab
+                                {t("headerPopover.focusTab")}
                               </Text>
                             </Pressable>
                             <Pressable
                               accessibilityRole="button"
-                              accessibilityLabel={`Start another ${entry.engineer.name}`}
+                              accessibilityLabel={t(
+                                "headerPopover.startAnotherEngineer",
+                                { name: entry.engineer.name },
+                              )}
                               disabled={isPending}
                               onPress={() =>
                                 void handleStartEngineer(entry.engineer.slug, true)
@@ -301,7 +317,7 @@ export function registerWorkspaceTeamHeaderButtons(
                                 { color: theme.colors.foreground },
                               ]}
                             >
-                              Start
+                              {t("common.start")}
                             </Text>
                           </Pressable>
                         )
@@ -314,7 +330,7 @@ export function registerWorkspaceTeamHeaderButtons(
               {guilds.length > 0 ? (
                 <View style={styles.guildsSection}>
                   <Text style={[styles.sectionLabel, { color: theme.colors.foregroundMuted }]}>
-                    Guilds
+                    {t("common.guilds")}
                   </Text>
                   <View style={styles.guildsWrap}>
                     {guilds.map((guild) => {
@@ -324,8 +340,7 @@ export function registerWorkspaceTeamHeaderButtons(
                           key={guild.slug}
                           theme={theme}
                           name={guild.name}
-                          slug={guild.slug}
-                          activeCount={guild.activeCount}
+                          countLabel={t("common.activeCount", { count: guild.activeCount })}
                           selected={selected}
                           onSelect={() =>
                             setActiveGuildSlug(selected ? null : guild.slug)
@@ -338,8 +353,12 @@ export function registerWorkspaceTeamHeaderButtons(
                   {activeGuild ? (
                     <QuickMessageBar
                       theme={theme}
-                      placeholder={`Message active Engineers in @${activeGuild.slug}...`}
-                      submitLabel={`Notify @${activeGuild.slug}`}
+                      placeholder={t("headerPopover.messageGuildPlaceholder", {
+                        slug: activeGuild.slug,
+                      })}
+                      submitLabel={t("workspacePanel.notifyTarget", {
+                        slug: activeGuild.slug,
+                      })}
                       requireMessage
                       busy={messageGuild.isPending}
                       compact={layout.compact}
@@ -378,7 +397,7 @@ export function registerWorkspaceTeamHeaderButtons(
           >
             <Icon name="Settings" size={14} color={theme.colors.foreground} />
             <Text style={[styles.manageButtonText, { color: theme.colors.foreground }]}>
-              Manage Project Team
+              {t("common.manageProjectTeam")}
             </Text>
           </Pressable>
         </ScrollView>
@@ -391,7 +410,7 @@ export function registerWorkspaceTeamHeaderButtons(
     WorkspaceTeamHeaderPopoverBase,
   );
 
-  const registrations = new Map<string, PluginButtonRegistration>();
+  const registrations = new Map<string, PluginButtonRegistration<PluginText>>();
   const liveAddedIds = new Set<string>();
   const liveRemovedIds = new Set<string>();
   let initialLoadComplete = false;
@@ -405,9 +424,9 @@ export function registerWorkspaceTeamHeaderButtons(
       id: "engineering-team",
       workspaceId,
       button: {
-        title: "Engineering Team",
+        title: HEADER_BUTTON_TITLE,
         icon: "Users",
-        label: "Engineers",
+        label: HEADER_BUTTON_LABEL,
         behavior: {
           kind: "popover",
           Content: WorkspaceTeamHeaderPopover,
@@ -488,30 +507,31 @@ export function registerWorkspaceTeamHeaderButtons(
     return activeIds;
   }
 
+  function recordWorkspacePresence(workspaceId: string, present: boolean) {
+    if (!initialLoadComplete) {
+      if (present) {
+        liveRemovedIds.delete(workspaceId);
+        liveAddedIds.add(workspaceId);
+      } else {
+        liveAddedIds.delete(workspaceId);
+        liveRemovedIds.add(workspaceId);
+      }
+    }
+    if (present) ensureHeaderButton(workspaceId);
+    else removeHeaderButton(workspaceId);
+  }
+
   workspaceUpdateUnsub = client.paseo.workspaces.subscribe((update) => {
     if (disposed) return;
     if (update.kind === "remove") {
-      if (!initialLoadComplete) {
-        liveAddedIds.delete(update.id);
-        liveRemovedIds.add(update.id);
-      }
-      removeHeaderButton(update.id);
+      recordWorkspacePresence(update.id, false);
       return;
     }
     if (update.workspace) {
-      if (update.workspace.archivingAt || update.workspace.background) {
-        if (!initialLoadComplete) {
-          liveAddedIds.delete(update.workspace.id);
-          liveRemovedIds.add(update.workspace.id);
-        }
-        removeHeaderButton(update.workspace.id);
-      } else {
-        if (!initialLoadComplete) {
-          liveRemovedIds.delete(update.workspace.id);
-          liveAddedIds.add(update.workspace.id);
-        }
-        ensureHeaderButton(update.workspace.id);
-      }
+      recordWorkspacePresence(
+        update.workspace.id,
+        !update.workspace.archivingAt && !update.workspace.background,
+      );
     }
   });
 
@@ -590,14 +610,6 @@ const styles = StyleSheet.create({
   openPanelText: {
     fontSize: 11,
     fontWeight: "500",
-  },
-  loadingBox: {
-    padding: 20,
-    alignItems: "center",
-    gap: 8,
-  },
-  loadingText: {
-    fontSize: 12,
   },
   emptyBox: {
     borderWidth: 1,

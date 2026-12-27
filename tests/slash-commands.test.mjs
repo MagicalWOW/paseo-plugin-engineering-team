@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { PluginTranslationRuntime } from "../node_modules/@getpaseo/plugin/dist/client/translations.js";
 import {
   dispatchTargetRpc,
   dreamStartRpc,
@@ -32,17 +33,28 @@ function flushMicrotasks(turns = 5) {
   return p;
 }
 
-function createSlashTestHarness({ onRpc } = {}) {
+function createSlashTestHarness({ onRpc, locale: initialLocale = "en" } = {}) {
   const registered = new Map();
   const cleanupCalls = [];
   const rpcCalls = [];
   const openedPanels = [];
   const subscribers = new Set();
+  const localeListeners = new Set();
+  let currentLocale = initialLocale;
   let focusedTab = null;
   let throwOnOpen = false;
   let throwingCleanupName = null;
 
+  const translationRuntime = new PluginTranslationRuntime({
+    getLocale: () => currentLocale,
+    subscribe(listener) {
+      localeListeners.add(listener);
+      return () => localeListeners.delete(listener);
+    },
+  });
+
   const client = {
+    i18n: translationRuntime,
     addSlashCommand(contribution) {
       registered.set(contribution.name, contribution);
       let cleaned = false;
@@ -132,6 +144,16 @@ function createSlashTestHarness({ onRpc } = {}) {
     },
     setThrowingCleanup(name) {
       throwingCleanupName = name;
+    },
+    resolveText(text, locale = currentLocale) {
+      return translationRuntime.resolve(text, locale);
+    },
+    setLocale(nextLocale) {
+      currentLocale = nextLocale;
+      for (const listener of localeListeners) listener();
+    },
+    disposeI18n() {
+      translationRuntime.dispose();
     },
   };
 }
@@ -302,12 +324,18 @@ test("dynamic slash commands normalize names, skip invalid/reserved names, dedup
     // Engineer wins over guild with identical slug ("qa")
     const qaCmd = harness.registered.get("qa");
     assert.ok(qaCmd);
-    assert.equal(qaCmd.argumentHint, "[message]");
+    assert.equal(harness.resolveText(qaCmd.argumentHint, "en"), "[message]");
+    assert.equal(harness.resolveText(qaCmd.argumentHint, "zh-CN"), "[消息]");
 
     // Guild command requires a message and dispatches with guildSlug
     const frontendGuildCmd = harness.registered.get("frontend");
     assert.ok(frontendGuildCmd);
-    assert.equal(frontendGuildCmd.argumentHint, "<message>");
+    assert.equal(harness.resolveText(frontendGuildCmd.argumentHint, "en"), "<message>");
+    assert.equal(harness.resolveText(frontendGuildCmd.argumentHint, "zh-CN"), "<消息>");
+    assert.equal(
+      harness.resolveText(frontendGuildCmd.description, "zh-CN"),
+      "向公会 Frontend 中活跃的工程师发送消息",
+    );
     await assert.rejects(
       () =>
         frontendGuildCmd.onSubmit({
@@ -347,7 +375,8 @@ test("dynamic slash commands normalize names, skip invalid/reserved names, dedup
 
     const quietCmd = harness.registered.get("quiet");
     assert.ok(quietCmd);
-    assert.equal(quietCmd.description, "Start or message Quiet Bot");
+    assert.equal(harness.resolveText(quietCmd.description, "en"), "Start or message Quiet Bot");
+    assert.equal(harness.resolveText(quietCmd.description, "zh-CN"), "启动 Quiet Bot 或向其发送消息");
 
     // Exact 72-char combined description is not truncated; 73-char is truncated to 72 with "..."
     const exact72 = harness.registered.get("exact-72");

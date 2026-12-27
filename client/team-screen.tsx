@@ -8,7 +8,7 @@ import {
   TextInput,
   useToast,
 } from "@getpaseo/plugin/client/ui";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Pressable,
@@ -26,23 +26,26 @@ import {
 import { DreamSettingsCard } from "./dream-settings";
 import { EngineerEditorModal } from "./engineer-editor";
 import {
+  getErrorMessage,
   resolveEngineerModelSummary,
   useAgentProfiles,
   useDeleteEngineer,
   useEngineersList,
   useProjectsList,
 } from "./host-data";
+import { useTeamTranslation } from "./i18n";
 import { KnowledgeManager } from "./knowledge-manager";
 import {
   ProjectAssignmentEditor,
   ProjectAssignmentsList,
 } from "./project-assignments";
 import { shouldUseWideTeamDialog } from "./team-dialog";
-import { GuildTagBadge } from "./team-ui";
+import { GuildTagBadge, TeamErrorBanner, TeamLoadingBox } from "./team-ui";
 
 type TeamScreenTab = "engineers" | "projects" | "knowledge";
 
 const SHARED_KNOWLEDGE_TARGET: KnowledgeTarget = { scope: "shared" };
+const EMPTY_ENGINEERS: readonly EngineerConfig[] = [];
 
 function resolveTabParam(tab: string | undefined): TeamScreenTab | null {
   if (tab === "projects") return "projects";
@@ -54,6 +57,7 @@ function resolveTabParam(tab: string | undefined): TeamScreenTab | null {
 }
 
 export function TeamScreen({ theme, host, layout, params }: PluginScreenProps) {
+  const { t } = useTeamTranslation();
   const toast = useToast();
   const deleteMutation = useDeleteEngineer();
 
@@ -76,7 +80,7 @@ export function TeamScreen({ theme, host, layout, params }: PluginScreenProps) {
     const trimmedProjectPath = params.projectPath?.trim() ?? "";
     const resolvedTab = resolveTabParam(params.tab);
     if (resolvedTab && projectNavigationBlocked.current) {
-      toast.error("Finish editing the project team before navigating away.");
+      toast.error(t("teamScreen.finishProjectEditFirst"));
       return;
     }
     if (resolvedTab === "projects") {
@@ -97,7 +101,7 @@ export function TeamScreen({ theme, host, layout, params }: PluginScreenProps) {
   const profilesQuery = useAgentProfiles(true, host.id);
   const projectsQuery = useProjectsList(true, host.id);
 
-  const engineers = engineersQuery.data?.engineers ?? [];
+  const engineers = engineersQuery.data?.engineers ?? EMPTY_ENGINEERS;
   const defaultCwd = projectsQuery.data?.[0]?.path;
 
   const menuEngineer = useMemo(
@@ -136,10 +140,10 @@ export function TeamScreen({ theme, host, layout, params }: PluginScreenProps) {
 
   const filteredEngineers = useMemo(() => {
     const needle = searchQuery.trim().toLowerCase();
+    const targetGuildSlug = selectedGuild !== null ? slugify(selectedGuild) : null;
     return engineers.filter((eng) => {
-      if (selectedGuild !== null) {
-        const targetSlug = slugify(selectedGuild);
-        const inGuild = eng.guilds.some((g) => slugify(g) === targetSlug);
+      if (targetGuildSlug !== null) {
+        const inGuild = eng.guilds.some((g) => slugify(g) === targetGuildSlug);
         if (!inGuild) return false;
       }
       if (!needle) return true;
@@ -158,6 +162,15 @@ export function TeamScreen({ theme, host, layout, params }: PluginScreenProps) {
       return haystack.includes(needle);
     });
   }, [engineers, searchQuery, selectedGuild]);
+
+  const handleProjectNavigationBlockedChange = useCallback((blocked: boolean) => {
+    projectNavigationBlocked.current = blocked;
+  }, []);
+
+  const handleCloseProjectEditor = useCallback(() => {
+    projectNavigationBlocked.current = false;
+    setSelectedProjectPath(null);
+  }, []);
 
   function openCreateModal() {
     setMenuEngineerSlug(null);
@@ -184,11 +197,12 @@ export function TeamScreen({ theme, host, layout, params }: PluginScreenProps) {
     if (!deleteCandidate) return;
     try {
       await deleteMutation.mutateAsync(deleteCandidate.slug);
-      toast.show(`Deleted ${deleteCandidate.name}`, { variant: "success" });
+      toast.show(t("teamScreen.deletedEngineer", { name: deleteCandidate.name }), {
+        variant: "success",
+      });
       setDeleteCandidateSlug(null);
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      toast.error(message);
+      toast.error(getErrorMessage(error));
     }
   }
 
@@ -229,9 +243,13 @@ export function TeamScreen({ theme, host, layout, params }: PluginScreenProps) {
           >
             {(
               [
-                { id: "engineers", label: `Engineers (${engineers.length})`, icon: "Users" },
-                { id: "projects", label: "Projects", icon: "FolderKanban" },
-                { id: "knowledge", label: "Skills & Dreaming", icon: "Sparkles" },
+                {
+                  id: "engineers",
+                  label: t("common.engineersCount", { count: engineers.length }),
+                  icon: "Users",
+                },
+                { id: "projects", label: t("common.projects"), icon: "FolderKanban" },
+                { id: "knowledge", label: t("teamScreen.tabSkillsDreaming"), icon: "Sparkles" },
               ] as const
             ).map((tab) => {
               const selected = activeTab === tab.id;
@@ -279,7 +297,7 @@ export function TeamScreen({ theme, host, layout, params }: PluginScreenProps) {
             <View style={styles.topActions}>
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel="Refresh Engineers"
+                accessibilityLabel={t("teamScreen.refreshEngineers")}
                 onPress={() => void engineersQuery.refetch()}
                 style={[
                   styles.refreshButton,
@@ -307,7 +325,7 @@ export function TeamScreen({ theme, host, layout, params }: PluginScreenProps) {
                     { color: theme.colors.accentForeground },
                   ]}
                 >
-                  New Engineer
+                  {t("common.newEngineer")}
                 </Text>
               </Pressable>
             </View>
@@ -321,7 +339,7 @@ export function TeamScreen({ theme, host, layout, params }: PluginScreenProps) {
                 <TextInput
                   value={searchQuery}
                   onChangeText={setSearchQuery}
-                  placeholder="Search Engineers by name, @handle, guild, or goal..."
+                  placeholder={t("teamScreen.searchPlaceholder")}
                   placeholderTextColor={theme.colors.foregroundMuted}
                   style={[
                     styles.searchInput,
@@ -363,7 +381,7 @@ export function TeamScreen({ theme, host, layout, params }: PluginScreenProps) {
                           },
                         ]}
                       >
-                        All
+                        {t("common.all")}
                       </Text>
                     </Pressable>
 
@@ -416,31 +434,13 @@ export function TeamScreen({ theme, host, layout, params }: PluginScreenProps) {
             ) : null}
 
             {engineersQuery.isLoading ? (
-              <View style={styles.loadingBox}>
-                <ActivityIndicator size="small" color={theme.colors.accent} />
-                <Text style={[styles.loadingText, { color: theme.colors.foregroundMuted }]}>
-                  Loading Engineers...
-                </Text>
-              </View>
+              <TeamLoadingBox theme={theme} label={t("teamScreen.loadingEngineers")} />
             ) : engineersQuery.error ? (
-              <View
-                style={[
-                  styles.errorCard,
-                  {
-                    backgroundColor: theme.colors.surface1,
-                    borderColor: theme.colors.statusDanger,
-                  },
-                ]}
-              >
-                <Text style={[styles.errorTitle, { color: theme.colors.statusDanger }]}>
-                  Could not load Engineers
-                </Text>
-                <Text style={[styles.errorBody, { color: theme.colors.foregroundMuted }]}>
-                  {engineersQuery.error instanceof Error
-                    ? engineersQuery.error.message
-                    : String(engineersQuery.error)}
-                </Text>
-              </View>
+              <TeamErrorBanner
+                theme={theme}
+                title={t("teamScreen.loadError")}
+                message={getErrorMessage(engineersQuery.error)}
+              />
             ) : engineers.length === 0 ? (
               <View
                 style={[
@@ -460,13 +460,12 @@ export function TeamScreen({ theme, host, layout, params }: PluginScreenProps) {
                   <Icon name="Users" size={24} color={theme.colors.accent} />
                 </View>
                 <Text style={[styles.emptyStateTitle, { color: theme.colors.foreground }]}>
-                  Build your Engineering Team
+                  {t("teamScreen.emptyTitle")}
                 </Text>
                 <Text
                   style={[styles.emptyStateHint, { color: theme.colors.foregroundMuted }]}
                 >
-                  Define reusable Engineers with clear roles, guilds, and model
-                  configurations, then assign them to your projects.
+                  {t("teamScreen.emptyHint")}
                 </Text>
                 <Pressable
                   accessibilityRole="button"
@@ -487,7 +486,7 @@ export function TeamScreen({ theme, host, layout, params }: PluginScreenProps) {
                       { color: theme.colors.accentForeground },
                     ]}
                   >
-                    Create your first Engineer
+                    {t("teamScreen.emptyCta")}
                   </Text>
                 </Pressable>
               </View>
@@ -502,7 +501,7 @@ export function TeamScreen({ theme, host, layout, params }: PluginScreenProps) {
                 ]}
               >
                 <Text style={[styles.noMatchesTitle, { color: theme.colors.foreground }]}>
-                  No matching Engineers
+                  {t("teamScreen.noMatches")}
                 </Text>
                 <Pressable
                   accessibilityRole="button"
@@ -516,7 +515,7 @@ export function TeamScreen({ theme, host, layout, params }: PluginScreenProps) {
                   ]}
                 >
                   <Text style={[styles.clearFiltersText, { color: theme.colors.foreground }]}>
-                    Clear filters
+                    {t("teamScreen.clearFilters")}
                   </Text>
                 </Pressable>
               </View>
@@ -526,6 +525,7 @@ export function TeamScreen({ theme, host, layout, params }: PluginScreenProps) {
                   const modelSummary = resolveEngineerModelSummary(
                     engineer,
                     profilesQuery.data,
+                    t,
                   );
 
                   return (
@@ -567,7 +567,9 @@ export function TeamScreen({ theme, host, layout, params }: PluginScreenProps) {
 
                           <Pressable
                             accessibilityRole="button"
-                            accessibilityLabel={`More actions for ${engineer.name}`}
+                            accessibilityLabel={t("teamScreen.moreActionsFor", {
+                              name: engineer.name,
+                            })}
                             onPress={(event) => {
                               event.stopPropagation?.();
                               setMenuEngineerSlug(engineer.slug);
@@ -655,7 +657,7 @@ export function TeamScreen({ theme, host, layout, params }: PluginScreenProps) {
               active={activeTab === "knowledge"}
             />
 
-            <SettingsSection title="Team Global Skills">
+            <SettingsSection title={t("teamScreen.teamGlobalSkills")}>
               <KnowledgeManager
                 hostId={host.id}
                 target={SHARED_KNOWLEDGE_TARGET}
@@ -670,7 +672,7 @@ export function TeamScreen({ theme, host, layout, params }: PluginScreenProps) {
       </View>
 
       <Modal
-        title={menuEngineer ? menuEngineer.name : "Engineer Actions"}
+        title={menuEngineer ? menuEngineer.name : t("teamScreen.engineerActions")}
         icon={<Icon name="Users" size={18} color={theme.colors.foreground} />}
         open={menuEngineer !== null}
         onOpenChange={(nextOpen) => {
@@ -693,76 +695,69 @@ export function TeamScreen({ theme, host, layout, params }: PluginScreenProps) {
                 @{menuEngineer.slug}
               </Text>
 
-              <Pressable
-                accessibilityRole="button"
-                onPress={() => openEditModal(menuEngineer)}
-                style={[
-                  styles.actionModalRow,
+              {(
+                [
                   {
-                    backgroundColor: theme.colors.surface1,
-                    borderColor: theme.colors.border,
+                    key: "edit",
+                    icon: "Pencil",
+                    label: t("teamScreen.editEngineer"),
+                    danger: false,
+                    onPress: () => openEditModal(menuEngineer),
                   },
-                ]}
-              >
-                <Icon name="Pencil" size={15} color={theme.colors.foreground} />
-                <Text
-                  style={[styles.actionModalRowText, { color: theme.colors.foreground }]}
-                >
-                  Edit Engineer
-                </Text>
-              </Pressable>
-
-              <Pressable
-                accessibilityRole="button"
-                onPress={() => openDuplicateModal(menuEngineer)}
-                style={[
-                  styles.actionModalRow,
                   {
-                    backgroundColor: theme.colors.surface1,
-                    borderColor: theme.colors.border,
+                    key: "duplicate",
+                    icon: "Copy",
+                    label: t("common.duplicate"),
+                    danger: false,
+                    onPress: () => openDuplicateModal(menuEngineer),
                   },
-                ]}
-              >
-                <Icon name="Copy" size={15} color={theme.colors.foreground} />
-                <Text
-                  style={[styles.actionModalRowText, { color: theme.colors.foreground }]}
-                >
-                  Duplicate
-                </Text>
-              </Pressable>
-
-              <Pressable
-                accessibilityRole="button"
-                onPress={() => {
-                  const targetSlug = menuEngineer.slug;
-                  setMenuEngineerSlug(null);
-                  setDeleteCandidateSlug(targetSlug);
-                }}
-                style={[
-                  styles.actionModalRow,
                   {
-                    backgroundColor: theme.colors.surface1,
-                    borderColor: theme.colors.border,
+                    key: "delete",
+                    icon: "Trash2",
+                    label: t("common.delete"),
+                    danger: true,
+                    onPress: () => {
+                      const targetSlug = menuEngineer.slug;
+                      setMenuEngineerSlug(null);
+                      setDeleteCandidateSlug(targetSlug);
+                    },
                   },
-                ]}
-              >
-                <Icon name="Trash2" size={15} color={theme.colors.statusDanger} />
-                <Text
-                  style={[
-                    styles.actionModalRowText,
-                    { color: theme.colors.statusDanger },
-                  ]}
-                >
-                  Delete
-                </Text>
-              </Pressable>
+                ] as const
+              ).map((action) => {
+                const color = action.danger
+                  ? theme.colors.statusDanger
+                  : theme.colors.foreground;
+                return (
+                  <Pressable
+                    key={action.key}
+                    accessibilityRole="button"
+                    onPress={action.onPress}
+                    style={[
+                      styles.actionModalRow,
+                      {
+                        backgroundColor: theme.colors.surface1,
+                        borderColor: theme.colors.border,
+                      },
+                    ]}
+                  >
+                    <Icon name={action.icon} size={15} color={color} />
+                    <Text style={[styles.actionModalRowText, { color }]}>
+                      {action.label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
             </View>
           ) : null}
         </Modal.Content>
       </Modal>
 
       <Modal
-        title={deleteCandidate ? `Delete ${deleteCandidate.name}` : "Delete Engineer"}
+        title={
+          deleteCandidate
+            ? t("teamScreen.deleteEngineerTitle", { name: deleteCandidate.name })
+            : t("teamScreen.deleteEngineerFallback")
+        }
         icon={<Icon name="Trash2" size={18} color={theme.colors.statusDanger} />}
         open={deleteCandidate !== null}
         onOpenChange={(nextOpen) => {
@@ -778,9 +773,10 @@ export function TeamScreen({ theme, host, layout, params }: PluginScreenProps) {
           ]}
         >
           <Text style={[styles.deleteModalBody, { color: theme.colors.foreground }]}>
-            Delete global Engineer{" "}
-            <Text style={styles.fontSemiBold}>{deleteCandidate?.name}</Text> (@
-            {deleteCandidate?.slug})? This removes their global definition file.
+            {t("teamScreen.deleteConfirm", {
+              name: deleteCandidate?.name ?? "",
+              slug: deleteCandidate?.slug ?? "",
+            })}
           </Text>
 
           <View style={styles.deleteModalActions}>
@@ -794,7 +790,7 @@ export function TeamScreen({ theme, host, layout, params }: PluginScreenProps) {
               ]}
             >
               <Text style={[styles.modalButtonText, { color: theme.colors.foreground }]}>
-                Cancel
+                {t("common.cancel")}
               </Text>
             </Pressable>
 
@@ -821,7 +817,7 @@ export function TeamScreen({ theme, host, layout, params }: PluginScreenProps) {
                   { color: theme.colors.accentForeground },
                 ]}
               >
-                Delete
+                {t("common.delete")}
               </Text>
             </Pressable>
           </View>
@@ -833,13 +829,8 @@ export function TeamScreen({ theme, host, layout, params }: PluginScreenProps) {
           key={selectedProjectPath}
           projectPath={selectedProjectPath}
           suspended={editorOpen}
-          onNavigationBlockedChange={(blocked) => {
-            projectNavigationBlocked.current = blocked;
-          }}
-          onClose={() => {
-            projectNavigationBlocked.current = false;
-            setSelectedProjectPath(null);
-          }}
+          onNavigationBlockedChange={handleProjectNavigationBlockedChange}
+          onClose={handleCloseProjectEditor}
           onCreateEngineer={openCreateModal}
           theme={theme}
           host={host}
@@ -999,27 +990,6 @@ const styles = StyleSheet.create({
   filterPillText: {
     fontSize: 12,
     fontWeight: "500",
-  },
-  loadingBox: {
-    padding: 32,
-    alignItems: "center",
-    gap: 10,
-  },
-  loadingText: {
-    fontSize: 13,
-  },
-  errorCard: {
-    borderWidth: 1,
-    borderRadius: 12,
-    padding: 20,
-    gap: 8,
-  },
-  errorTitle: {
-    fontSize: 14,
-    fontWeight: "600",
-  },
-  errorBody: {
-    fontSize: 13,
   },
   emptyStateCard: {
     borderWidth: 1,

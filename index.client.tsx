@@ -13,6 +13,7 @@ import {
 import { createComposerEngineerPicker } from "./client/composer-engineer-picker";
 import { createContextDriftPill } from "./client/context-drift-notice";
 import { createTeamSyncHub, withTeamSyncHub } from "./client/host-data";
+import { messages, useTeamTranslation } from "./client/i18n";
 import { NewWorkspaceProjectTracker } from "./client/project-context-store";
 import { createRoutingTimelineItem } from "./client/routing-timeline-item";
 import { registerTeamSlashCommands } from "./client/slash-commands";
@@ -25,6 +26,8 @@ import {
   ROUTING_TIMELINE_VERSION,
   RoutingTimelineDataSchema,
 } from "./shared/types";
+
+const ENGINEERING_TEAM_TITLE = messages.message("nav.engineeringTeam");
 
 function EngineeringTeamSidebarItem({
   currentScreen,
@@ -41,13 +44,14 @@ function EngineeringTeamSidebarItem({
 
 function createEngineeringTeamSettingsScreen(client: PluginClientContext) {
   return function EngineeringTeamSettingsScreen(_props: PluginSurfaceProps) {
+    const { t } = useTeamTranslation();
     return (
-      <SettingsSection title="Engineering Team">
+      <SettingsSection title={t("nav.engineeringTeam")}>
         <SettingsCard>
           <SettingsAction
-            label="Engineering Team"
-            hint="Manage global Engineers, guilds, project assignments, and knowledge & dreaming settings on the Engineering Team page."
-            actionLabel="Open Engineering Team"
+            label={t("nav.engineeringTeam")}
+            hint={t("settings.hint")}
+            actionLabel={t("command.openEngineeringTeam")}
             onPress={() => client.openScreen({ screenId: "engineering-team" })}
           />
         </SettingsCard>
@@ -63,7 +67,7 @@ export default function contribute(client: PluginClientContext) {
   cleanups.push(
     client.addScreen({
       id: "engineering-team",
-      title: "Engineering Team",
+      title: ENGINEERING_TEAM_TITLE,
       Component: withTeamSyncHub(syncHub, TeamScreen),
     }),
   );
@@ -71,7 +75,7 @@ export default function contribute(client: PluginClientContext) {
   cleanups.push(
     client.addSettingsScreen({
       id: "general",
-      title: "General",
+      title: messages.message("nav.general"),
       icon: "Users",
       Component: createEngineeringTeamSettingsScreen(client),
     }),
@@ -80,7 +84,7 @@ export default function contribute(client: PluginClientContext) {
   cleanups.push(
     client.addSidebarHeaderItem({
       id: "engineering-team",
-      title: "Engineering Team",
+      title: ENGINEERING_TEAM_TITLE,
       Component: EngineeringTeamSidebarItem,
     }),
   );
@@ -88,7 +92,7 @@ export default function contribute(client: PluginClientContext) {
   cleanups.push(
     client.addWorkspacePanel({
       id: "team",
-      title: "Engineering Team",
+      title: ENGINEERING_TEAM_TITLE,
       icon: "Users",
       locations: ["workspace", "explorer"],
       Component: withTeamSyncHub(syncHub, TeamWorkspacePanel),
@@ -112,7 +116,7 @@ export default function contribute(client: PluginClientContext) {
   cleanups.push(
     client.addComposerPillItem({
       id: "team-pill",
-      title: "Engineers",
+      title: messages.message("nav.engineers"),
       Component: createTeamComposerPill(client, syncHub),
     }),
   );
@@ -120,7 +124,7 @@ export default function contribute(client: PluginClientContext) {
   cleanups.push(
     client.addComposerPillItem({
       id: "context-drift",
-      title: "Context drift",
+      title: messages.message("nav.contextDrift"),
       Component: createContextDriftPill(syncHub),
     }),
   );
@@ -137,7 +141,7 @@ export default function contribute(client: PluginClientContext) {
   cleanups.push(
     client.addCommandCenterItem({
       id: "open-engineering-team",
-      title: "Open Engineering Team",
+      title: messages.message("command.openEngineeringTeam"),
       icon: "Users",
       context: "global",
       keywords: ["team", "engineers", "guilds", "roles", "agentic"],
@@ -150,7 +154,7 @@ export default function contribute(client: PluginClientContext) {
   cleanups.push(
     client.addCommandCenterItem({
       id: "open-workspace-team",
-      title: "Open Workspace Engineering Team",
+      title: messages.message("command.openWorkspaceTeam"),
       icon: "Users",
       context: "workspace",
       keywords: ["team", "engineers", "guilds", "workspace"],

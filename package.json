@@ -2,7 +2,17 @@
   "name": "paseo-engineers",
   "private": true,
   "version": "0.1.0",
-  "description": "Configure global Engineers and guilds, assign them to projects with project-specific instructions, and collaborate across tabs and workspaces.",
+  "description": "Define reusable specialist Engineers with their own models and profiles, assign them to projects with local instructions and persistent memory and skills, and collaborate with them by @mention, guild, or engineers_call across workspaces.",
+  "keywords": [
+    "paseo",
+    "paseo-plugin",
+    "ai-agents",
+    "engineering-team",
+    "agentic-workflows"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
   "homepage": "https://github.com/MagicalWOW/paseo-plugin-engineering-team#readme",
   "bugs": {
     "url": "https://github.com/MagicalWOW/paseo-plugin-engineering-team/issues"

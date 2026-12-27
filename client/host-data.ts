@@ -20,7 +20,6 @@ import {
 } from "react";
 import {
   deleteEngineerRpc,
-  dispatchTargetRpc,
   getProjectTeamRpc,
   listEngineersRpc,
   listProjectSummariesRpc,
@@ -36,6 +35,7 @@ import {
   formatProviderModelSpec,
   type ProviderOptionValue,
 } from "../shared/types";
+import { defaultEnglishT, type TeamTranslator } from "./i18n";
 
 export const TEAM_QUERY_ROOT = ["paseo-engineers"] as const;
 export const TEAM_DATA_ROOT = ["paseo-engineers", "data"] as const;
@@ -432,6 +432,11 @@ export function useEngineersList(enabled = true) {
   });
 }
 
+function invalidateEngineerQueries(queryClient: QueryClient) {
+  void queryClient.invalidateQueries({ queryKey: TEAM_QUERY_KEYS.engineers });
+  void queryClient.invalidateQueries({ queryKey: TEAM_QUERY_KEYS.workspaceTeams });
+}
+
 export function useSaveEngineer() {
   const queryClient = useQueryClient();
   const saveEngineer = useRpc(saveEngineerRpc);
@@ -439,10 +444,7 @@ export function useSaveEngineer() {
   return useMutation({
     mutationFn: (input: { engineer: EngineerConfig; previousSlug?: string }) =>
       saveEngineer(input),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: TEAM_QUERY_KEYS.engineers });
-      void queryClient.invalidateQueries({ queryKey: TEAM_QUERY_KEYS.workspaceTeams });
-    },
+    onSuccess: () => invalidateEngineerQueries(queryClient),
   });
 }
 
@@ -452,10 +454,7 @@ export function useDeleteEngineer() {
 
   return useMutation({
     mutationFn: (slug: string) => deleteEngineer({ slug }),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: TEAM_QUERY_KEYS.engineers });
-      void queryClient.invalidateQueries({ queryKey: TEAM_QUERY_KEYS.workspaceTeams });
-    },
+    onSuccess: () => invalidateEngineerQueries(queryClient),
   });
 }
 
@@ -653,7 +652,17 @@ export function useProviderControls(
   const cleanModel = model.trim();
   const cleanMode = modeId.trim();
   const cleanThinking = thinkingOptionId.trim();
-  const serializedOptions = JSON.stringify(options);
+  const providerOptions: Record<string, unknown> = {};
+  for (const key of Object.keys(options).sort()) {
+    const value = options[key];
+    if (value !== null && value !== undefined) {
+      providerOptions[key] = value;
+    }
+  }
+  const hasProviderOptions = Object.keys(providerOptions).length > 0;
+  const serializedOptions = hasProviderOptions
+    ? JSON.stringify(providerOptions)
+    : "";
 
   return useQuery({
     queryKey: TEAM_QUERY_KEYS.providerControls(
@@ -669,20 +678,13 @@ export function useProviderControls(
     staleTime: 15_000,
     retry: false,
     queryFn: async (): Promise<ProviderControlsData> => {
-      const providerOptions: Record<string, unknown> = {};
-      for (const [key, value] of Object.entries(options)) {
-        if (value !== null && value !== undefined) {
-          providerOptions[key] = value;
-        }
-      }
-
       try {
         const result = await paseo.providers.listControls({
           provider: formatProviderModelSpec(cleanProvider, cleanModel || undefined),
           cwd: cwd || ".",
           ...(cleanMode ? { modeId: cleanMode } : {}),
           ...(cleanThinking ? { thinkingOptionId: cleanThinking } : {}),
-          ...(Object.keys(providerOptions).length > 0 ? { providerOptions } : {}),
+          ...(hasProviderOptions ? { providerOptions } : {}),
         });
 
         const controls: ProviderControlItem[] = [];
@@ -722,46 +724,59 @@ export function useProviderControls(
   });
 }
 
-export function useStartOrMessageEngineer() {
+function useWorkspaceTeamMutation<
+  TInput extends { workspaceId: string },
+  TResult,
+>(mutationFn: (input: TInput) => Promise<TResult>) {
   const queryClient = useQueryClient();
-  const startOrMessage = useRpc(startOrMessageEngineerRpc);
-
   return useMutation({
-    mutationFn: startOrMessage,
+    mutationFn,
     onSuccess: (_data, variables) => {
       void queryClient.invalidateQueries({
         queryKey: TEAM_QUERY_KEYS.workspaceTeam(variables.workspaceId.trim()),
       });
     },
   });
+}
+
+export function useStartOrMessageEngineer() {
+  return useWorkspaceTeamMutation(useRpc(startOrMessageEngineerRpc));
 }
 
 export function useMessageGuild() {
-  const queryClient = useQueryClient();
-  const messageGuild = useRpc(messageGuildRpc);
-
-  return useMutation({
-    mutationFn: messageGuild,
-    onSuccess: (_data, variables) => {
-      void queryClient.invalidateQueries({
-        queryKey: TEAM_QUERY_KEYS.workspaceTeam(variables.workspaceId.trim()),
-      });
-    },
-  });
+  return useWorkspaceTeamMutation(useRpc(messageGuildRpc));
 }
 
-export function useDispatchTarget() {
-  const queryClient = useQueryClient();
-  const dispatchTarget = useRpc(dispatchTargetRpc);
+export const EMPTY_SELECT_VALUE = "__none__";
 
-  return useMutation({
-    mutationFn: dispatchTarget,
-    onSuccess: (_data, variables) => {
-      void queryClient.invalidateQueries({
-        queryKey: TEAM_QUERY_KEYS.workspaceTeam(variables.workspaceId.trim()),
-      });
-    },
-  });
+export interface SelectOption {
+  value: string;
+  label: string;
+}
+
+export function ensureOptionPresent(
+  options: SelectOption[],
+  currentValue: string,
+  formatSavedLabel: (value: string) => string,
+): SelectOption[] {
+  if (!currentValue || currentValue === EMPTY_SELECT_VALUE) return options;
+  if (options.some((entry) => entry.value === currentValue)) return options;
+  return [
+    ...options,
+    { value: currentValue, label: formatSavedLabel(currentValue) },
+  ];
+}
+
+export function formatAgentProfileOptionLabel(
+  profile: AgentProfileOption,
+): string {
+  const spec = formatProviderModelSpec(profile.provider, profile.model);
+  const suffix = profile.thinkingOptionId ? ` · ${profile.thinkingOptionId}` : "";
+  return `${profile.name} (${spec}${suffix})`;
+}
+
+export function getErrorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }
 
 export interface EngineerModelSummary {
@@ -772,28 +787,33 @@ export interface EngineerModelSummary {
 export function resolveEngineerModelSummary(
   engineer: EngineerConfig,
   profiles?: readonly AgentProfileOption[],
+  t: TeamTranslator = defaultEnglishT,
 ): EngineerModelSummary {
   if (engineer.modelConfigMode === "profile") {
     const profile = profiles?.find((entry) => entry.id === engineer.agentProfileId);
     if (profile) {
-      const spec = formatProviderModelSpec(profile.provider, profile.model);
-      const suffix = profile.thinkingOptionId ? ` · ${profile.thinkingOptionId}` : "";
       return {
         provider: profile.provider,
-        label: `${profile.name} (${spec}${suffix})`,
+        label: formatAgentProfileOptionLabel(profile),
       };
     }
     if (engineer.agentProfileId) {
       return {
         provider: engineer.provider,
-        label: `Profile: ${engineer.agentProfileId}`,
+        label: t("common.profilePrefix", { id: engineer.agentProfileId }),
       };
     }
-    return { provider: "", label: "Profile not selected" };
+    return {
+      provider: "",
+      label: t("common.profileNotSelected"),
+    };
   }
 
   if (!engineer.provider.trim()) {
-    return { provider: "", label: "Default provider" };
+    return {
+      provider: "",
+      label: t("common.defaultProvider"),
+    };
   }
 
   const parts = [

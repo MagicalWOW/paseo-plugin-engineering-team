@@ -9,36 +9,56 @@ import {
 import { useEffect, useState } from "react";
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from "react-native";
 import {
+  getErrorMessage,
   resolveEngineerModelSummary,
   useAgentProfiles,
   useMessageGuild,
   useStartOrMessageEngineer,
   useWorkspaceTeam,
 } from "./host-data";
-import { GuildTagBadge, QuickMessageBar, StatusDot } from "./team-ui";
+import { useTeamTranslation } from "./i18n";
+import {
+  countActiveInstances,
+  focusAgentTabInWorkspace,
+  formatInstanceLabel,
+  getEngineerStatusTone,
+  GuildTagBadge,
+  QuickMessageBar,
+  StatusDot,
+  TeamErrorBanner,
+  TeamLoadingBox,
+} from "./team-ui";
 
 type TeamPanelTarget =
   | { kind: "engineer"; slug: string }
   | { kind: "guild"; slug: string };
 
+const EMPTY_ASSIGNED: readonly never[] = [];
+const EMPTY_GUILDS: readonly never[] = [];
+
 export function TeamWorkspacePanel({
+  host,
   theme,
   layout,
   workspaceId,
   openScreen,
 }: PluginWorkspacePanelProps) {
+  const { t } = useTeamTranslation();
   const toast = useToast();
   const workspaceLayout = useWorkspaceLayout(workspaceId);
   const teamQuery = useWorkspaceTeam(workspaceId);
-  const profilesQuery = useAgentProfiles();
+  const assigned = teamQuery.data?.assigned ?? EMPTY_ASSIGNED;
+  const guilds = teamQuery.data?.guilds ?? EMPTY_GUILDS;
+  const hasProfileEngineer = assigned.some(
+    (entry) => entry.engineer.modelConfigMode === "profile",
+  );
+  const profilesQuery = useAgentProfiles(hasProfileEngineer, host.id);
   const startOrMessage = useStartOrMessageEngineer();
   const messageGuild = useMessageGuild();
 
   const [selectedTarget, setSelectedTarget] = useState<TeamPanelTarget | null>(null);
   const [pendingSlug, setPendingSlug] = useState<string | null>(null);
 
-  const assigned = teamQuery.data?.assigned ?? [];
-  const guilds = teamQuery.data?.guilds ?? [];
   const projectPath = teamQuery.data?.projectPath ?? null;
   const projectName = teamQuery.data?.projectName ?? null;
   const parseError = teamQuery.data?.parseError ?? null;
@@ -49,27 +69,17 @@ export function TeamWorkspacePanel({
     setPendingSlug(null);
   }, [workspaceId]);
 
-  // Reconcile selected target when assigned engineers or guilds change.
-  useEffect(() => {
-    const targetStillValid =
-      selectedTarget !== null &&
-      (selectedTarget.kind === "engineer"
-        ? assigned.some((entry) => entry.engineer.slug === selectedTarget.slug)
-        : guilds.some((guild) => guild.slug === selectedTarget.slug));
+  const effectiveTarget: TeamPanelTarget | null =
+    selectedTarget !== null &&
+    (selectedTarget.kind === "engineer"
+      ? assigned.some((entry) => entry.engineer.slug === selectedTarget.slug)
+      : guilds.some((guild) => guild.slug === selectedTarget.slug))
+      ? selectedTarget
+      : assigned.length > 0
+        ? { kind: "engineer", slug: assigned[0].engineer.slug }
+        : null;
 
-    if (targetStillValid) return;
-
-    if (assigned.length > 0) {
-      setSelectedTarget({ kind: "engineer", slug: assigned[0].engineer.slug });
-    } else if (selectedTarget !== null) {
-      setSelectedTarget(null);
-    }
-  }, [assigned, guilds, selectedTarget]);
-
-  const totalActive = assigned.reduce(
-    (sum, entry) => sum + entry.activeInstances.length,
-    0,
-  );
+  const totalActive = countActiveInstances(assigned);
 
   function openProjectSettings() {
     openScreen({
@@ -82,12 +92,9 @@ export function TeamWorkspacePanel({
 
   function openAgentTab(agentId: string) {
     try {
-      workspaceLayout.open({
-        panelId: "paseo/agent",
-        params: { agentId },
-      });
+      focusAgentTabInWorkspace(workspaceLayout, agentId);
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : String(error));
+      toast.error(getErrorMessage(error));
     }
   }
 
@@ -102,24 +109,24 @@ export function TeamWorkspacePanel({
       });
       toast.show(
         result.action === "started"
-          ? `Started ${result.engineerName}`
-          : `Focused ${result.engineerName}`,
+          ? t("workspacePanel.startedToast", { name: result.engineerName })
+          : t("workspacePanel.focusedToast", { name: result.engineerName }),
         { variant: "success" },
       );
       openAgentTab(result.agentId);
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : String(error));
+      toast.error(getErrorMessage(error));
     } finally {
       setPendingSlug(null);
     }
   }
 
   async function handleDispatchMessage(cleanMessage: string): Promise<boolean> {
-    if (!selectedTarget) return false;
+    if (!effectiveTarget) return false;
 
-    if (selectedTarget.kind === "guild") {
+    if (effectiveTarget.kind === "guild") {
       if (!cleanMessage) {
-        toast.show("Enter a message to notify active Engineers in this guild.", {
+        toast.show(t("workspacePanel.enterGuildMessageWarning"), {
           variant: "warning",
         });
         return false;
@@ -127,13 +134,16 @@ export function TeamWorkspacePanel({
       try {
         const result = await messageGuild.mutateAsync({
           workspaceId,
-          guild: selectedTarget.slug,
+          guild: effectiveTarget.slug,
           message: cleanMessage,
           source: "ui",
         });
         if (result.deliveries.length > 0) {
           toast.show(
-            `Notified ${result.deliveries.length} Engineer${result.deliveries.length === 1 ? "" : "s"} in ${result.guild}`,
+            t("workspacePanel.notifiedGuildToast", {
+              count: result.deliveries.length,
+              guild: result.guild,
+            }),
             { variant: "success" },
           );
         }
@@ -142,7 +152,7 @@ export function TeamWorkspacePanel({
         }
         return true;
       } catch (error) {
-        toast.error(error instanceof Error ? error.message : String(error));
+        toast.error(getErrorMessage(error));
         return false;
       }
     }
@@ -150,14 +160,14 @@ export function TeamWorkspacePanel({
     try {
       const result = await startOrMessage.mutateAsync({
         workspaceId,
-        engineerSlug: selectedTarget.slug,
+        engineerSlug: effectiveTarget.slug,
         ...(cleanMessage ? { message: cleanMessage } : {}),
         source: "ui",
       });
       toast.show(
         result.action === "started"
-          ? `Started ${result.engineerName}`
-          : `Messaged ${result.engineerName}`,
+          ? t("workspacePanel.startedToast", { name: result.engineerName })
+          : t("workspacePanel.messagedToast", { name: result.engineerName }),
         { variant: "success" },
       );
       if (result.action === "started") {
@@ -165,12 +175,12 @@ export function TeamWorkspacePanel({
       }
       return true;
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : String(error));
+      toast.error(getErrorMessage(error));
       return false;
     }
   }
 
-  const isSelectedGuild = selectedTarget?.kind === "guild";
+  const isSelectedGuild = effectiveTarget?.kind === "guild";
   const quickMessageBusy = startOrMessage.isPending || messageGuild.isPending;
 
   return (
@@ -192,19 +202,20 @@ export function TeamWorkspacePanel({
             <View style={styles.headerTitleLine}>
               <Icon name="Users" size={18} color={theme.colors.accent} />
               <Text style={[styles.headerTitle, { color: theme.colors.foreground }]}>
-                Engineering Team
+                {t("nav.engineeringTeam")}
               </Text>
             </View>
             <Text style={[styles.headerSubtitle, { color: theme.colors.foregroundMuted }]}>
               {projectName ? `${projectName} · ` : ""}
-              {assigned.length} Engineer{assigned.length === 1 ? "" : "s"} · {totalActive} active
+              {t("common.engineerCount", { count: assigned.length })} ·{" "}
+              {t("common.activeCount", { count: totalActive })}
             </Text>
           </View>
 
           <View style={styles.headerActions}>
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel="Refresh workspace team"
+              accessibilityLabel={t("workspacePanel.refreshTeam")}
               onPress={() => void teamQuery.refetch()}
               style={[
                 styles.iconActionButton,
@@ -230,41 +241,23 @@ export function TeamWorkspacePanel({
             >
               <Icon name="Settings" size={14} color={theme.colors.foreground} />
               <Text style={[styles.configureText, { color: theme.colors.foreground }]}>
-                Configure Project Team
+                {t("workspacePanel.configureProjectTeam")}
               </Text>
             </Pressable>
           </View>
         </View>
 
         {parseError ? (
-          <View
-            style={[
-              styles.parseErrorBanner,
-              {
-                backgroundColor: theme.colors.surface2,
-                borderColor: theme.colors.statusDanger,
-              },
-            ]}
-          >
-            <View style={styles.parseErrorHeader}>
-              <Icon name="AlertTriangle" size={15} color={theme.colors.statusDanger} />
-              <Text style={[styles.parseErrorTitle, { color: theme.colors.statusDanger }]}>
-                Malformed .paseo/engineers.json
-              </Text>
-            </View>
-            <Text style={[styles.parseErrorText, { color: theme.colors.foreground }]}>
-              {parseError}
-            </Text>
-          </View>
+          <TeamErrorBanner
+            theme={theme}
+            title={t("common.malformedConfig")}
+            message={parseError}
+            icon="AlertTriangle"
+          />
         ) : null}
 
         {teamQuery.isLoading ? (
-          <View style={styles.loadingBox}>
-            <ActivityIndicator size="small" color={theme.colors.accent} />
-            <Text style={[styles.loadingText, { color: theme.colors.foregroundMuted }]}>
-              Loading workspace team...
-            </Text>
-          </View>
+          <TeamLoadingBox theme={theme} label={t("common.loadingWorkspaceTeam")} />
         ) : assigned.length === 0 ? (
           <View
             style={[
@@ -277,10 +270,10 @@ export function TeamWorkspacePanel({
           >
             <Icon name="Users" size={26} color={theme.colors.foregroundMuted} />
             <Text style={[styles.emptyTitle, { color: theme.colors.foreground }]}>
-              No Engineers assigned yet
+              {t("workspacePanel.emptyTitle")}
             </Text>
             <Text style={[styles.emptyHint, { color: theme.colors.foregroundMuted }]}>
-              Assign Engineers to this project to start tabs and route @mentions.
+              {t("workspacePanel.emptyHint")}
             </Text>
             <Pressable
               accessibilityRole="button"
@@ -294,7 +287,7 @@ export function TeamWorkspacePanel({
               <Text
                 style={[styles.emptyCtaText, { color: theme.colors.accentForeground }]}
               >
-                Configure Project Team
+                {t("workspacePanel.configureProjectTeam")}
               </Text>
             </Pressable>
           </View>
@@ -312,25 +305,29 @@ export function TeamWorkspacePanel({
               <View style={styles.quickBoxHeader}>
                 <Icon name="MessageSquare" size={14} color={theme.colors.accent} />
                 <Text style={[styles.quickBoxTitle, { color: theme.colors.foreground }]}>
-                  Quick message
+                  {t("workspacePanel.quickMessage")}
                 </Text>
               </View>
 
               <View style={styles.targetsWrap}>
-                {assigned.map((entry) => {
+                {[
+                  ...assigned.map((entry) => ({
+                    target: { kind: "engineer" as const, slug: entry.engineer.slug },
+                    label: `@${entry.engineer.slug}`,
+                  })),
+                  ...guilds.map((guild) => ({
+                    target: { kind: "guild" as const, slug: guild.slug },
+                    label: `@${guild.slug} (${guild.activeCount})`,
+                  })),
+                ].map(({ target, label }) => {
                   const selected =
-                    selectedTarget?.kind === "engineer" &&
-                    selectedTarget.slug === entry.engineer.slug;
+                    effectiveTarget?.kind === target.kind &&
+                    effectiveTarget.slug === target.slug;
                   return (
                     <Pressable
-                      key={`target-eng-${entry.engineer.slug}`}
+                      key={`target-${target.kind}-${target.slug}`}
                       accessibilityRole="button"
-                      onPress={() =>
-                        setSelectedTarget({
-                          kind: "engineer",
-                          slug: entry.engineer.slug,
-                        })
-                      }
+                      onPress={() => setSelectedTarget(target)}
                       style={[
                         styles.targetPill,
                         {
@@ -343,6 +340,17 @@ export function TeamWorkspacePanel({
                         },
                       ]}
                     >
+                      {target.kind === "guild" ? (
+                        <Icon
+                          name="Tag"
+                          size={10}
+                          color={
+                            selected
+                              ? theme.colors.accentForeground
+                              : theme.colors.foregroundMuted
+                          }
+                        />
+                      ) : null}
                       <Text
                         style={[
                           styles.targetPillText,
@@ -353,54 +361,7 @@ export function TeamWorkspacePanel({
                           },
                         ]}
                       >
-                        @{entry.engineer.slug}
-                      </Text>
-                    </Pressable>
-                  );
-                })}
-                {guilds.map((guild) => {
-                  const selected =
-                    selectedTarget?.kind === "guild" &&
-                    selectedTarget.slug === guild.slug;
-                  return (
-                    <Pressable
-                      key={`target-guild-${guild.slug}`}
-                      accessibilityRole="button"
-                      onPress={() =>
-                        setSelectedTarget({ kind: "guild", slug: guild.slug })
-                      }
-                      style={[
-                        styles.targetGuildPill,
-                        {
-                          backgroundColor: selected
-                            ? theme.colors.accent
-                            : theme.colors.surface0,
-                          borderColor: selected
-                            ? theme.colors.accent
-                            : theme.colors.border,
-                        },
-                      ]}
-                    >
-                      <Icon
-                        name="Tag"
-                        size={10}
-                        color={
-                          selected
-                            ? theme.colors.accentForeground
-                            : theme.colors.foregroundMuted
-                        }
-                      />
-                      <Text
-                        style={[
-                          styles.targetPillText,
-                          {
-                            color: selected
-                              ? theme.colors.accentForeground
-                              : theme.colors.foreground,
-                          },
-                        ]}
-                      >
-                        @{guild.slug} ({guild.activeCount})
+                        {label}
                       </Text>
                     </Pressable>
                   );
@@ -410,20 +371,30 @@ export function TeamWorkspacePanel({
               <QuickMessageBar
                 theme={theme}
                 placeholder={
-                  selectedTarget
-                    ? `Message @${selectedTarget.slug}...`
-                    : "Select an Engineer or guild above..."
+                  effectiveTarget
+                    ? t("workspacePanel.messagePlaceholder", {
+                        slug: effectiveTarget.slug,
+                      })
+                    : t("workspacePanel.selectTargetPlaceholder")
                 }
-                submitLabel={selectedTarget ? `Send to @${selectedTarget.slug}` : "Send"}
+                submitLabel={
+                  effectiveTarget
+                    ? t("workspacePanel.sendTo", { slug: effectiveTarget.slug })
+                    : t("workspacePanel.send")
+                }
                 emptySubmitLabel={
-                  selectedTarget
+                  effectiveTarget
                     ? isSelectedGuild
-                      ? `Notify @${selectedTarget.slug}`
-                      : `Start @${selectedTarget.slug}`
-                    : "Select target"
+                      ? t("workspacePanel.notifyTarget", {
+                          slug: effectiveTarget.slug,
+                        })
+                      : t("workspacePanel.startTarget", {
+                          slug: effectiveTarget.slug,
+                        })
+                    : t("workspacePanel.selectTarget")
                 }
                 requireMessage={isSelectedGuild}
-                disabled={!selectedTarget}
+                disabled={!effectiveTarget}
                 busy={quickMessageBusy}
                 compact={layout.compact}
                 alignEndOnWide
@@ -435,7 +406,7 @@ export function TeamWorkspacePanel({
 
             <View style={styles.rosterSection}>
               <Text style={[styles.sectionTitle, { color: theme.colors.foregroundMuted }]}>
-                Assigned Engineers
+                {t("workspacePanel.assignedEngineers")}
               </Text>
 
               {assigned.map((entry) => {
@@ -444,6 +415,7 @@ export function TeamWorkspacePanel({
                 const modelSummary = resolveEngineerModelSummary(
                   entry.engineer,
                   profilesQuery.data,
+                  t,
                 );
 
                 return (
@@ -467,7 +439,7 @@ export function TeamWorkspacePanel({
                         <View style={styles.engineerNameLine}>
                           <StatusDot
                             theme={theme}
-                            tone={activeCount > 0 ? "active" : "idle"}
+                            tone={getEngineerStatusTone(entry.activeInstances)}
                           />
                           <Text
                             style={[
@@ -523,7 +495,7 @@ export function TeamWorkspacePanel({
                                   { color: theme.colors.accentForeground },
                                 ]}
                               >
-                                Focus
+                                {t("workspacePanel.focus")}
                               </Text>
                               <Icon
                                 name="ChevronRight"
@@ -563,7 +535,7 @@ export function TeamWorkspacePanel({
                                   { color: theme.colors.foreground },
                                 ]}
                               >
-                                Start another
+                                {t("workspacePanel.startAnother")}
                               </Text>
                             </Pressable>
                           </>
@@ -597,7 +569,7 @@ export function TeamWorkspacePanel({
                                 { color: theme.colors.accentForeground },
                               ]}
                             >
-                              Start
+                              {t("common.start")}
                             </Text>
                           </Pressable>
                         )}
@@ -637,7 +609,7 @@ export function TeamWorkspacePanel({
                             { color: theme.colors.foregroundMuted },
                           ]}
                         >
-                          Project instructions
+                          {t("project.projectInstructions")}
                         </Text>
                         <Text
                           numberOfLines={3}
@@ -659,7 +631,9 @@ export function TeamWorkspacePanel({
                             { color: theme.colors.foregroundMuted },
                           ]}
                         >
-                          Active tabs ({entry.activeInstances.length})
+                          {t("workspacePanel.activeTabsCount", {
+                            count: entry.activeInstances.length,
+                          })}
                         </Text>
                         <View style={styles.badgesWrap}>
                           {entry.activeInstances.map((inst, idx) => (
@@ -687,7 +661,12 @@ export function TeamWorkspacePanel({
                                   { color: theme.colors.foreground },
                                 ]}
                               >
-                                {inst.title || `${entry.engineer.name} #${idx + 1}`}
+                                {formatInstanceLabel(
+                                  entry.engineer.name,
+                                  inst,
+                                  idx,
+                                  entry.activeInstances,
+                                )}
                               </Text>
                               <Icon
                                 name="ChevronRight"
@@ -780,32 +759,6 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: "600",
   },
-  parseErrorBanner: {
-    borderWidth: 1,
-    borderRadius: 10,
-    padding: 12,
-    gap: 4,
-  },
-  parseErrorHeader: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 6,
-  },
-  parseErrorTitle: {
-    fontSize: 13,
-    fontWeight: "600",
-  },
-  parseErrorText: {
-    fontSize: 12,
-  },
-  loadingBox: {
-    padding: 28,
-    alignItems: "center",
-    gap: 8,
-  },
-  loadingText: {
-    fontSize: 13,
-  },
   emptyCard: {
     borderWidth: 1,
     borderRadius: 12,
@@ -855,15 +808,6 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   targetPill: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 5,
-    borderWidth: 1,
-    borderRadius: 999,
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-  },
-  targetGuildPill: {
     flexDirection: "row",
     alignItems: "center",
     gap: 4,

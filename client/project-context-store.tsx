@@ -3,6 +3,7 @@ import { Select } from "@getpaseo/plugin/client/ui";
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { getDefaultProjectEngineerSlug, INITIAL_ENGINEER_METADATA_KEY } from "../shared/types";
 import { useEngineersList, useProjectsList, useProjectTeam } from "./host-data";
+import { useTeamTranslation } from "./i18n";
 
 export interface NewWorkspaceProjectState {
   hostId: string | null;
@@ -100,6 +101,7 @@ export function NewWorkspaceProjectTracker({ layout }: PluginNewWorkspaceItemPro
 // On phones the composer controls only mount while the model sheet is open.
 // Use the workspace field so defaults and explicit choices work without opening it.
 function WorkspaceEngineerSelect({ projectId }: { projectId: string }) {
+  const { t } = useTeamTranslation();
   const workspace = useNewWorkspace();
   const projects = useProjectsList(true, workspace.host.id);
   const path = projects.data?.find((project) => project.id === projectId)?.path;
@@ -138,15 +140,16 @@ function WorkspaceEngineerSelect({ projectId }: { projectId: string }) {
   if (!assigned?.length) return null;
   return (
     <Select
-      title="Engineer"
+      title={t("common.engineer")}
       icon="Users"
       value={selected?.slug ?? "__none__"}
       options={[
-        { value: "__none__", label: "None (standard session)" },
+        { value: "__none__", label: t("common.noneStandardSession") },
         ...assigned.map(({ slug, name }) => ({
           value: slug,
           label: name,
-          description: slug === defaultSlug ? `@${slug} · Default` : `@${slug}`,
+          description:
+            slug === defaultSlug ? `@${slug} · ${t("common.default")}` : `@${slug}`,
         })),
       ]}
       onValueChange={({ value }) => select(value === "__none__" ? null : value)}

@@ -1,10 +1,9 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { useRpc } from "@getpaseo/plugin/client";
 import { Icon, useToast } from "@getpaseo/plugin/client/ui";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
-  Platform,
   Pressable,
   StyleSheet,
   Text,
@@ -17,6 +16,11 @@ import type {
   KnowledgeTarget,
 } from "../shared/types";
 import {
+  defaultEnglishT,
+  type TeamTranslator,
+  useTeamTranslation,
+} from "./i18n";
+import {
   formatKnowledgeFileLabel,
   getErrorMessage,
   isConflictError,
@@ -26,6 +30,7 @@ import {
   useJournalList,
   useJournalUndo,
 } from "./knowledge-data";
+import { MONOSPACE_FONT } from "./team-ui";
 
 export interface JournalViewProps {
   hostId: string;
@@ -45,12 +50,8 @@ const MAX_LCS_LINES = 400;
 const MAX_LCS_CELLS = 80_000;
 const MAX_FALLBACK_PREVIEW_LINES = 120;
 const CONTEXT_RADIUS = 3;
-
-const MONOSPACE_FONT = Platform.select({
-  ios: "Menlo",
-  android: "monospace",
-  default: "monospace",
-});
+const EMPTY_ENTRIES: JournalEntry[] = [];
+const dateFormatterCache = new Map<string, Intl.DateTimeFormat>();
 
 function splitLines(text: string | null): string[] {
   if (text === null || text.length === 0) return [];
@@ -110,16 +111,19 @@ function computeBoundedLineDiff(
 
   const m = midA.length;
   const n = midB.length;
-  const dp: Uint32Array[] = Array.from({ length: m + 1 }, () => new Uint32Array(n + 1));
+  const stride = n + 1;
+  const dp = new Uint16Array((m + 1) * stride);
 
   for (let i = m - 1; i >= 0; i -= 1) {
-    const row = dp[i];
-    const nextRow = dp[i + 1];
+    const rowOff = i * stride;
+    const nextOff = rowOff + stride;
     for (let j = n - 1; j >= 0; j -= 1) {
       if (midA[i] === midB[j]) {
-        row[j] = nextRow[j + 1] + 1;
+        dp[rowOff + j] = dp[nextOff + j + 1] + 1;
       } else {
-        row[j] = nextRow[j] >= row[j + 1] ? nextRow[j] : row[j + 1];
+        const down = dp[nextOff + j];
+        const right = dp[rowOff + j + 1];
+        dp[rowOff + j] = down >= right ? down : right;
       }
     }
   }
@@ -132,7 +136,7 @@ function computeBoundedLineDiff(
       midRaw.push({ kind: "context", text: midA[i] });
       i += 1;
       j += 1;
-    } else if (dp[i + 1][j] >= dp[i][j + 1]) {
+    } else if (dp[(i + 1) * stride + j] >= dp[i * stride + j + 1]) {
       midRaw.push({ kind: "remove", text: midA[i] });
       i += 1;
     } else {
@@ -199,62 +203,129 @@ function computeBoundedLineDiff(
   return { mode: "diff", lines: collapsed };
 }
 
-function formatSourceMeta(source: JournalEntry["source"]): {
+const SOURCE_META_SPECS = {
+  ui: { key: "journal.sourceUi", icon: "Pencil" },
+  agent: { key: "journal.sourceAgent", icon: "Bot" },
+  disk: { key: "journal.sourceDisk", icon: "HardDrive" },
+  dream: { key: "journal.sourceDream", icon: "Sparkles" },
+  undo: { key: "common.undo", icon: "RotateCcw" },
+} as const;
+
+function formatSourceMeta(
+  source: JournalEntry["source"],
+  t: TeamTranslator = defaultEnglishT,
+): {
   label: string;
   icon: string;
 } {
-  switch (source) {
-    case "ui":
-      return { label: "UI", icon: "Pencil" };
-    case "agent":
-      return { label: "Agent", icon: "Bot" };
-    case "disk":
-      return { label: "Disk", icon: "HardDrive" };
-    case "dream":
-      return { label: "Dream", icon: "Sparkles" };
-    case "undo":
-      return { label: "Undo", icon: "RotateCcw" };
-  }
+  const spec = SOURCE_META_SPECS[source];
+  return { label: t(spec.key), icon: spec.icon };
 }
 
-function formatTimestamp(ms: number): string {
+function formatTimestamp(ms: number, locale?: string): string {
   try {
-    return new Date(ms).toLocaleString();
+    const cacheKey = locale ?? "";
+    let formatter = dateFormatterCache.get(cacheKey);
+    if (!formatter) {
+      formatter = new Intl.DateTimeFormat(locale || undefined, {
+        dateStyle: "short",
+        timeStyle: "medium",
+      });
+      if (dateFormatterCache.size >= 8) dateFormatterCache.clear();
+      dateFormatterCache.set(cacheKey, formatter);
+    }
+    return formatter.format(ms);
   } catch {
     return String(ms);
   }
 }
 
-function formatEnabledLabel(value: boolean | undefined): string {
-  if (value === true) return "Active";
-  if (value === false) return "Pending";
-  return "Unset";
+function formatEnabledLabel(
+  value: boolean | undefined,
+  t: TeamTranslator = defaultEnglishT,
+): string {
+  if (value === true) return t("common.active");
+  if (value === false) return t("common.pending");
+  return t("journal.enabledUnset");
 }
 
-function describeChangeKind(change: JournalChange): string {
-  if (change.before === null && change.after !== null) return "Created";
-  if (change.before !== null && change.after === null) return "Deleted";
-  if (change.before !== change.after) return "Modified";
-  if (change.beforeEnabled !== change.afterEnabled) return "Activation";
-  return "Updated";
+function describeChangeKind(
+  change: JournalChange,
+  t: TeamTranslator = defaultEnglishT,
+): string {
+  if (change.before === null && change.after !== null) return t("journal.kindCreated");
+  if (change.before !== null && change.after === null) return t("journal.kindDeleted");
+  if (change.before !== change.after) return t("journal.kindModified");
+  if (change.beforeEnabled !== change.afterEnabled) return t("journal.kindActivation");
+  return t("journal.kindUpdated");
 }
 
-function ChangeDiffCard({
+function StackedPreviewSection({
+  heading,
+  headingColor,
+  text,
+  textColor,
+  remainingLines,
+  theme,
+  t,
+}: {
+  heading: string;
+  headingColor: string;
+  text: string;
+  textColor: string;
+  remainingLines: number;
+  theme: PluginTheme;
+  t: TeamTranslator;
+}) {
+  return (
+    <View style={styles.stackedSection}>
+      <Text style={[styles.stackedHeading, { color: headingColor }]}>{heading}</Text>
+      <View
+        style={[
+          styles.stackedCodeBox,
+          {
+            backgroundColor: theme.colors.surface1,
+            borderColor: theme.colors.border,
+          },
+        ]}
+      >
+        <Text style={[styles.diffLine, { color: textColor }]}>{text}</Text>
+        {remainingLines > 0 ? (
+          <Text
+            style={[styles.diffEllipsis, { color: theme.colors.foregroundMuted }]}
+          >
+            {t("journal.moreLines", { count: remainingLines })}
+          </Text>
+        ) : null}
+      </View>
+    </View>
+  );
+}
+
+const ChangeDiffCard = memo(function ChangeDiffCard({
   change,
   theme,
+  t,
 }: {
   change: JournalChange;
   theme: PluginTheme;
+  t: TeamTranslator;
 }) {
   const fileLabel = formatKnowledgeFileLabel(change.file);
-  const changeKind = describeChangeKind(change);
+  const changeKind = describeChangeKind(change, t);
   const hasActivationChange =
     change.beforeEnabled !== undefined || change.afterEnabled !== undefined;
   const hasTextDiff = change.before !== change.after;
-  const diff = useMemo(
-    () => (hasTextDiff ? computeBoundedLineDiff(change.before, change.after) : null),
-    [change.after, change.before, hasTextDiff],
-  );
+  const diff = useMemo(() => {
+    if (!hasTextDiff) return null;
+    const raw = computeBoundedLineDiff(change.before, change.after);
+    if (raw.mode === "diff") return raw;
+    return {
+      ...raw,
+      beforePreview: raw.beforeLines.slice(0, MAX_FALLBACK_PREVIEW_LINES).join("\n"),
+      afterPreview: raw.afterLines.slice(0, MAX_FALLBACK_PREVIEW_LINES).join("\n"),
+    };
+  }, [change.after, change.before, hasTextDiff]);
 
   return (
     <View
@@ -308,8 +379,10 @@ function ChangeDiffCard({
         >
           <Icon name="ShieldCheck" size={13} color={theme.colors.accent} />
           <Text style={[styles.activationText, { color: theme.colors.foreground }]}>
-            Activation: {formatEnabledLabel(change.beforeEnabled)} -&gt;{" "}
-            {formatEnabledLabel(change.afterEnabled)}
+            {t("journal.activationTransition", {
+              before: formatEnabledLabel(change.beforeEnabled, t),
+              after: formatEnabledLabel(change.afterEnabled, t),
+            })}
           </Text>
         </View>
       ) : null}
@@ -321,7 +394,7 @@ function ChangeDiffCard({
               <Text
                 style={[styles.diffEmptyText, { color: theme.colors.foregroundMuted }]}
               >
-                No line changes.
+                {t("journal.noLineChanges")}
               </Text>
             ) : (
               diff.lines.map((line, index) => {
@@ -337,8 +410,7 @@ function ChangeDiffCard({
                         },
                       ]}
                     >
-                      ... {line.omitted} unchanged{" "}
-                      {line.omitted === 1 ? "line" : "lines"} ...
+                      {t("journal.unchangedLines", { count: line.omitted })}
                     </Text>
                   );
                 }
@@ -378,87 +450,46 @@ function ChangeDiffCard({
             <Text
               style={[styles.stackedHint, { color: theme.colors.foregroundMuted }]}
             >
-              Large file diff - showing bounded before/after preview (up to{" "}
-              {MAX_FALLBACK_PREVIEW_LINES} lines each).
+              {t("journal.largeFileDiffHint", { max: MAX_FALLBACK_PREVIEW_LINES })}
             </Text>
 
-            <View style={styles.stackedSection}>
-              <Text
-                style={[styles.stackedHeading, { color: theme.colors.statusDanger }]}
-              >
-                Before ({diff.beforeLines.length} lines)
-              </Text>
-              <View
-                style={[
-                  styles.stackedCodeBox,
-                  {
-                    backgroundColor: theme.colors.surface1,
-                    borderColor: theme.colors.border,
-                  },
-                ]}
-              >
-                <Text
-                  style={[styles.diffLine, { color: theme.colors.foregroundMuted }]}
-                >
-                  {diff.beforeMissing
-                    ? "(file did not exist)"
-                    : diff.beforeLines.length === 0
-                      ? "(empty file)"
-                      : diff.beforeLines.slice(0, MAX_FALLBACK_PREVIEW_LINES).join("\n")}
-                </Text>
-                {diff.beforeLines.length > MAX_FALLBACK_PREVIEW_LINES ? (
-                  <Text
-                    style={[
-                      styles.diffEllipsis,
-                      { color: theme.colors.foregroundMuted },
-                    ]}
-                  >
-                    ... {diff.beforeLines.length - MAX_FALLBACK_PREVIEW_LINES} more lines
-                  </Text>
-                ) : null}
-              </View>
-            </View>
+            <StackedPreviewSection
+              heading={t("journal.beforeLines", { count: diff.beforeLines.length })}
+              headingColor={theme.colors.statusDanger}
+              text={
+                diff.beforeMissing
+                  ? t("journal.fileDidNotExist")
+                  : diff.beforeLines.length === 0
+                    ? t("journal.emptyFile")
+                    : diff.beforePreview
+              }
+              textColor={theme.colors.foregroundMuted}
+              remainingLines={diff.beforeLines.length - MAX_FALLBACK_PREVIEW_LINES}
+              theme={theme}
+              t={t}
+            />
 
-            <View style={styles.stackedSection}>
-              <Text
-                style={[styles.stackedHeading, { color: theme.colors.statusSuccess }]}
-              >
-                After ({diff.afterLines.length} lines)
-              </Text>
-              <View
-                style={[
-                  styles.stackedCodeBox,
-                  {
-                    backgroundColor: theme.colors.surface1,
-                    borderColor: theme.colors.border,
-                  },
-                ]}
-              >
-                <Text style={[styles.diffLine, { color: theme.colors.foreground }]}>
-                  {diff.afterMissing
-                    ? "(file deleted)"
-                    : diff.afterLines.length === 0
-                      ? "(empty file)"
-                      : diff.afterLines.slice(0, MAX_FALLBACK_PREVIEW_LINES).join("\n")}
-                </Text>
-                {diff.afterLines.length > MAX_FALLBACK_PREVIEW_LINES ? (
-                  <Text
-                    style={[
-                      styles.diffEllipsis,
-                      { color: theme.colors.foregroundMuted },
-                    ]}
-                  >
-                    ... {diff.afterLines.length - MAX_FALLBACK_PREVIEW_LINES} more lines
-                  </Text>
-                ) : null}
-              </View>
-            </View>
+            <StackedPreviewSection
+              heading={t("journal.afterLines", { count: diff.afterLines.length })}
+              headingColor={theme.colors.statusSuccess}
+              text={
+                diff.afterMissing
+                  ? t("journal.fileDeleted")
+                  : diff.afterLines.length === 0
+                    ? t("journal.emptyFile")
+                    : diff.afterPreview
+              }
+              textColor={theme.colors.foreground}
+              remainingLines={diff.afterLines.length - MAX_FALLBACK_PREVIEW_LINES}
+              theme={theme}
+              t={t}
+            />
           </View>
         )
       ) : null}
     </View>
   );
-}
+});
 
 export function JournalView({
   hostId,
@@ -467,15 +498,17 @@ export function JournalView({
   compact,
   active = true,
 }: JournalViewProps) {
+  const { t, locale } = useTeamTranslation();
   const toast = useToast();
-  const normalizedTarget = useMemo(() => normalizeKnowledgeTarget(target), [target]);
-  const targetSig = knowledgeTargetSignature(hostId, normalizedTarget);
+  const targetSig = knowledgeTargetSignature(hostId, target);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: targetSig captures all normalized target fields
+  const normalizedTarget = useMemo(() => normalizeKnowledgeTarget(target), [targetSig]);
 
   const listJournalRpc = useRpc(journalListRpc);
   const firstPageQuery = useJournalList(hostId, normalizedTarget, undefined, active);
   const undoMutation = useJournalUndo();
 
-  const [extraEntries, setExtraEntries] = useState<JournalEntry[]>([]);
+  const [extraEntries, setExtraEntries] = useState<JournalEntry[]>(EMPTY_ENTRIES);
   const [nextCursorOverride, setNextCursorOverride] = useState<string | null | undefined>(
     undefined,
   );
@@ -491,7 +524,7 @@ export function JournalView({
 
   // Reset pagination and selection when switching target or host.
   useEffect(() => {
-    setExtraEntries([]);
+    setExtraEntries(EMPTY_ENTRIES);
     setNextCursorOverride(undefined);
     setLoadingMore(false);
     setLoadMoreError(null);
@@ -501,13 +534,13 @@ export function JournalView({
 
   // Reset extra pages when page 1 refreshes so newly recorded entries stay consistent.
   useEffect(() => {
-    setExtraEntries([]);
+    setExtraEntries(EMPTY_ENTRIES);
     setNextCursorOverride(undefined);
     setLoadMoreError(null);
   }, [firstPageQuery.dataUpdatedAt]);
 
   const entries = useMemo(() => {
-    const first = firstPageQuery.data?.entries ?? [];
+    const first = firstPageQuery.data?.entries ?? EMPTY_ENTRIES;
     if (extraEntries.length === 0) return first;
     const seen = new Set(first.map((entry) => entry.id));
     const merged = [...first];
@@ -589,12 +622,12 @@ export function JournalView({
         id: entry.id,
       });
       if (targetSigRef.current !== capturedSig) return;
-      toast.show("Reverted change entry", { variant: "success" });
+      toast.show(t("journal.revertedToast"), { variant: "success" });
     } catch (error) {
       if (targetSigRef.current !== capturedSig) return;
       const rawMsg = getErrorMessage(error);
       const displayMsg = isConflictError(error)
-        ? `Cannot undo: files changed since this entry was recorded (${rawMsg}).`
+        ? t("journal.cannotUndoConflict", { error: rawMsg })
         : rawMsg;
       setUndoError(displayMsg);
       toast.error(displayMsg);
@@ -606,7 +639,7 @@ export function JournalView({
       <View style={styles.centerBox}>
         <ActivityIndicator size="small" color={theme.colors.accent} />
         <Text style={[styles.mutedText, { color: theme.colors.foregroundMuted }]}>
-          Loading change history...
+          {t("journal.loadingHistory")}
         </Text>
       </View>
     );
@@ -624,7 +657,9 @@ export function JournalView({
         ]}
       >
         <Text style={[styles.errorText, { color: theme.colors.statusDanger }]}>
-          Could not load history: {getErrorMessage(firstPageQuery.error)}
+          {t("journal.loadHistoryError", {
+            error: getErrorMessage(firstPageQuery.error),
+          })}
         </Text>
         <Pressable
           accessibilityRole="button"
@@ -638,7 +673,7 @@ export function JournalView({
           ]}
         >
           <Text style={[styles.smallButtonText, { color: theme.colors.foreground }]}>
-            Retry
+            {t("common.retry")}
           </Text>
         </Pressable>
       </View>
@@ -658,10 +693,10 @@ export function JournalView({
       >
         <Icon name="History" size={22} color={theme.colors.foregroundMuted} />
         <Text style={[styles.emptyTitle, { color: theme.colors.foreground }]}>
-          No changes yet
+          {t("journal.emptyTitle")}
         </Text>
         <Text style={[styles.emptyHint, { color: theme.colors.foregroundMuted }]}>
-          Edits and dreaming runs appear here with undo.
+          {t("journal.emptyHint")}
         </Text>
       </View>
     );
@@ -677,11 +712,11 @@ export function JournalView({
       <View style={compact ? styles.listPaneCompact : styles.listPaneWide}>
         <View style={styles.paneHeader}>
           <Text style={[styles.paneTitle, { color: theme.colors.foregroundMuted }]}>
-            Changes ({entries.length})
+            {t("journal.changesCount", { count: entries.length })}
           </Text>
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="Refresh history"
+            accessibilityLabel={t("journal.refreshHistory")}
             onPress={() => {
               void firstPageQuery.refetch();
               if (selectedId) {
@@ -703,12 +738,12 @@ export function JournalView({
         <View style={styles.entriesList}>
           {entries.map((entry) => {
             const selected = entry.id === selectedId;
-            const sourceMeta = formatSourceMeta(entry.source);
-            const fileLabels = entry.files.map(formatKnowledgeFileLabel);
+            const sourceMeta = formatSourceMeta(entry.source, t);
+            const shownLabels = entry.files.slice(0, 2).map(formatKnowledgeFileLabel);
             const summaryFiles =
-              fileLabels.length <= 2
-                ? fileLabels.join(", ")
-                : `${fileLabels.slice(0, 2).join(", ")} +${fileLabels.length - 2}`;
+              entry.files.length <= 2
+                ? shownLabels.join(", ")
+                : `${shownLabels.join(", ")} +${entry.files.length - 2}`;
 
             return (
               <Pressable
@@ -762,7 +797,7 @@ export function JournalView({
                       { color: theme.colors.foregroundMuted },
                     ]}
                   >
-                    {formatTimestamp(entry.at)}
+                    {formatTimestamp(entry.at, locale)}
                   </Text>
                 </View>
 
@@ -771,7 +806,7 @@ export function JournalView({
                   ellipsizeMode="middle"
                   style={[styles.entryFiles, { color: theme.colors.foreground }]}
                 >
-                  {summaryFiles || "No files listed"}
+                  {summaryFiles || t("journal.noFilesListed")}
                 </Text>
 
                 {entry.agentId ? (
@@ -782,7 +817,7 @@ export function JournalView({
                       { color: theme.colors.foregroundMuted },
                     ]}
                   >
-                    Agent {entry.agentId.slice(0, 8)}
+                    {t("journal.agentShort", { id: entry.agentId.slice(0, 8) })}
                   </Text>
                 ) : null}
               </Pressable>
@@ -814,7 +849,7 @@ export function JournalView({
               <ActivityIndicator size="small" color={theme.colors.accent} />
             ) : null}
             <Text style={[styles.smallButtonText, { color: theme.colors.foreground }]}>
-              {loadingMore ? "Loading..." : "Load more"}
+              {loadingMore ? t("journal.loading") : t("journal.loadMore")}
             </Text>
           </Pressable>
         ) : null}
@@ -831,7 +866,7 @@ export function JournalView({
       >
         {!activeEntry ? (
           <Text style={[styles.mutedText, { color: theme.colors.foregroundMuted }]}>
-            Select a change entry to inspect its diff.
+            {t("journal.selectEntryHint")}
           </Text>
         ) : (
           <>
@@ -840,19 +875,23 @@ export function JournalView({
                 <Text
                   style={[styles.detailTitle, { color: theme.colors.foreground }]}
                 >
-                  {formatSourceMeta(activeEntry.source).label} change
+                  {t("journal.sourceChangeTitle", {
+                    source: formatSourceMeta(activeEntry.source, t).label,
+                  })}
                 </Text>
                 <Text
                   style={[styles.detailSub, { color: theme.colors.foregroundMuted }]}
                 >
-                  {formatTimestamp(activeEntry.at)}
-                  {activeEntry.agentId ? ` · Agent ${activeEntry.agentId.slice(0, 8)}` : ""}
+                  {formatTimestamp(activeEntry.at, locale)}
+                  {activeEntry.agentId
+                    ? ` · ${t("journal.agentShort", { id: activeEntry.agentId.slice(0, 8) })}`
+                    : ""}
                 </Text>
               </View>
 
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel="Undo this change"
+                accessibilityLabel={t("journal.undoThisChangeA11y")}
                 disabled={!activeEntry.canUndo || undoMutation.isPending}
                 onPress={() => void handleUndo(activeEntry)}
                 style={[
@@ -891,7 +930,7 @@ export function JournalView({
                     },
                   ]}
                 >
-                  Undo
+                  {t("common.undo")}
                 </Text>
               </Pressable>
             </View>
@@ -900,7 +939,7 @@ export function JournalView({
               <Text
                 style={[styles.cannotUndoHint, { color: theme.colors.foregroundMuted }]}
               >
-                Undo is unavailable because this change was already reverted or superseded.
+                {t("journal.cannotUndoHint")}
               </Text>
             ) : null}
 
@@ -926,7 +965,7 @@ export function JournalView({
                 <Text
                   style={[styles.mutedText, { color: theme.colors.foregroundMuted }]}
                 >
-                  Loading diff...
+                  {t("journal.loadingDiff")}
                 </Text>
               </View>
             ) : detailQuery.error ? (
@@ -940,7 +979,9 @@ export function JournalView({
                 ]}
               >
                 <Text style={[styles.errorText, { color: theme.colors.statusDanger }]}>
-                  Could not load diff: {getErrorMessage(detailQuery.error)}
+                  {t("journal.loadDiffError", {
+                    error: getErrorMessage(detailQuery.error),
+                  })}
                 </Text>
               </View>
             ) : (
@@ -950,6 +991,7 @@ export function JournalView({
                     key={`${formatKnowledgeFileLabel(change.file)}-${idx}`}
                     change={change}
                     theme={theme}
+                    t={t}
                   />
                 ))}
               </View>

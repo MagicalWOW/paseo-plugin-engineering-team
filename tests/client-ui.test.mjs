@@ -14,6 +14,7 @@ import {
   TEAM_QUERY_KEYS,
   TEAM_ROLE_PREVIEW_ROOT,
 } from "../client/host-data.ts";
+import { defaultEnglishT } from "../client/i18n.ts";
 import {
   canonicalProjectPath,
   formatBytes,
@@ -214,10 +215,12 @@ test("engineer-editor.tsx preserves 2.5x Job Description sizing, Success Criteri
         }
       } else if (tag === "SettingsSelect") {
         const labelAttr = getJsxAttr(node, "label");
+        const labelText = labelAttr?.initializer?.getText(sf) ?? "";
         if (
-          labelAttr?.initializer &&
-          ts.isStringLiteral(labelAttr.initializer) &&
-          labelAttr.initializer.text === "Configuration source"
+          labelText.includes("engineerEditor.configSource") ||
+          (labelAttr?.initializer &&
+            ts.isStringLiteral(labelAttr.initializer) &&
+            labelAttr.initializer.text === "Configuration source")
         ) {
           configSourceSelect = node;
         }
@@ -353,7 +356,7 @@ test("engineer-editor.tsx preserves 2.5x Job Description sizing, Success Criteri
     if (footerCancelBtn || !ts.isJsxElement(node)) return;
     if (getJsxTagName(node.openingElement) !== "Pressable") return;
     const text = node.getText(sf);
-    if (text.includes("Cancel")) {
+    if (text.includes("common.cancel") || text.includes("Cancel")) {
       footerCancelBtn = node.openingElement;
     }
   });
@@ -529,7 +532,13 @@ test("project-assignments.tsx omits removed default-switch copy, renders icon-on
       else if (tag === "DiscardConfirmation") discardConfirmationEl = node;
       else if (tag === "Pressable") {
         const a11y = getJsxAttr(node, "accessibilityLabel");
-        if (a11y?.initializer && ts.isStringLiteral(a11y.initializer) && a11y.initializer.text === "Back to projects") {
+        const a11yText = a11y?.initializer?.getText(sf) ?? "";
+        if (
+          a11yText.includes("project.backToProjects") ||
+          (a11y?.initializer &&
+            ts.isStringLiteral(a11y.initializer) &&
+            a11y.initializer.text === "Back to projects")
+        ) {
           backButtonEl = node;
         }
       }
@@ -537,7 +546,7 @@ test("project-assignments.tsx omits removed default-switch copy, renders icon-on
     if (
       ts.isJsxElement(node) &&
       getJsxTagName(node.openingElement) === "Pressable" &&
-      node.getText(sf).includes("Cancel")
+      (node.getText(sf).includes("common.cancel") || node.getText(sf).includes("Cancel"))
     ) {
       cancelButtonEl = node.openingElement;
     }
@@ -702,6 +711,10 @@ test("shouldUseWideTeamDialog returns true only for non-compact web hosts (real 
       Icon: "Icon",
       Modal: Object.assign(() => null, { Content: "Modal.Content" }),
       ScrollView: "ScrollView",
+    },
+    "./i18n": {
+      defaultEnglishT,
+      useTeamTranslation: () => ({ locale: "en", t: defaultEnglishT }),
     },
   };
 
@@ -1115,7 +1128,7 @@ test("journal-view.tsx diff and formatting helpers work cleanly (real transpiled
   });
 
   const stubs = {
-    react: { createElement: () => null, useEffect: () => {}, useMemo: (fn) => fn(), useRef: (v) => ({ current: v }), useState: (v) => [v, () => {}] },
+    react: { createElement: () => null, memo: (c) => c, useEffect: () => {}, useMemo: (fn) => fn(), useRef: (v) => ({ current: v }), useState: (v) => [v, () => {}] },
     "react-native": {
       ActivityIndicator: "ActivityIndicator",
       Platform: { select: (obj) => obj.default ?? obj.ios },
@@ -1128,6 +1141,10 @@ test("journal-view.tsx diff and formatting helpers work cleanly (real transpiled
     "@getpaseo/plugin/client": { useRpc: () => () => {} },
     "@getpaseo/plugin/client/ui": { Icon: "Icon", useToast: () => ({ show: () => {}, error: () => {} }) },
     "../shared/rpc": { journalListRpc: {} },
+    "./i18n": {
+      defaultEnglishT,
+      useTeamTranslation: () => ({ locale: "en", t: defaultEnglishT }),
+    },
     "./knowledge-data": {
       formatKnowledgeFileLabel,
       getErrorMessage,
@@ -1138,6 +1155,7 @@ test("journal-view.tsx diff and formatting helpers work cleanly (real transpiled
       useJournalList: () => ({}),
       useJournalUndo: () => ({}),
     },
+    "./team-ui": { MONOSPACE_FONT: "monospace" },
   };
 
   const mod = { exports: {} };
@@ -1223,10 +1241,14 @@ test("project-assignments.tsx preserves memory/mute/skills flags across cloning,
     "@getpaseo/plugin/client": { useProjects: () => [] },
     "@getpaseo/plugin/client/ui": { Icon: "Icon", ProjectIcon: "ProjectIcon", ProviderIcon: "ProviderIcon", ScrollView: "ScrollView", SettingsCard: "SettingsCard", SettingsSection: "SettingsSection", SettingsSwitch: "SettingsSwitch", TextInput: "TextInput", useToast: () => ({}) },
     "../shared/types": { isGlobalMemoryIncluded, isProjectMemoryEnabled, isProjectSkillsEnabled },
-    "./host-data": { resolveEngineerModelSummary, useAgentProfiles: () => ({}), useEngineersList: () => ({}), useProjectsList: () => ({}), useProjectSummaries: () => ({}), useProjectTeam: () => ({}), useSaveProjectTeam: () => ({}) },
+    "./host-data": { getErrorMessage, resolveEngineerModelSummary, useAgentProfiles: () => ({}), useEngineersList: () => ({}), useProjectsList: () => ({}), useProjectSummaries: () => ({}), useProjectTeam: () => ({}), useSaveProjectTeam: () => ({}) },
+    "./i18n": {
+      defaultEnglishT,
+      useTeamTranslation: () => ({ locale: "en", t: defaultEnglishT }),
+    },
     "./knowledge-manager": { KnowledgeManagerDialog: "KnowledgeManagerDialog" },
     "./team-dialog": { DiscardConfirmation: "DiscardConfirmation", TeamDialog: "TeamDialog" },
-    "./team-ui": { CollapsibleSectionHeader: "CollapsibleSectionHeader", GuildTagBadge: "GuildTagBadge" },
+    "./team-ui": { CollapsibleSectionHeader: "CollapsibleSectionHeader", GuildTagBadge: "GuildTagBadge", TeamErrorBanner: "TeamErrorBanner", TeamLoadingBox: "TeamLoadingBox" },
   };
 
   const mod = { exports: {} };
@@ -1421,7 +1443,7 @@ test("project-assignments, engineer-editor, knowledge-manager, and dream-setting
     const tag = getJsxTagName(node);
     if (tag === "Pressable") {
       const a11yLabel = getStringAttr(projSf, node, "accessibilityLabel") ?? "";
-      if (a11yLabel.includes("Project settings for")) {
+      if (a11yLabel.includes("project.settingsFor") || a11yLabel.includes("Project settings for")) {
         projDisclosureBtn = node;
       }
     } else if (tag === "SettingsSwitch") {
@@ -1430,18 +1452,24 @@ test("project-assignments, engineer-editor, knowledge-manager, and dream-setting
     }
   });
 
-  assert.ok(projDisclosureBtn, 'Expected row disclosure <Pressable accessibilityLabel="Project settings for ..." />');
+  assert.ok(projDisclosureBtn, 'Expected row disclosure <Pressable accessibilityLabel={t("project.settingsFor", ...)} />');
   assert.match(
     getJsxAttr(projDisclosureBtn, "accessibilityState")?.getText(projSf) ?? "",
     /expanded/,
   );
 
-  const projMemorySwitch = projSwitches.get("Project Memory & Decisions");
-  const projSkillsSwitch = projSwitches.get("Project Skills");
-  const globalMemorySwitch = projSwitches.get("Global Memory & Decisions");
-  assert.ok(projMemorySwitch, 'Expected <SettingsSwitch label="Project Memory & Decisions" />');
-  assert.ok(projSkillsSwitch, 'Expected <SettingsSwitch label="Project Skills" />');
-  assert.ok(globalMemorySwitch, 'Expected <SettingsSwitch label="Global Memory & Decisions" />');
+  const findSwitch = (map, key, literal) => {
+    for (const [label, node] of map.entries()) {
+      if (label === literal || label.includes(key)) return node;
+    }
+    return undefined;
+  };
+  const projMemorySwitch = findSwitch(projSwitches, "project.projectMemoryLabel", "Project Memory & Decisions");
+  const projSkillsSwitch = findSwitch(projSwitches, "project.projectSkillsLabel", "Project Skills");
+  const globalMemorySwitch = findSwitch(projSwitches, "common.globalMemoryLabel", "Global Memory & Decisions");
+  assert.ok(projMemorySwitch, 'Expected <SettingsSwitch label={t("project.projectMemoryLabel")} />');
+  assert.ok(projSkillsSwitch, 'Expected <SettingsSwitch label={t("project.projectSkillsLabel")} />');
+  assert.ok(globalMemorySwitch, 'Expected <SettingsSwitch label={t("common.globalMemoryLabel")} />');
 
   assert.match(getJsxAttr(projMemorySwitch, "value")?.getText(projSf) ?? "", /isProjectMemoryEnabled\(assignment\)/);
   assert.match(
@@ -1477,12 +1505,13 @@ test("project-assignments, engineer-editor, knowledge-manager, and dream-setting
   let editorMemorySection = null;
   visit(editorSf, (node) => {
     if (ts.isJsxElement(node) && getJsxTagName(node.openingElement) === "SettingsSection") {
-      if (getStringAttr(editorSf, node.openingElement, "title") === "Memory & Skills") {
+      const title = getStringAttr(editorSf, node.openingElement, "title") ?? "";
+      if (title === "Memory & Skills" || title.includes("engineerEditor.sectionMemorySkills")) {
         editorMemorySection = node;
       }
     }
   });
-  assert.ok(editorMemorySection, 'Expected <SettingsSection title="Memory & Skills"> in engineer-editor.tsx');
+  assert.ok(editorMemorySection, 'Expected <SettingsSection title={t("engineerEditor.sectionMemorySkills")}> in engineer-editor.tsx');
 
   let editorCollapsibleHeader = null;
   const editorSwitches = new Map();
@@ -1490,7 +1519,8 @@ test("project-assignments, engineer-editor, knowledge-manager, and dream-setting
     if (!ts.isJsxOpeningElement(node) && !ts.isJsxSelfClosingElement(node)) return;
     const tag = getJsxTagName(node);
     if (tag === "CollapsibleSectionHeader") {
-      if (getStringAttr(editorSf, node, "title") === "Global Memory & Skills") {
+      const title = getStringAttr(editorSf, node, "title") ?? "";
+      if (title === "Global Memory & Skills" || title.includes("engineerEditor.globalMemorySkillsTitle")) {
         editorCollapsibleHeader = node;
       }
     } else if (tag === "SettingsSwitch") {
@@ -1498,22 +1528,26 @@ test("project-assignments, engineer-editor, knowledge-manager, and dream-setting
       if (label) editorSwitches.set(label, node);
     }
   });
-  assert.ok(editorCollapsibleHeader, 'Expected <CollapsibleSectionHeader title="Global Memory & Skills" />');
+  assert.ok(editorCollapsibleHeader, 'Expected <CollapsibleSectionHeader title={t("engineerEditor.globalMemorySkillsTitle")} />');
   assert.match(
     getJsxAttr(editorCollapsibleHeader, "expanded")?.getText(editorSf) ?? "",
     /knowledgeSectionExpanded/,
   );
-  const editorGlobalMemorySwitch = editorSwitches.get("Global Memory & Decisions");
-  const editorGlobalSkillsSwitch = editorSwitches.get("Global Skills");
-  assert.ok(editorGlobalMemorySwitch, 'Expected <SettingsSwitch label="Global Memory & Decisions" /> in engineer-editor.tsx');
-  assert.ok(editorGlobalSkillsSwitch, 'Expected <SettingsSwitch label="Global Skills" /> in engineer-editor.tsx');
+  const editorGlobalMemorySwitch = findSwitch(editorSwitches, "common.globalMemoryLabel", "Global Memory & Decisions");
+  const editorGlobalSkillsSwitch = findSwitch(editorSwitches, "engineerEditor.globalSkillsLabel", "Global Skills");
+  assert.ok(editorGlobalMemorySwitch, 'Expected <SettingsSwitch label={t("common.globalMemoryLabel")} /> in engineer-editor.tsx');
+  assert.ok(editorGlobalSkillsSwitch, 'Expected <SettingsSwitch label={t("engineerEditor.globalSkillsLabel")} /> in engineer-editor.tsx');
   assert.match(getJsxAttr(editorGlobalMemorySwitch, "value")?.getText(editorSf) ?? "", /globalMemoryOn/);
   assert.match(getJsxAttr(editorGlobalSkillsSwitch, "value")?.getText(editorSf) ?? "", /globalSkillsOn/);
 
   // knowledge-manager.tsx
   const { sf: kmSf } = parseTsx("client/knowledge-manager.tsx");
   const kmText = kmSf.getText(kmSf);
-  assert.equal(kmText.includes("Skills ("), true, "Expected 'Skills (' heading/label in knowledge-manager.tsx");
+  assert.equal(
+    kmText.includes("knowledge.skillsCount"),
+    true,
+    "Expected localized Skills count heading/tab in knowledge-manager.tsx",
+  );
   assert.doesNotMatch(kmText, /scopeDisplayLabel\([^)]*\)\}s/, "Should not pluralize scopeDisplayLabel(...) with 's'");
 
   // dream-settings.tsx
@@ -1546,5 +1580,87 @@ test("no hardcoded fontFamily: 'monospace' string literals exist in client/ or i
     violations,
     [],
     `Found hardcoded fontFamily: "monospace" (use Platform.select / MONOSPACE_FONT): ${violations.join(", ")}`,
+  );
+});
+
+test("host-facing Paseo registration labels across client/ and index.client.tsx use PluginMessage instead of frozen strings", () => {
+  const registrationCalls = new Map([
+    ["addScreen", new Set(["title"])],
+    ["addSettingsScreen", new Set(["title"])],
+    ["addSidebarHeaderItem", new Set(["title"])],
+    ["addSidebarFooterItem", new Set(["title"])],
+    ["addWorkspacePanel", new Set(["title"])],
+    ["addAgentPanel", new Set(["title"])],
+    ["addComposerPillItem", new Set(["title"])],
+    ["addCommandCenterItem", new Set(["title"])],
+    ["addHeaderButton", new Set(["title", "label"])],
+    ["addSlashCommand", new Set(["description", "argumentHint"])],
+    ["registerSafeSlashCommand", new Set(["description", "argumentHint"])],
+  ]);
+
+  const files = [...collectClientSourceFiles("client"), "index.client.tsx"].sort();
+  const violations = [];
+
+  function isFrozenStringExpression(expr) {
+    if (
+      ts.isStringLiteral(expr) ||
+      ts.isNoSubstitutionTemplateLiteral(expr) ||
+      ts.isTemplateExpression(expr) ||
+      (ts.isBinaryExpression(expr) && expr.operatorToken.kind === ts.SyntaxKind.PlusToken)
+    ) {
+      return true;
+    }
+    if (ts.isCallExpression(expr)) {
+      const callee = ts.isIdentifier(expr.expression)
+        ? expr.expression.text
+        : ts.isPropertyAccessExpression(expr.expression)
+          ? expr.expression.name.text
+          : null;
+      if (callee === "t" || callee === "defaultEnglishT") {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function checkObjectProps(sf, relPath, objLiteral, propNames) {
+    for (const prop of objLiteral.properties) {
+      if (!ts.isPropertyAssignment(prop)) continue;
+      const name = getPropertyNameText(prop.name);
+      if (name === "button" && ts.isObjectLiteralExpression(prop.initializer)) {
+        checkObjectProps(sf, relPath, prop.initializer, propNames);
+        continue;
+      }
+      if (!name || !propNames.has(name)) continue;
+      const init = prop.initializer;
+      if (isFrozenStringExpression(init)) {
+        violations.push(`${relPath}:${getLine(sf, init.getStart(sf))} frozen string expression for "${name}"`);
+      }
+    }
+  }
+
+  for (const relPath of files) {
+    const { sf } = parseTsx(relPath);
+    visit(sf, (node) => {
+      if (!ts.isCallExpression(node)) return;
+      const callee = ts.isPropertyAccessExpression(node.expression)
+        ? node.expression.name.text
+        : ts.isIdentifier(node.expression)
+          ? node.expression.text
+          : null;
+      const propNames = callee ? registrationCalls.get(callee) : undefined;
+      if (!propNames) return;
+      for (const arg of node.arguments) {
+        if (ts.isObjectLiteralExpression(arg)) {
+          checkObjectProps(sf, relPath, arg, propNames);
+        }
+      }
+    });
+  }
+
+  assert.deepEqual(
+    violations,
+    [],
+    `Found frozen string labels in Paseo registrations (use messages.message(...)): ${violations.join(", ")}`,
   );
 });

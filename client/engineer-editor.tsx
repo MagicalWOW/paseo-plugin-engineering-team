@@ -31,6 +31,10 @@ import {
   slugify,
 } from "../shared/types";
 import {
+  EMPTY_SELECT_VALUE,
+  ensureOptionPresent,
+  formatAgentProfileOptionLabel,
+  getErrorMessage,
   useAgentProfiles,
   useAvailableProviders,
   useProviderControls,
@@ -38,16 +42,10 @@ import {
   useProviderModes,
   useSaveEngineer,
 } from "./host-data";
+import { useTeamTranslation } from "./i18n";
 import { KnowledgeManagerDialog } from "./knowledge-manager";
 import { DiscardConfirmation, TeamDialog } from "./team-dialog";
 import { CollapsibleSectionHeader } from "./team-ui";
-
-const EMPTY_VALUE = "__none__";
-
-const MODEL_CONFIG_MODE_OPTIONS: readonly { label: string; value: ModelConfigMode }[] = [
-  { label: "Paseo Agent Profile", value: "profile" },
-  { label: "Custom provider & model", value: "custom" },
-];
 
 export interface EngineerEditorModalProps {
   open: boolean;
@@ -61,17 +59,6 @@ export interface EngineerEditorModalProps {
   compact: boolean;
   platform: PluginHostProps["layout"]["platform"];
   defaultCwd?: string;
-}
-
-function ensureOptionPresent(
-  options: { label: string; value: string }[],
-  value: string,
-  fallbackLabel: string,
-) {
-  if (!value || options.some((opt) => opt.value === value)) {
-    return options;
-  }
-  return [...options, { label: fallbackLabel, value }];
 }
 
 function createEmptyEngineer(): EngineerConfig {
@@ -166,6 +153,9 @@ export function isEngineerDraftDirty(
     return true;
   }
 
+  if (draft.guilds === initialDraft.guilds) {
+    return false;
+  }
   const draftGuilds = normalizeGuilds(draft.guilds);
   const initialGuilds = normalizeGuilds(initialDraft.guilds);
   if (draftGuilds.length !== initialGuilds.length) return true;
@@ -189,8 +179,19 @@ export function EngineerEditorModal({
   platform,
   defaultCwd,
 }: EngineerEditorModalProps) {
+  const { t } = useTeamTranslation();
   const toast = useToast();
   const saveMutation = useSaveEngineer();
+
+  const modelConfigModeOptions = useMemo<
+    readonly { label: string; value: ModelConfigMode }[]
+  >(
+    () => [
+      { label: t("common.paseoAgentProfile"), value: "profile" },
+      { label: t("common.customProviderModel"), value: "custom" },
+    ],
+    [t],
+  );
 
   const isEditing = engineer !== null;
   const isDuplicating = !isEditing && initialDraft !== null;
@@ -208,24 +209,22 @@ export function EngineerEditorModal({
   const [knowledgeSectionExpanded, setKnowledgeSectionExpanded] = useState(false);
 
   useEffect(() => {
-    if (!open) {
-      setConfirmingDiscard(false);
-      setKnowledgeOpen(false);
-      setKnowledgeSectionExpanded(false);
-      return;
-    }
+    setConfirmingDiscard(false);
+    setKnowledgeOpen(false);
+    setKnowledgeSectionExpanded(false);
+    if (!open) return;
     const seed = cloneEngineerDraft(engineer ?? initialDraft);
     setOpeningDraft(seed);
     setDraft(cloneEngineerDraft(seed));
     setSlugTouched(engineer !== null);
     setGuildInput("");
     setValidationError(null);
-    setConfirmingDiscard(false);
-    setKnowledgeOpen(false);
-    setKnowledgeSectionExpanded(false);
   }, [open, engineer, initialDraft]);
 
-  const profilesQuery = useAgentProfiles(open, hostId);
+  const profilesQuery = useAgentProfiles(
+    open && draft.modelConfigMode === "profile",
+    hostId,
+  );
   const providersQuery = useAvailableProviders(
     open && draft.modelConfigMode === "custom",
     hostId,
@@ -254,66 +253,76 @@ export function EngineerEditorModal({
   );
 
   const profileOptions = useMemo(() => {
-    const list: { label: string; value: string }[] = [
+    const list = [
       {
         label: profilesQuery.isLoading
-          ? "Loading profiles..."
-          : "Select a Paseo Agent Profile...",
-        value: EMPTY_VALUE,
+          ? t("common.loadingProfiles")
+          : t("common.selectProfile"),
+        value: EMPTY_SELECT_VALUE,
       },
+      ...(profilesQuery.data ?? []).map((profile) => ({
+        label: formatAgentProfileOptionLabel(profile),
+        value: profile.id,
+      })),
     ];
-    for (const profile of profilesQuery.data ?? []) {
-      const spec = profile.model
-        ? `${profile.provider}/${profile.model}`
-        : profile.provider;
-      const thinking = profile.thinkingOptionId ? ` · ${profile.thinkingOptionId}` : "";
-      list.push({ label: `${profile.name} (${spec}${thinking})`, value: profile.id });
-    }
-    const current = draft.agentProfileId || EMPTY_VALUE;
-    return ensureOptionPresent(list, current, `${current} (saved)`);
-  }, [profilesQuery.data, profilesQuery.isLoading, draft.agentProfileId]);
+    return ensureOptionPresent(list, draft.agentProfileId, (value) =>
+      t("common.savedSuffix", { value }),
+    );
+  }, [profilesQuery.data, profilesQuery.isLoading, draft.agentProfileId, t]);
 
   const providerOptions = useMemo(() => {
-    const list: { label: string; value: string }[] = [
+    const list = [
       {
-        label: providersQuery.isLoading ? "Loading providers..." : "Select a provider...",
-        value: EMPTY_VALUE,
+        label: providersQuery.isLoading
+          ? t("common.loadingProviders")
+          : t("common.selectProvider"),
+        value: EMPTY_SELECT_VALUE,
       },
+      ...(providersQuery.data ?? []).map((provider) => ({
+        label: provider,
+        value: provider,
+      })),
     ];
-    for (const provider of providersQuery.data ?? []) {
-      list.push({ label: provider, value: provider });
-    }
-    const current = draft.provider || EMPTY_VALUE;
-    return ensureOptionPresent(list, current, `${current} (saved)`);
-  }, [providersQuery.data, providersQuery.isLoading, draft.provider]);
+    return ensureOptionPresent(list, draft.provider, (value) =>
+      t("common.savedSuffix", { value }),
+    );
+  }, [providersQuery.data, providersQuery.isLoading, draft.provider, t]);
 
   const modelOptions = useMemo(() => {
-    const list: { label: string; value: string }[] = [
+    const list = [
       {
-        label: modelsQuery.isLoading ? "Loading models..." : "Provider default",
-        value: EMPTY_VALUE,
+        label: modelsQuery.isLoading
+          ? t("common.loadingModels")
+          : t("common.providerDefault"),
+        value: EMPTY_SELECT_VALUE,
       },
+      ...(modelsQuery.data ?? []).map((model) => ({
+        label: model.label,
+        value: model.id,
+      })),
     ];
-    for (const model of modelsQuery.data ?? []) {
-      list.push({ label: model.label, value: model.id });
-    }
-    const current = draft.model || EMPTY_VALUE;
-    return ensureOptionPresent(list, current, `${current} (saved)`);
-  }, [modelsQuery.data, modelsQuery.isLoading, draft.model]);
+    return ensureOptionPresent(list, draft.model, (value) =>
+      t("common.savedSuffix", { value }),
+    );
+  }, [modelsQuery.data, modelsQuery.isLoading, draft.model, t]);
 
   const modeOptions = useMemo(() => {
-    const list: { label: string; value: string }[] = [
+    const list = [
       {
-        label: modesQuery.isLoading ? "Loading modes..." : "Provider default",
-        value: EMPTY_VALUE,
+        label: modesQuery.isLoading
+          ? t("common.loadingModes")
+          : t("common.providerDefault"),
+        value: EMPTY_SELECT_VALUE,
       },
+      ...(modesQuery.data ?? []).map((mode) => ({
+        label: mode.label,
+        value: mode.id,
+      })),
     ];
-    for (const mode of modesQuery.data ?? []) {
-      list.push({ label: mode.label, value: mode.id });
-    }
-    const current = draft.modeId || EMPTY_VALUE;
-    return ensureOptionPresent(list, current, `${current} (saved)`);
-  }, [modesQuery.data, modesQuery.isLoading, draft.modeId]);
+    return ensureOptionPresent(list, draft.modeId, (value) =>
+      t("common.savedSuffix", { value }),
+    );
+  }, [modesQuery.data, modesQuery.isLoading, draft.modeId, t]);
 
   const selectedModel = useMemo(
     () => (modelsQuery.data ?? []).find((entry) => entry.id === draft.model) ?? null,
@@ -321,15 +330,45 @@ export function EngineerEditorModal({
   );
 
   const thinkingOptions = useMemo(() => {
-    const list: { label: string; value: string }[] = [
-      { label: "Model default", value: EMPTY_VALUE },
+    const list = [
+      { label: t("common.modelDefault"), value: EMPTY_SELECT_VALUE },
+      ...(selectedModel?.thinkingOptions ?? []).map((opt) => ({
+        label: opt.label,
+        value: opt.id,
+      })),
     ];
-    for (const opt of selectedModel?.thinkingOptions ?? []) {
-      list.push({ label: opt.label, value: opt.id });
+    return ensureOptionPresent(list, draft.thinkingOptionId, (value) =>
+      t("common.savedSuffix", { value }),
+    );
+  }, [selectedModel, draft.thinkingOptionId, t]);
+
+  const controlSelectOptionsByKey = useMemo(() => {
+    const map = new Map<string, { label: string; value: string }[]>();
+    const controls = controlsQuery.data?.controls;
+    if (!controls?.length) return map;
+    const defaultLabel = t("common.providerDefault");
+    for (const control of controls) {
+      if (control.type !== "select") continue;
+      const rawStored = draft.providerOptions[control.key];
+      const currentSelect =
+        typeof rawStored === "string" && rawStored.length > 0 ? rawStored : "";
+      map.set(
+        control.key,
+        ensureOptionPresent(
+          [
+            { label: defaultLabel, value: EMPTY_SELECT_VALUE },
+            ...control.choices.map((choice) => ({
+              label: choice.label,
+              value: choice.value,
+            })),
+          ],
+          currentSelect,
+          (value) => t("common.savedSuffix", { value }),
+        ),
+      );
     }
-    const current = draft.thinkingOptionId || EMPTY_VALUE;
-    return ensureOptionPresent(list, current, `${current} (saved)`);
-  }, [selectedModel, draft.thinkingOptionId]);
+    return map;
+  }, [controlsQuery.data?.controls, draft.providerOptions, t]);
 
   const suggestedGuilds = useMemo(() => {
     const assignedKeys = new Set(draft.guilds.map((g) => slugify(g)));
@@ -396,14 +435,12 @@ export function EngineerEditorModal({
     const slug = slugify(draft.slug || name);
 
     if (!name) {
-      setValidationError("Engineer name is required.");
+      setValidationError(t("engineerEditor.nameRequired"));
       setConfirmingDiscard(false);
       return;
     }
     if (!slug || !ENGINEER_SLUG_REGEX.test(slug)) {
-      setValidationError(
-        "Handle must start with a letter or number and contain only lowercase letters, numbers, hyphens, or underscores.",
-      );
+      setValidationError(t("engineerEditor.invalidSlug"));
       setConfirmingDiscard(false);
       return;
     }
@@ -411,7 +448,7 @@ export function EngineerEditorModal({
     const previousSlug = engineer?.slug;
     const slugChanged = !previousSlug || previousSlug !== slug;
     if (slugChanged && existingSlugs.includes(slug)) {
-      setValidationError(`An Engineer with handle @${slug} already exists.`);
+      setValidationError(t("engineerEditor.duplicateSlug", { slug }));
       setConfirmingDiscard(false);
       return;
     }
@@ -447,12 +484,17 @@ export function EngineerEditorModal({
         ...(previousSlug && previousSlug !== slug ? { previousSlug } : {}),
       });
       setConfirmingDiscard(false);
-      toast.show(isEditing ? `Saved ${payload.name}` : `Created ${payload.name}`, {
-        variant: "success",
-      });
+      toast.show(
+        isEditing
+          ? t("engineerEditor.savedToast", { name: payload.name })
+          : t("engineerEditor.createdToast", { name: payload.name }),
+        {
+          variant: "success",
+        },
+      );
       onOpenChange(false);
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
+      const message = getErrorMessage(error);
       setValidationError(message);
       setConfirmingDiscard(false);
       toast.error(message);
@@ -510,7 +552,7 @@ export function EngineerEditorModal({
         ]}
       >
         <Text style={[styles.footerButtonText, { color: theme.colors.foreground }]}>
-          Cancel
+          {t("common.cancel")}
         </Text>
       </Pressable>
 
@@ -537,7 +579,7 @@ export function EngineerEditorModal({
             { color: theme.colors.accentForeground },
           ]}
         >
-          {isEditing ? "Save changes" : "Create Engineer"}
+          {isEditing ? t("common.saveChanges") : t("engineerEditor.createEngineer")}
         </Text>
       </Pressable>
     </View>
@@ -546,11 +588,11 @@ export function EngineerEditorModal({
   const discardConfirmationNode =
     confirmingDiscard && isDirty ? (
       <DiscardConfirmation
-        message="You have unsaved changes to this Engineer. Keep editing, discard your changes, or save before closing?"
+        message={t("engineerEditor.discardMessage")}
         theme={theme}
         compact={compact}
         busy={busy}
-        saveLabel={isEditing ? "Save & close" : "Create & close"}
+        saveLabel={isEditing ? t("dialog.saveAndClose") : t("dialog.createAndClose")}
         onKeepEditing={() => setConfirmingDiscard(false)}
         onDiscard={() => {
           setConfirmingDiscard(false);
@@ -572,10 +614,10 @@ export function EngineerEditorModal({
     (globalMemoryOn ? 1 : 0) + (globalSkillsOn ? 1 : 0);
   const globalKnowledgeSummaryLabel =
     activeGlobalKnowledgeCount === 2
-      ? "All active"
+      ? t("engineerEditor.summaryAllActive")
       : activeGlobalKnowledgeCount === 0
-        ? "Off"
-        : `${activeGlobalKnowledgeCount}/2 active`;
+        ? t("engineerEditor.summaryOff")
+        : t("engineerEditor.summaryPartial", { active: activeGlobalKnowledgeCount });
   const globalKnowledgeSummaryTone: "active" | "partial" | "off" =
     activeGlobalKnowledgeCount === 2
       ? "active"
@@ -589,18 +631,33 @@ export function EngineerEditorModal({
       globalSkillsOn !== isGlobalSkillsEnabled(engineer));
 
   const pendingToggleNotice = hasUnsavedKnowledgeToggles
-    ? "Unsaved Global Memory or Skills toggle changes apply after saving this Engineer."
+    ? t("engineerEditor.pendingToggleNotice")
     : undefined;
+
+  function setGlobalKnowledgeFlag(
+    field: "globalMemoryEnabled" | "globalSkillsEnabled",
+    nextVal: boolean,
+  ) {
+    setDraft((prev) => {
+      const next = { ...prev };
+      if (nextVal && engineer?.[field] === undefined) {
+        delete next[field];
+      } else {
+        next[field] = nextVal;
+      }
+      return next;
+    });
+  }
 
   return (
     <>
       <TeamDialog
         title={
           isEditing
-            ? `Edit ${engineer.name}`
+            ? t("engineerEditor.titleEdit", { name: engineer.name })
             : isDuplicating
-              ? "Duplicate Engineer"
-              : "New Engineer"
+              ? t("engineerEditor.titleDuplicate")
+              : t("common.newEngineer")
         }
         icon={
           <Icon
@@ -634,17 +691,17 @@ export function EngineerEditorModal({
           </View>
         ) : null}
 
-        <SettingsSection title="Identity">
+        <SettingsSection title={t("engineerEditor.sectionIdentity")}>
           <SettingsCard>
             <View style={styles.cardPadding}>
               <View style={styles.fieldGroup}>
                 <Text style={[styles.fieldLabel, { color: theme.colors.foreground }]}>
-                  Name *
+                  {t("engineerEditor.nameLabel")}
                 </Text>
                 <TextInput
                   value={draft.name}
                   onChangeText={handleNameChange}
-                  placeholder="e.g. Frontend Architect, UX Researcher, QA Lead"
+                  placeholder={t("engineerEditor.namePlaceholder")}
                   placeholderTextColor={theme.colors.foregroundMuted}
                   editable={!busy}
                   style={themedInputStyle}
@@ -653,7 +710,7 @@ export function EngineerEditorModal({
 
               <View style={styles.fieldGroup}>
                 <Text style={[styles.fieldLabel, { color: theme.colors.foreground }]}>
-                  Handle (@slug) *
+                  {t("engineerEditor.handleLabel")}
                 </Text>
                 <View
                   style={[
@@ -681,18 +738,18 @@ export function EngineerEditorModal({
                   />
                 </View>
                 <Text style={[styles.fieldHint, { color: theme.colors.foregroundMuted }]}>
-                  Used for @mentions and slash commands (/{draft.slug || "slug"}).
+                  {t("engineerEditor.handleHint", { slug: draft.slug || "slug" })}
                 </Text>
               </View>
             </View>
           </SettingsCard>
         </SettingsSection>
 
-        <SettingsSection title="Guilds">
+        <SettingsSection title={t("common.guilds")}>
           <SettingsCard>
             <View style={styles.guildsCardPadding}>
               <Text style={[styles.fieldHint, { color: theme.colors.foregroundMuted }]}>
-                Tag guilds to message active members with @guild.
+                {t("engineerEditor.guildsHint")}
               </Text>
 
               {draft.guilds.length > 0 ? (
@@ -719,7 +776,7 @@ export function EngineerEditorModal({
                       </Text>
                       <Pressable
                         accessibilityRole="button"
-                        accessibilityLabel={`Remove guild ${guild}`}
+                        accessibilityLabel={t("engineerEditor.removeGuild", { guild })}
                         disabled={busy}
                         onPress={() => removeGuild(guild)}
                         style={styles.guildRemoveButton}
@@ -740,7 +797,7 @@ export function EngineerEditorModal({
                   value={guildInput}
                   onChangeText={setGuildInput}
                   onSubmitEditing={() => addGuildsFromText(guildInput)}
-                  placeholder="Add guild(s), e.g. UX, FrontendDev"
+                  placeholder={t("engineerEditor.guildsPlaceholder")}
                   placeholderTextColor={theme.colors.foregroundMuted}
                   editable={!busy}
                   style={[...themedInputStyle, styles.flexOne]}
@@ -777,7 +834,7 @@ export function EngineerEditorModal({
                       },
                     ]}
                   >
-                    Add
+                    {t("common.add")}
                   </Text>
                 </Pressable>
               </View>
@@ -787,7 +844,7 @@ export function EngineerEditorModal({
                   <Text
                     style={[styles.fieldHint, { color: theme.colors.foregroundMuted }]}
                   >
-                    Existing guilds:
+                    {t("engineerEditor.existingGuilds")}
                   </Text>
                   <View style={styles.suggestedGuildsWrap}>
                     {suggestedGuilds.map((guild) => (
@@ -826,17 +883,17 @@ export function EngineerEditorModal({
           </SettingsCard>
         </SettingsSection>
 
-        <SettingsSection title="Role & Guidance">
+        <SettingsSection title={t("engineerEditor.sectionRoleGuidance")}>
           <SettingsCard>
             <View style={styles.cardPadding}>
               <View style={styles.fieldGroup}>
                 <Text style={[styles.fieldLabel, { color: theme.colors.foreground }]}>
-                  Goal
+                  {t("engineerEditor.goalLabel")}
                 </Text>
                 <TextInput
                   value={draft.goal}
                   onChangeText={(goal) => setDraft((prev) => ({ ...prev, goal }))}
-                  placeholder="Primary objective and definition of success for this Engineer"
+                  placeholder={t("engineerEditor.goalPlaceholder")}
                   placeholderTextColor={theme.colors.foregroundMuted}
                   multiline
                   numberOfLines={3}
@@ -847,14 +904,14 @@ export function EngineerEditorModal({
 
               <View style={styles.fieldGroup}>
                 <Text style={[styles.fieldLabel, { color: theme.colors.foreground }]}>
-                  Job Description
+                  {t("engineerEditor.jobDescriptionLabel")}
                 </Text>
                 <TextInput
                   value={draft.jobDescription}
                   onChangeText={(jobDescription) =>
                     setDraft((prev) => ({ ...prev, jobDescription }))
                   }
-                  placeholder="Responsibilities, expertise, workflow, and standards"
+                  placeholder={t("engineerEditor.jobDescriptionPlaceholder")}
                   placeholderTextColor={theme.colors.foregroundMuted}
                   multiline
                   numberOfLines={10}
@@ -865,14 +922,14 @@ export function EngineerEditorModal({
 
               <View style={styles.fieldGroup}>
                 <Text style={[styles.fieldLabel, { color: theme.colors.foreground }]}>
-                  Success Criteria
+                  {t("engineerEditor.successCriteriaLabel")}
                 </Text>
                 <TextInput
                   value={draft.successCriteria}
                   onChangeText={(successCriteria) =>
                     setDraft((prev) => ({ ...prev, successCriteria }))
                   }
-                  placeholder="Observable outcomes and checks that show this Engineer's work is good"
+                  placeholder={t("engineerEditor.successCriteriaPlaceholder")}
                   placeholderTextColor={theme.colors.foregroundMuted}
                   multiline
                   numberOfLines={3}
@@ -883,14 +940,14 @@ export function EngineerEditorModal({
 
               <View style={styles.fieldGroup}>
                 <Text style={[styles.fieldLabel, { color: theme.colors.foreground }]}>
-                  When to Call
+                  {t("engineerEditor.whenToCallLabel")}
                 </Text>
                 <TextInput
                   value={draft.whenToCall}
                   onChangeText={(whenToCall) =>
                     setDraft((prev) => ({ ...prev, whenToCall }))
                   }
-                  placeholder="Signals and situations when teammates should bring in this Engineer"
+                  placeholder={t("engineerEditor.whenToCallPlaceholder")}
                   placeholderTextColor={theme.colors.foregroundMuted}
                   multiline
                   numberOfLines={3}
@@ -901,14 +958,14 @@ export function EngineerEditorModal({
 
               <View style={styles.fieldGroup}>
                 <Text style={[styles.fieldLabel, { color: theme.colors.foreground }]}>
-                  What Not to Do
+                  {t("engineerEditor.whatNotToDoLabel")}
                 </Text>
                 <TextInput
                   value={draft.whatNotToDo}
                   onChangeText={(whatNotToDo) =>
                     setDraft((prev) => ({ ...prev, whatNotToDo }))
                   }
-                  placeholder="Boundaries, out-of-scope tasks, and pitfalls to avoid"
+                  placeholder={t("engineerEditor.whatNotToDoPlaceholder")}
                   placeholderTextColor={theme.colors.foregroundMuted}
                   multiline
                   numberOfLines={3}
@@ -920,12 +977,12 @@ export function EngineerEditorModal({
           </SettingsCard>
         </SettingsSection>
 
-        <SettingsSection title="Model & Provider">
+        <SettingsSection title={t("engineerEditor.sectionModelProvider")}>
           <SettingsCard>
             <SettingsSelect
-              label="Configuration source"
+              label={t("engineerEditor.configSource")}
               value={draft.modelConfigMode}
-              options={MODEL_CONFIG_MODE_OPTIONS}
+              options={modelConfigModeOptions}
               disabled={busy}
               onValueChange={(nextMode) => {
                 setDraft((prev) => ({
@@ -937,36 +994,36 @@ export function EngineerEditorModal({
 
             {draft.modelConfigMode === "profile" ? (
               <SettingsSelect
-                label="Paseo Agent Profile"
+                label={t("common.paseoAgentProfile")}
                 hint={
                   profilesQuery.data && profilesQuery.data.length === 0
-                    ? "No Agent Profiles found on this host. Switch to Custom provider & model or create a profile in Paseo settings."
+                    ? t("engineerEditor.noProfilesHint")
                     : undefined
                 }
-                value={draft.agentProfileId || EMPTY_VALUE}
+                value={draft.agentProfileId || EMPTY_SELECT_VALUE}
                 options={profileOptions}
                 disabled={busy}
                 onValueChange={(nextId) => {
                   setDraft((prev) => ({
                     ...prev,
-                    agentProfileId: nextId === EMPTY_VALUE ? "" : nextId,
+                    agentProfileId: nextId === EMPTY_SELECT_VALUE ? "" : nextId,
                   }));
                 }}
               />
             ) : (
               <>
                 <SettingsSelect
-                  label="Provider"
+                  label={t("common.provider")}
                   hint={
                     providersQuery.data && providersQuery.data.length === 0
-                      ? "No available providers found on this host. Configure a provider in Paseo settings first."
+                      ? t("common.noProvidersHint")
                       : undefined
                   }
-                  value={draft.provider || EMPTY_VALUE}
+                  value={draft.provider || EMPTY_SELECT_VALUE}
                   options={providerOptions}
                   disabled={busy}
                   onValueChange={(nextProvider) => {
-                    const provider = nextProvider === EMPTY_VALUE ? "" : nextProvider;
+                    const provider = nextProvider === EMPTY_SELECT_VALUE ? "" : nextProvider;
                     setDraft((prev) => ({
                       ...prev,
                       provider,
@@ -980,14 +1037,14 @@ export function EngineerEditorModal({
 
                 {draft.provider ? (
                   <SettingsSelect
-                    label="Model"
-                    value={draft.model || EMPTY_VALUE}
+                    label={t("common.model")}
+                    value={draft.model || EMPTY_SELECT_VALUE}
                     options={modelOptions}
                     disabled={busy}
                     onValueChange={(nextModel) => {
                       setDraft((prev) => ({
                         ...prev,
-                        model: nextModel === EMPTY_VALUE ? "" : nextModel,
+                        model: nextModel === EMPTY_SELECT_VALUE ? "" : nextModel,
                         thinkingOptionId: "",
                       }));
                     }}
@@ -996,14 +1053,14 @@ export function EngineerEditorModal({
 
                 {draft.provider ? (
                   <SettingsSelect
-                    label="Mode"
-                    value={draft.modeId || EMPTY_VALUE}
+                    label={t("common.mode")}
+                    value={draft.modeId || EMPTY_SELECT_VALUE}
                     options={modeOptions}
                     disabled={busy}
                     onValueChange={(nextMode) => {
                       setDraft((prev) => ({
                         ...prev,
-                        modeId: nextMode === EMPTY_VALUE ? "" : nextMode,
+                        modeId: nextMode === EMPTY_SELECT_VALUE ? "" : nextMode,
                       }));
                     }}
                   />
@@ -1012,15 +1069,15 @@ export function EngineerEditorModal({
                 {draft.provider &&
                 (thinkingOptions.length > 1 || draft.thinkingOptionId.length > 0) ? (
                   <SettingsSelect
-                    label="Thinking"
-                    value={draft.thinkingOptionId || EMPTY_VALUE}
+                    label={t("common.thinking")}
+                    value={draft.thinkingOptionId || EMPTY_SELECT_VALUE}
                     options={thinkingOptions}
                     disabled={busy}
                     onValueChange={(nextThinking) => {
                       setDraft((prev) => ({
                         ...prev,
                         thinkingOptionId:
-                          nextThinking === EMPTY_VALUE ? "" : nextThinking,
+                          nextThinking === EMPTY_SELECT_VALUE ? "" : nextThinking,
                       }));
                     }}
                   />
@@ -1055,18 +1112,8 @@ export function EngineerEditorModal({
                       const currentSelect =
                         typeof rawStored === "string" && rawStored.length > 0
                           ? rawStored
-                          : EMPTY_VALUE;
-                      const selectOpts = ensureOptionPresent(
-                        [
-                          { label: "Provider default", value: EMPTY_VALUE },
-                          ...control.choices.map((choice) => ({
-                            label: choice.label,
-                            value: choice.value,
-                          })),
-                        ],
-                        currentSelect,
-                        `${currentSelect} (saved)`,
-                      );
+                          : EMPTY_SELECT_VALUE;
+                      const selectOpts = controlSelectOptionsByKey.get(control.key) ?? [];
 
                       return (
                         <SettingsSelect
@@ -1079,7 +1126,7 @@ export function EngineerEditorModal({
                           onValueChange={(nextVal) =>
                             setProviderOption(
                               control.key,
-                              nextVal === EMPTY_VALUE ? undefined : nextVal,
+                              nextVal === EMPTY_SELECT_VALUE ? undefined : nextVal,
                             )
                           }
                         />
@@ -1091,15 +1138,18 @@ export function EngineerEditorModal({
           </SettingsCard>
         </SettingsSection>
 
-        <SettingsSection title="Memory & Skills">
+        <SettingsSection title={t("engineerEditor.sectionMemorySkills")}>
           <SettingsCard>
             <CollapsibleSectionHeader
               theme={theme}
-              title="Global Memory & Skills"
+              title={t("engineerEditor.globalMemorySkillsTitle")}
               summaryLabel={globalKnowledgeSummaryLabel}
               summaryTone={globalKnowledgeSummaryTone}
+              quiet={activeGlobalKnowledgeCount === 2}
               expanded={knowledgeSectionExpanded}
-              accessibilityLabel={`Global Memory & Skills, ${globalKnowledgeSummaryLabel}`}
+              accessibilityLabel={t("engineerEditor.globalMemorySkillsA11y", {
+                summary: globalKnowledgeSummaryLabel,
+              })}
               onToggle={() => setKnowledgeSectionExpanded((prev) => !prev)}
             />
 
@@ -1111,57 +1161,41 @@ export function EngineerEditorModal({
                 ]}
               >
                 <SettingsSwitch
-                  label="Global Memory & Decisions"
-                  hint="Keep global memory.md and decisions.md across projects."
+                  label={t("common.globalMemoryLabel")}
+                  hint={t("engineerEditor.globalMemoryHint")}
                   value={globalMemoryOn}
                   disabled={busy}
-                  onValueChange={(nextVal) => {
-                    setDraft((prev) => {
-                      const next = { ...prev };
-                      if (nextVal && engineer?.globalMemoryEnabled === undefined) {
-                        delete next.globalMemoryEnabled;
-                      } else {
-                        next.globalMemoryEnabled = nextVal;
-                      }
-                      return next;
-                    });
-                  }}
+                  onValueChange={(nextVal) =>
+                    setGlobalKnowledgeFlag("globalMemoryEnabled", nextVal)
+                  }
                 />
 
                 <SettingsSwitch
-                  label="Global Skills"
-                  hint="Use this Engineer's global skills across projects."
+                  label={t("engineerEditor.globalSkillsLabel")}
+                  hint={t("engineerEditor.globalSkillsHint")}
                   value={globalSkillsOn}
                   disabled={busy}
-                  onValueChange={(nextVal) => {
-                    setDraft((prev) => {
-                      const next = { ...prev };
-                      if (nextVal && engineer?.globalSkillsEnabled === undefined) {
-                        delete next.globalSkillsEnabled;
-                      } else {
-                        next.globalSkillsEnabled = nextVal;
-                      }
-                      return next;
-                    });
-                  }}
+                  onValueChange={(nextVal) =>
+                    setGlobalKnowledgeFlag("globalSkillsEnabled", nextVal)
+                  }
                 />
 
                 {isEditing ? (
                   <SettingsAction
-                    label="Global Knowledge Files"
+                    label={t("engineerEditor.globalKnowledgeFiles")}
                     hint={
                       hasUnsavedKnowledgeToggles
-                        ? "Save to apply toggle changes."
-                        : "Open memory, decisions, skills, dreaming, and undo history."
+                        ? t("engineerEditor.globalKnowledgeHintUnsaved")
+                        : t("engineerEditor.globalKnowledgeHint")
                     }
-                    actionLabel="Manage Knowledge"
+                    actionLabel={t("common.manageKnowledge")}
                     disabled={busy}
                     onPress={() => setKnowledgeOpen(true)}
                   />
                 ) : (
                   <SettingsRow
-                    label="Global Knowledge Files"
-                    hint="Save first to manage files."
+                    label={t("engineerEditor.globalKnowledgeFiles")}
+                    hint={t("common.saveFirstHint")}
                   />
                 )}
               </View>
@@ -1176,8 +1210,8 @@ export function EngineerEditorModal({
           onRequestClose={() => setKnowledgeOpen(false)}
           hostId={hostId}
           target={globalKnowledgeTarget}
-          title={`${engineer.name} · Global Knowledge`}
-          subtitle={`@${engineer.slug} · Global scope`}
+          title={t("engineerEditor.knowledgeDialogTitle", { name: engineer.name })}
+          subtitle={t("engineerEditor.knowledgeDialogSubtitle", { slug: engineer.slug })}
           pendingToggleNotice={pendingToggleNotice}
           theme={theme}
           compact={compact}

@@ -1,8 +1,8 @@
 # Paseo Engineers
 
-Give recurring tasks to named agents in [Paseo](https://paseo.sh). Define a role once, choose a model, and give it different instructions in each project. For example, the same reviewer can check accessibility in a web app and watch for breaking changes in an API.
+Define reusable specialist Engineers with their own models and profiles, assign them to projects with local instructions and persistent memory and skills, and collaborate with them by @mention, guild, or engineers_call across workspaces. For example, the same reviewer can check accessibility in a web app and watch for breaking changes in an API.
 
-![The Engineering Team page with sample roles and guild filters](assets/engineering-team.png)
+![Designed graphic with the headline “Give each agent a name and a job”, three steps (define a role, assign to a project, call @reviewer), and a workspace mock routing an @reviewer message to the Reviewer tab](assets/hero-en.png)
 
 ## Install from GitHub
 
@@ -32,9 +32,11 @@ Start small. For a bug fix, ask a [General Developer](examples/dev-team/engineer
 
 Open **Engineering Team → Projects** and select a project. Switch on the Engineers you want, then open a row to set project instructions and choose which memory and skills it can use. Star one Engineer to make it the default for new workspaces. Choose **Save changes**.
 
-![A project roster with assignment switches and one Engineer’s settings open inline](assets/project-assignments.png)
+![Designed graphic of one Reviewer role defined once and assigned per project, with local instructions and memory and skills switches on the project roster](assets/showcase-assignments-en.png)
 
 On a phone, select a project in **New workspace** and tap **Engineer** above **What to launch**. Choose an assigned teammate or **None (standard session)**. Send a message to start the first chat with that choice. An empty workspace has no initial chat. The field appears only for projects with assigned Engineers.
+
+![Designed graphic of the phone New workspace screen with the Engineer picker, the default Reviewer selected, and the first message addressed to @reviewer](assets/showcase-mobile-en.png)
 
 In a workspace, open **Engineers** above the message box. Filter by guild, switch to an open tab, or start an Engineer without sending a message. Use the main composer for requests such as `@test-architect Check the search regression`. The workspace team panel also supports direct messages.
 
@@ -42,7 +44,7 @@ To start a teammate from an agent, use `engineers_call`. Both workspaces must be
 
 Providers that support system instructions receive the role when the tab opens. For other providers, the plugin sends the role as a follow-up to your first message. If the provider queues messages, it may answer before it receives the role.
 
-![The Engineers menu with guild filters, open tabs and Start actions](assets/engineer-switcher.png)
+![Designed graphic of workspace collaboration: an @reviewer message routed to the already-open Reviewer tab, with the reviewer reply and the assigned Engineers panel](assets/showcase-collaboration-en.png)
 
 ## How Engineers remember
 
@@ -55,9 +57,11 @@ An Engineer can maintain its own notes while it works. A new session receives th
 
 Project guidance takes precedence when the two disagree. Engineers are instructed to put uncertain cases in project memory and keep global notes reusable. You can mute global memory for a project or turn off project memory without deleting the files.
 
-Each scope has a `memory.md` for facts and a `decisions.md` for choices and their rationale. If either exceeds 200 lines or 24,000 bytes after a turn, the plugin can start a helper agent to consolidate it. Run `/dream` for the project or `/dream global` for the global scope. Review changes in the journal. The helper uses a configured model and may incur charges.
+Each scope has a `memory.md` for facts and a `decisions.md` for choices and their rationale. If either exceeds 200 lines or 24,000 bytes after a turn, the plugin can start a helper agent to consolidate it. Run `/dream` for the project or `/dream global` for the global scope. Review changes in the journal, where entries can be undone. The helper uses a configured model and may incur charges.
 
 Use `/learn` to capture a repeatable workflow as a skill. Project skills take precedence over Engineer global skills, then shared skills. Agent-created shared skills require activation under **Skills & Dreaming**. The plugin seeds an editable shared `skill-creator` once and preserves local edits. Start a fresh tab to pick up changed context.
+
+![Designed graphic of global memory and project memory side by side with project precedence, and a Skills and Dreaming history with journal entries that can be undone](assets/showcase-knowledge-en.png)
 
 ## Storage and privacy
 
@@ -101,9 +105,9 @@ Use Node.js 24 or 26 for development. Checks run locally. Run `npm ci --ignore-s
 
 ## Releases
 
-This project ships from GitHub. Keep `"private": true` in `package.json` to prevent accidental npm publication. For a tagged release, update the package version and lockfile together, then run `./bin/deploy --dry-run` on the merged main branch before `./bin/deploy`.
+This project ships from GitHub. npm publication is planned but not yet published, so install from Git for now. Keep `"private": true` in `package.json` to prevent accidental npm publication. The `files` list in `package.json` already covers `paseo-plugin.json`, `OVERVIEW.md`, and `OVERVIEW.*.md`, so the directory listing ships inside a future npm package. For a tagged release, update the package version and lockfile together, then run `./bin/deploy --dry-run` on the merged main branch before `./bin/deploy`.
 
-For each [directory submission](https://github.com/getpaseo/plugins/issues/new?template=submit-plugin.yml), use **Paseo Engineers** as the title, the [repository URL](https://github.com/MagicalWOW/paseo-plugin-engineering-team) and tested commit or tag as the source, and **Orchestration** and **Workspaces** as categories. Keep the English screenshots and [listing](OVERVIEW.md) current. [Paseo reviews each Git update](https://paseo.sh/docs/plugins/publishing) separately.
+For each [directory submission](https://github.com/getpaseo/plugins/issues/new?template=submit-plugin.yml), use **Paseo Engineers** as the title, the [repository URL](https://github.com/MagicalWOW/paseo-plugin-engineering-team) and tested commit or tag as the source, and **Orchestration** and **Workspaces** as categories. Keep the English listing ([OVERVIEW.md](OVERVIEW.md)), the Simplified Chinese listing ([OVERVIEW.zh-CN.md](OVERVIEW.zh-CN.md)), and the media current. [Paseo reviews each Git update](https://paseo.sh/docs/plugins/publishing) separately.
 
 ## License
 

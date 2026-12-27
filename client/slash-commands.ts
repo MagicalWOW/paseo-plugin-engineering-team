@@ -20,6 +20,11 @@ import {
   toSlashCommandName,
 } from "../shared/types";
 import type { TeamSyncHub } from "./host-data";
+import {
+  messages,
+  type TeamTranslator,
+  translateWithI18n,
+} from "./i18n";
 
 function getFocusedAgentId(workspaceLayout: PluginWorkspaceLayout): string | undefined {
   const state = workspaceLayout.get();
@@ -77,6 +82,8 @@ function parseTargetAndMessage(rawArgs: string): { target: string; message: stri
   };
 }
 
+const DYNAMIC_ENGINEER_HINT = messages.message("slash.dynamicEngineer.hint");
+const DYNAMIC_GUILD_HINT = messages.message("slash.dynamicGuild.hint");
 function registerSafeSlashCommand(
   client: PluginClientContext,
   contribution: Parameters<PluginClientContext["addSlashCommand"]>[0],
@@ -92,11 +99,14 @@ function registerSafeSlashCommand(
   }
 }
 
-function parseDreamScope(rawArgs: string): "project" | "global" {
+function parseDreamScope(
+  rawArgs: string,
+  t: TeamTranslator,
+): "project" | "global" {
   const trimmed = rawArgs.trim().toLowerCase();
   if (!trimmed || trimmed === "project") return "project";
   if (trimmed === "global") return "global";
-  throw new Error("Usage: /dream [project|global]");
+  throw new Error(t("slash.dream.usage"));
 }
 
 function parseLearnArgs(rawArgs: string): {
@@ -130,6 +140,7 @@ function assertEngineerAgent(
     labels?: Readonly<Record<string, string>>;
   },
   commandName: string,
+  t: TeamTranslator,
 ): void {
   const parsed = EngineerAgentMetadataSchema.safeParse(
     agent.metadata?.[ENGINEER_METADATA_KEY],
@@ -139,7 +150,7 @@ function assertEngineerAgent(
       ? agent.labels[ENGINEER_LABEL_KEY].trim()
       : "";
   if (!parsed.success && labelSlug.length === 0) {
-    throw new Error(`Run /${commandName} from an active Engineer tab.`);
+    throw new Error(t("slash.engineerTabRequired", { command: commandName }));
   }
 }
 
@@ -188,6 +199,8 @@ export function registerTeamSlashCommands(
   let syncVersion = 0;
   let disposed = false;
 
+  const t = translateWithI18n(client.i18n);
+
   const pushStatic = (cleanup: PluginCleanup | null) => {
     if (cleanup) {
       staticCleanups.push(cleanup);
@@ -198,8 +211,8 @@ export function registerTeamSlashCommands(
     registerSafeSlashCommand(client, {
       name: "engineer",
       context: "workspace",
-      description: "Start or message an Engineer (or guild)",
-      argumentHint: "<engineer> [message]",
+      description: messages.message("slash.engineer.description"),
+      argumentHint: messages.message("slash.engineer.hint"),
       async onSubmit({ workspace, workspaceLayout, args }) {
         const { target, message } = parseTargetAndMessage(args);
         if (!target) {
@@ -215,12 +228,12 @@ export function registerTeamSlashCommands(
     registerSafeSlashCommand(client, {
       name: "guild",
       context: "workspace",
-      description: "Message all active Engineers in a guild",
-      argumentHint: "<guild> <message>",
+      description: messages.message("slash.guild.description"),
+      argumentHint: messages.message("slash.guild.hint"),
       async onSubmit({ workspace, workspaceLayout, args }) {
         const { target: guild, message } = parseTargetAndMessage(args);
         if (!guild || !message) {
-          throw new Error("Usage: /guild <guild> <message>");
+          throw new Error(t("slash.guild.usage"));
         }
         const fromAgentId = getFocusedAgentId(workspaceLayout);
         const result = await client.rpc(messageGuildRpc, {
@@ -239,11 +252,11 @@ export function registerTeamSlashCommands(
     registerSafeSlashCommand(client, {
       name: "dream",
       context: "agent",
-      description: "Consolidate memory and decisions for the focused Engineer",
-      argumentHint: "[project|global]",
+      description: messages.message("slash.dream.description"),
+      argumentHint: messages.message("slash.dream.hint"),
       async onSubmit({ workspace, agent, args }) {
-        assertEngineerAgent(agent, "dream");
-        const scope = parseDreamScope(args);
+        assertEngineerAgent(agent, "dream", t);
+        const scope = parseDreamScope(args, t);
         await client.rpc(dreamStartRpc, {
           workspaceId: workspace.id,
           agentId: agent.id,
@@ -257,10 +270,10 @@ export function registerTeamSlashCommands(
     registerSafeSlashCommand(client, {
       name: "learn",
       context: "agent",
-      description: "Capture a lesson or skill in project, global, or shared scope",
-      argumentHint: "[project|global|shared] [instructions]",
+      description: messages.message("slash.learn.description"),
+      argumentHint: messages.message("slash.learn.hint"),
       async onSubmit({ workspace, agent, args }) {
-        assertEngineerAgent(agent, "learn");
+        assertEngineerAgent(agent, "learn", t);
         const { scope, instructions } = parseLearnArgs(args);
         await client.rpc(learnRpc, {
           workspaceId: workspace.id,
@@ -296,13 +309,15 @@ export function registerTeamSlashCommands(
           registered.add(commandName);
           const description = engineer.goal
             ? truncateDescription(`${engineer.name} - ${engineer.goal}`)
-            : `Start or message ${engineer.name}`;
+            : messages.message("slash.dynamicEngineer.description", {
+                name: truncateDescription(engineer.name, 48),
+              });
 
           const cleanup = registerSafeSlashCommand(client, {
             name: commandName,
             context: "workspace",
             description,
-            argumentHint: "[message]",
+            argumentHint: DYNAMIC_ENGINEER_HINT,
             async onSubmit({ workspace, workspaceLayout, args }) {
               await dispatchSlashTarget(client, workspace, workspaceLayout, slug, args.trim(), true);
             },
@@ -328,14 +343,16 @@ export function registerTeamSlashCommands(
         const cleanup = registerSafeSlashCommand(client, {
           name: commandName,
           context: "workspace",
-          description: truncateDescription(
-            `Message active Engineers in guild ${displayName}`,
-          ),
-          argumentHint: "<message>",
+          description: messages.message("slash.dynamicGuild.description", {
+            name: truncateDescription(displayName, 36),
+          }),
+          argumentHint: DYNAMIC_GUILD_HINT,
           async onSubmit({ workspace, workspaceLayout, args }) {
             const message = args.trim();
             if (!message) {
-              throw new Error(`Usage: /${commandName} <message>`);
+              throw new Error(
+                t("slash.dynamicGuild.usage", { command: commandName }),
+              );
             }
             await dispatchSlashTarget(client, workspace, workspaceLayout, guildSlug, message, false);
           },

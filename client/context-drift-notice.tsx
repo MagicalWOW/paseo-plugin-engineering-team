@@ -15,6 +15,7 @@ import {
   useStartOrMessageEngineer,
   withTeamSyncHub,
 } from "./host-data";
+import { useTeamTranslation } from "./i18n";
 import { getErrorMessage, useContextDrift } from "./knowledge-data";
 
 export function createContextDriftPill(syncHub: TeamSyncHub) {
@@ -23,6 +24,7 @@ export function createContextDriftPill(syncHub: TeamSyncHub) {
     workspaceId,
     agentId,
   }: PluginComposerPillItemProps) {
+    const { t } = useTeamTranslation();
     const toast = useToast();
     const workspaceLayout = useWorkspaceLayout(workspaceId);
     const startOrMessage = useStartOrMessageEngineer();
@@ -125,10 +127,10 @@ export function createContextDriftPill(syncHub: TeamSyncHub) {
         icon="RefreshCw"
         label={
           startOrMessage.isPending
-            ? "Starting fresh..."
-            : "Context changed · Start fresh"
+            ? t("drift.startingFresh")
+            : t("drift.label")
         }
-        title="Engineer context changed since this tab started. Start a fresh session with updated context."
+        title={t("drift.tooltip")}
         disabled={startOrMessage.isPending}
         onPress={handleStartFresh}
       />

@@ -1,22 +1,25 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import type { PluginHostProps } from "@getpaseo/plugin/client";
 import { Icon, Markdown, TextInput, useToast } from "@getpaseo/plugin/client/ui";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
-  Platform,
   Pressable,
   StyleSheet,
   Text,
   View,
 } from "react-native";
 import type {
-  DreamState,
   KnowledgeFile,
   KnowledgeItem,
   KnowledgeTarget,
   MemoryTarget,
 } from "../shared/types";
+import {
+  defaultEnglishT,
+  type TeamTranslator,
+  useTeamTranslation,
+} from "./i18n";
 import { JournalView } from "./journal-view";
 import {
   formatBytes,
@@ -35,16 +38,12 @@ import {
   useSharedSkillSetEnabled,
 } from "./knowledge-data";
 import { DiscardConfirmation, TeamDialog } from "./team-dialog";
+import { MONOSPACE_FONT, TeamErrorBanner, TeamLoadingBox } from "./team-ui";
 
 type KnowledgeSectionTab = "memory" | "skills" | "history";
 
 const ID_REGEX = /^[a-z0-9][a-z0-9_-]*$/;
-
-const MONOSPACE_FONT = Platform.select({
-  ios: "Menlo",
-  android: "monospace",
-  default: "monospace",
-});
+const EMPTY_ITEMS: readonly KnowledgeItem[] = [];
 
 type PendingNavigation =
   | { kind: "file"; file: KnowledgeFile; starterTemplate?: string }
@@ -136,62 +135,70 @@ export function assessKnowledgeDirtyState(
   };
 }
 
-export function buildKnowledgeConfirmationMessage(options: {
-  kind: PendingNavigation["kind"];
-  fileLabel: string | null;
-  editorDirty: boolean;
-  hasInlineInput: boolean;
-  canSaveBeforeProceeding: boolean;
-}): string {
-  const fileName = options.fileLabel ?? "the current file";
+export function buildKnowledgeConfirmationMessage(
+  options: {
+    kind: PendingNavigation["kind"];
+    fileLabel: string | null;
+    editorDirty: boolean;
+    hasInlineInput: boolean;
+    canSaveBeforeProceeding: boolean;
+  },
+  t: TeamTranslator = defaultEnglishT,
+): string {
+  const fileName = options.fileLabel ?? t("knowledge.currentFileFallback");
   if (options.kind === "file") {
     return options.canSaveBeforeProceeding
-      ? `You have unsaved edits in ${fileName}. Keep editing, discard your edits, or save before continuing?`
-      : `You have unsaved edits in ${fileName}. Keep editing or discard your edits to continue?`;
+      ? t("knowledge.confirmContinueWithSave", { fileName })
+      : t("knowledge.confirmContinueNoSave", { fileName });
   }
-
-  if (options.kind === "close") {
-    if (options.editorDirty && options.hasInlineInput) {
-      return `You have unsaved edits in ${fileName} and an unfinished creation input. Keep editing or discard all unsaved changes?`;
-    }
-    if (options.editorDirty) {
-      return options.canSaveBeforeProceeding
-        ? `You have unsaved edits in ${fileName}. Keep editing, discard your edits, or save before closing?`
-        : `You have unsaved edits in ${fileName}. Keep editing or discard your edits before closing?`;
-    }
-    return "You have an unfinished new topic, skill, or file name. Keep editing or discard it and close?";
-  }
-
+  const isClose = options.kind === "close";
   if (options.editorDirty && options.hasInlineInput) {
-    return `You have unsaved edits in ${fileName} and an unfinished creation input. Keep editing or discard all unsaved changes to continue?`;
+    return t(
+      isClose ? "knowledge.confirmCloseBoth" : "knowledge.confirmTabBoth",
+      { fileName },
+    );
   }
   if (options.editorDirty) {
-    return options.canSaveBeforeProceeding
-      ? `You have unsaved edits in ${fileName}. Keep editing, discard your edits, or save before continuing?`
-      : `You have unsaved edits in ${fileName}. Keep editing or discard your edits to continue?`;
+    return t(
+      isClose
+        ? options.canSaveBeforeProceeding
+          ? "knowledge.confirmCloseWithSave"
+          : "knowledge.confirmCloseNoSave"
+        : options.canSaveBeforeProceeding
+          ? "knowledge.confirmContinueWithSave"
+          : "knowledge.confirmContinueNoSave",
+      { fileName },
+    );
   }
-  return "You have an unfinished new topic, skill, or file name. Keep editing or discard it to continue?";
+  return t(
+    isClose
+      ? "knowledge.confirmCloseInlineOnly"
+      : "knowledge.confirmTabInlineOnly",
+  );
 }
 
 const CORE_MEMORY_FILES: readonly {
   file: KnowledgeFile;
   label: string;
-  hint: string;
+  hintKey:
+    | "knowledge.coreHintMemory"
+    | "knowledge.coreHintDecisions"
+    | "knowledge.coreHintArchive";
 }[] = [
   {
     file: { kind: "memory" },
     label: "memory.md",
-    hint: "Working notes",
+    hintKey: "knowledge.coreHintMemory",
   },
   {
     file: { kind: "decisions" },
     label: "decisions.md",
-    hint: "Decision log",
+    hintKey: "knowledge.coreHintDecisions",
   },
   {
     file: { kind: "archive" },
     label: "decisions-archive.md",
-    hint: "Archived decisions",
+    hintKey: "knowledge.coreHintArchive",
   },
 ];
 
@@ -212,37 +219,117 @@ function buildStarterSkillTemplate(skillId: string): string {
   return `---\nname: ${skillId}\ndescription: ""\n---\n\n# ${skillId}\n\n`;
 }
 
-function scopeDisplayLabel(scope: KnowledgeTarget["scope"]): string {
-  switch (scope) {
-    case "project":
-      return "Project Skill";
-    case "global":
-      return "Global Skill";
-    case "shared":
-      return "Team Global Skill";
-  }
-}
+const SCOPE_LABEL_KEYS = {
+  project: "knowledge.scopeProject",
+  global: "knowledge.scopeGlobal",
+  shared: "knowledge.scopeShared",
+} as const;
 
-function formatDreamStatus(dream: DreamState | null | undefined): {
-  label: string;
-  tone: "muted" | "warning" | "success" | "danger";
-} {
-  const status = dream?.status ?? "idle";
-  switch (status) {
-    case "queued":
-      return { label: "Dream queued", tone: "warning" };
-    case "running":
-      return { label: "Dreaming...", tone: "warning" };
-    case "completed":
-      return { label: "Last dream completed", tone: "success" };
-    case "failed":
-      return { label: "Last dream failed", tone: "danger" };
-    case "canceled":
-      return { label: "Dream canceled", tone: "muted" };
-    case "idle":
-    default:
-      return { label: "Idle", tone: "muted" };
-  }
+const DREAM_STATUS_META = {
+  queued: { key: "knowledge.dreamStatusQueued", tone: "warning" },
+  running: { key: "knowledge.dreamStatusRunning", tone: "warning" },
+  completed: { key: "knowledge.dreamStatusCompleted", tone: "success" },
+  failed: { key: "knowledge.dreamStatusFailed", tone: "danger" },
+  canceled: { key: "knowledge.dreamStatusCanceled", tone: "muted" },
+  idle: { key: "knowledge.dreamStatusIdle", tone: "muted" },
+} as const;
+
+function InlineCreateForm({
+  value,
+  onChangeText,
+  placeholder,
+  error,
+  submitLabel,
+  cancelLabel,
+  onCancel,
+  onSubmit,
+  theme,
+  bordered = true,
+}: {
+  value: string;
+  onChangeText(text: string): void;
+  placeholder: string;
+  error: string | null;
+  submitLabel: string;
+  cancelLabel: string;
+  onCancel(): void;
+  onSubmit(): void;
+  theme: PluginTheme;
+  bordered?: boolean;
+}) {
+  return (
+    <View
+      style={
+        bordered
+          ? [
+              styles.inlineForm,
+              {
+                backgroundColor: theme.colors.surface1,
+                borderColor: theme.colors.border,
+              },
+            ]
+          : styles.addSubfileForm
+      }
+    >
+      <TextInput
+        value={value}
+        onChangeText={onChangeText}
+        placeholder={placeholder}
+        placeholderTextColor={theme.colors.foregroundMuted}
+        autoCapitalize="none"
+        autoCorrect={false}
+        onSubmitEditing={onSubmit}
+        style={[
+          styles.inlineInput,
+          {
+            backgroundColor: theme.colors.surface0,
+            borderColor: theme.colors.border,
+            color: theme.colors.foreground,
+          },
+        ]}
+      />
+      {error ? (
+        <Text
+          style={[styles.inlineFormError, { color: theme.colors.statusDanger }]}
+        >
+          {error}
+        </Text>
+      ) : null}
+      <View style={styles.inlineFormActions}>
+        <Pressable
+          accessibilityRole="button"
+          onPress={onCancel}
+          style={[
+            styles.secondaryBtn,
+            {
+              backgroundColor: theme.colors.surface2,
+              borderColor: theme.colors.border,
+            },
+          ]}
+        >
+          <Text
+            style={[styles.secondaryBtnText, { color: theme.colors.foreground }]}
+          >
+            {cancelLabel}
+          </Text>
+        </Pressable>
+        <Pressable
+          accessibilityRole="button"
+          onPress={onSubmit}
+          style={[styles.primaryBtn, { backgroundColor: theme.colors.accent }]}
+        >
+          <Text
+            style={[
+              styles.primaryBtnText,
+              { color: theme.colors.accentForeground },
+            ]}
+          >
+            {submitLabel}
+          </Text>
+        </Pressable>
+      </View>
+    </View>
+  );
 }
 
 interface SkillGroup {
@@ -250,6 +337,532 @@ interface SkillGroup {
   skillMd: KnowledgeItem | null;
   files: KnowledgeItem[];
 }
+
+const MemorySidebar = memo(function MemorySidebar({
+  compact,
+  theme,
+  t,
+  itemsByKey,
+  topicItems,
+  selectedFileKey,
+  creatingTopic,
+  newTopicId,
+  topicInputError,
+  onToggleCreateTopic,
+  onChangeTopicId,
+  onCancelCreateTopic,
+  onCreateTopic,
+  onSelectFile,
+}: {
+  compact: boolean;
+  theme: PluginTheme;
+  t: TeamTranslator;
+  itemsByKey: ReadonlyMap<string, KnowledgeItem>;
+  topicItems: readonly KnowledgeItem[];
+  selectedFileKey: string | null;
+  creatingTopic: boolean;
+  newTopicId: string;
+  topicInputError: string | null;
+  onToggleCreateTopic(): void;
+  onChangeTopicId(text: string): void;
+  onCancelCreateTopic(): void;
+  onCreateTopic(): void;
+  onSelectFile(file: KnowledgeFile): void;
+}) {
+  return (
+    <View style={compact ? styles.sidebarCompact : styles.sidebarWide}>
+      <Text style={[styles.groupLabel, { color: theme.colors.foregroundMuted }]}>
+        {t("knowledge.coreFiles")}
+      </Text>
+      <View style={styles.fileList}>
+        {CORE_MEMORY_FILES.map((entry) => {
+          const key = knowledgeFileKey(entry.file);
+          const item = itemsByKey.get(key) ?? null;
+          const selected = selectedFileKey === key;
+
+          return (
+            <Pressable
+              key={key}
+              accessibilityRole="button"
+              onPress={() => onSelectFile(entry.file)}
+              style={[
+                styles.fileRow,
+                {
+                  backgroundColor: selected
+                    ? theme.colors.surface2
+                    : theme.colors.surface1,
+                  borderColor: selected
+                    ? theme.colors.accent
+                    : theme.colors.border,
+                },
+              ]}
+            >
+              <View style={styles.fileRowTop}>
+                <Text
+                  numberOfLines={1}
+                  style={[styles.fileRowTitle, { color: theme.colors.foreground }]}
+                >
+                  {entry.label}
+                </Text>
+                <Text
+                  style={[
+                    styles.fileRowSize,
+                    { color: theme.colors.foregroundMuted },
+                  ]}
+                >
+                  {item ? formatBytes(item.bytes) : t("knowledge.notCreated")}
+                </Text>
+              </View>
+              <Text
+                numberOfLines={1}
+                style={[styles.fileRowHint, { color: theme.colors.foregroundMuted }]}
+              >
+                {t(entry.hintKey)}
+              </Text>
+            </Pressable>
+          );
+        })}
+      </View>
+
+      <View style={styles.groupHeaderRow}>
+        <Text style={[styles.groupLabel, { color: theme.colors.foregroundMuted }]}>
+          {t("knowledge.topicsCount", { count: topicItems.length })}
+        </Text>
+        <Pressable
+          accessibilityRole="button"
+          onPress={onToggleCreateTopic}
+          style={[
+            styles.inlineAddBtn,
+            {
+              backgroundColor: theme.colors.surface1,
+              borderColor: theme.colors.border,
+            },
+          ]}
+        >
+          <Icon name="Plus" size={12} color={theme.colors.accent} />
+          <Text style={[styles.inlineAddText, { color: theme.colors.foreground }]}>
+            {t("knowledge.newTopic")}
+          </Text>
+        </Pressable>
+      </View>
+
+      {creatingTopic ? (
+        <InlineCreateForm
+          value={newTopicId}
+          onChangeText={onChangeTopicId}
+          placeholder="topic-slug"
+          error={topicInputError}
+          submitLabel={t("common.open")}
+          cancelLabel={t("common.cancel")}
+          onCancel={onCancelCreateTopic}
+          onSubmit={onCreateTopic}
+          theme={theme}
+        />
+      ) : null}
+
+      {topicItems.length === 0 ? (
+        <Text
+          style={[styles.emptyListNote, { color: theme.colors.foregroundMuted }]}
+        >
+          {t("knowledge.noTopicsYet")}
+        </Text>
+      ) : (
+        <View style={styles.fileList}>
+          {topicItems.map((item) => {
+            const key = knowledgeFileKey(item.file);
+            const selected = selectedFileKey === key;
+            return (
+              <Pressable
+                key={key}
+                accessibilityRole="button"
+                onPress={() => onSelectFile(item.file)}
+                style={[
+                  styles.fileRow,
+                  {
+                    backgroundColor: selected
+                      ? theme.colors.surface2
+                      : theme.colors.surface1,
+                    borderColor: selected
+                      ? theme.colors.accent
+                      : theme.colors.border,
+                  },
+                ]}
+              >
+                <View style={styles.fileRowTop}>
+                  <Text
+                    numberOfLines={1}
+                    style={[
+                      styles.fileRowTitle,
+                      { color: theme.colors.foreground },
+                    ]}
+                  >
+                    {formatKnowledgeFileLabel(item.file)}
+                  </Text>
+                  <Text
+                    style={[
+                      styles.fileRowSize,
+                      { color: theme.colors.foregroundMuted },
+                    ]}
+                  >
+                    {formatBytes(item.bytes)}
+                  </Text>
+                </View>
+              </Pressable>
+            );
+          })}
+        </View>
+      )}
+    </View>
+  );
+});
+
+const SkillsSidebar = memo(function SkillsSidebar({
+  compact,
+  theme,
+  t,
+  scope,
+  skillGroups,
+  selectedFileKey,
+  creatingSkill,
+  newSkillId,
+  skillInputError,
+  addingFileForSkillId,
+  newSkillFilePath,
+  skillFileInputError,
+  togglingSkillId,
+  togglePending,
+  onToggleCreateSkill,
+  onChangeSkillId,
+  onCancelCreateSkill,
+  onCreateSkill,
+  onStartAddFile,
+  onChangeSkillFilePath,
+  onCancelAddFile,
+  onCreateSkillFile,
+  onToggleSharedSkill,
+  onSelectFile,
+}: {
+  compact: boolean;
+  theme: PluginTheme;
+  t: TeamTranslator;
+  scope: KnowledgeTarget["scope"];
+  skillGroups: readonly SkillGroup[];
+  selectedFileKey: string | null;
+  creatingSkill: boolean;
+  newSkillId: string;
+  skillInputError: string | null;
+  addingFileForSkillId: string | null;
+  newSkillFilePath: string;
+  skillFileInputError: string | null;
+  togglingSkillId: string | null;
+  togglePending: boolean;
+  onToggleCreateSkill(): void;
+  onChangeSkillId(text: string): void;
+  onCancelCreateSkill(): void;
+  onCreateSkill(): void;
+  onStartAddFile(skillId: string): void;
+  onChangeSkillFilePath(text: string): void;
+  onCancelAddFile(): void;
+  onCreateSkillFile(skillId: string): void;
+  onToggleSharedSkill(group: SkillGroup): void;
+  onSelectFile(file: KnowledgeFile): void;
+}) {
+  const isShared = scope === "shared";
+  const scopeLabel = t(SCOPE_LABEL_KEYS[scope]);
+
+  return (
+    <View style={compact ? styles.sidebarCompact : styles.sidebarWide}>
+      <View style={styles.groupHeaderRow}>
+        <Text style={[styles.groupLabel, { color: theme.colors.foregroundMuted }]}>
+          {t("knowledge.skillsCount", { count: skillGroups.length })}
+        </Text>
+        <Pressable
+          accessibilityRole="button"
+          onPress={onToggleCreateSkill}
+          style={[
+            styles.inlineAddBtn,
+            {
+              backgroundColor: theme.colors.surface1,
+              borderColor: theme.colors.border,
+            },
+          ]}
+        >
+          <Icon name="Plus" size={12} color={theme.colors.accent} />
+          <Text style={[styles.inlineAddText, { color: theme.colors.foreground }]}>
+            {t("knowledge.newSkill")}
+          </Text>
+        </Pressable>
+      </View>
+
+      {creatingSkill ? (
+        <InlineCreateForm
+          value={newSkillId}
+          onChangeText={onChangeSkillId}
+          placeholder="skill-id"
+          error={skillInputError}
+          submitLabel={t("common.create")}
+          cancelLabel={t("common.cancel")}
+          onCancel={onCancelCreateSkill}
+          onSubmit={onCreateSkill}
+          theme={theme}
+        />
+      ) : null}
+
+      {skillGroups.length === 0 ? (
+        <View
+          style={[
+            styles.emptySkillBox,
+            {
+              backgroundColor: theme.colors.surface1,
+              borderColor: theme.colors.border,
+            },
+          ]}
+        >
+          <Text
+            style={[styles.emptyListNote, { color: theme.colors.foregroundMuted }]}
+          >
+            {t("knowledge.noSkillsYet")}
+          </Text>
+        </View>
+      ) : (
+        <View style={styles.skillCardsList}>
+          {skillGroups.map((group) => {
+            const isEnabled = group.skillMd?.enabled === true;
+            const isPendingApproval =
+              isShared && group.skillMd?.enabled === false;
+            const togglingThis = togglingSkillId === group.id;
+
+            return (
+              <View
+                key={group.id}
+                style={[
+                  styles.skillCard,
+                  {
+                    backgroundColor: theme.colors.surface1,
+                    borderColor: isPendingApproval
+                      ? theme.colors.statusWarning
+                      : theme.colors.border,
+                  },
+                ]}
+              >
+                <View style={styles.skillCardHeader}>
+                  <View style={styles.skillCardTitleCol}>
+                    <View style={styles.skillTitleBadges}>
+                      <Text
+                        numberOfLines={1}
+                        style={[
+                          styles.skillName,
+                          { color: theme.colors.foreground },
+                        ]}
+                      >
+                        {group.id}
+                      </Text>
+                      {isPendingApproval || (isShared && isEnabled) ? (
+                        <View
+                          style={[
+                            styles.statusBadge,
+                            {
+                              backgroundColor: theme.colors.surface2,
+                              borderColor: isPendingApproval
+                                ? theme.colors.statusWarning
+                                : theme.colors.statusSuccess,
+                            },
+                          ]}
+                        >
+                          <Text
+                            style={[
+                              styles.statusBadgeText,
+                              {
+                                color: isPendingApproval
+                                  ? theme.colors.statusWarning
+                                  : theme.colors.statusSuccess,
+                              },
+                            ]}
+                          >
+                            {isPendingApproval
+                              ? t("common.pending")
+                              : t("common.active")}
+                          </Text>
+                        </View>
+                      ) : null}
+                    </View>
+                    <Text
+                      style={[
+                        styles.skillScopeLabel,
+                        { color: theme.colors.foregroundMuted },
+                      ]}
+                    >
+                      {scopeLabel}
+                    </Text>
+                  </View>
+
+                  {isShared && group.skillMd ? (
+                    <Pressable
+                      accessibilityRole="switch"
+                      accessibilityState={{
+                        checked: isEnabled,
+                        disabled: togglingThis || togglePending,
+                      }}
+                      accessibilityLabel={
+                        isEnabled
+                          ? t("knowledge.disableSkillA11y", { id: group.id })
+                          : t("knowledge.activateSkillA11y", { id: group.id })
+                      }
+                      disabled={togglingThis || togglePending}
+                      onPress={() => onToggleSharedSkill(group)}
+                      style={[
+                        styles.activateBtn,
+                        {
+                          backgroundColor: isEnabled
+                            ? theme.colors.surface2
+                            : theme.colors.accent,
+                          borderColor: isEnabled
+                            ? theme.colors.border
+                            : theme.colors.accent,
+                          opacity: togglingThis || togglePending ? 0.6 : 1,
+                        },
+                      ]}
+                    >
+                      {togglingThis ? (
+                        <ActivityIndicator
+                          size="small"
+                          color={
+                            isEnabled
+                              ? theme.colors.foreground
+                              : theme.colors.accentForeground
+                          }
+                        />
+                      ) : null}
+                      <Text
+                        style={[
+                          styles.activateBtnText,
+                          {
+                            color: isEnabled
+                              ? theme.colors.foreground
+                              : theme.colors.accentForeground,
+                          },
+                        ]}
+                      >
+                        {isEnabled
+                          ? t("knowledge.disable")
+                          : t("knowledge.activate")}
+                      </Text>
+                    </Pressable>
+                  ) : null}
+                </View>
+
+                {group.skillMd?.description ? (
+                  <Text
+                    numberOfLines={2}
+                    style={[
+                      styles.skillDescription,
+                      { color: theme.colors.foregroundMuted },
+                    ]}
+                  >
+                    {group.skillMd.description}
+                  </Text>
+                ) : null}
+
+                <View style={styles.skillFilesTree}>
+                  {group.files.map((item) => {
+                    if (item.file.kind !== "skill") return null;
+                    const key = knowledgeFileKey(item.file);
+                    const selected = selectedFileKey === key;
+                    return (
+                      <Pressable
+                        key={key}
+                        accessibilityRole="button"
+                        onPress={() => onSelectFile(item.file)}
+                        style={[
+                          styles.treeFileRow,
+                          {
+                            backgroundColor: selected
+                              ? theme.colors.surface2
+                              : theme.colors.surface0,
+                            borderColor: selected
+                              ? theme.colors.accent
+                              : theme.colors.border,
+                          },
+                        ]}
+                      >
+                        <Icon
+                          name={
+                            item.file.path === "SKILL.md"
+                              ? "BookOpen"
+                              : "FileText"
+                          }
+                          size={12}
+                          color={
+                            selected
+                              ? theme.colors.accent
+                              : theme.colors.foregroundMuted
+                          }
+                        />
+                        <Text
+                          numberOfLines={1}
+                          ellipsizeMode="middle"
+                          style={[
+                            styles.treeFilePath,
+                            { color: theme.colors.foreground },
+                          ]}
+                        >
+                          {item.file.path}
+                        </Text>
+                        <Text
+                          style={[
+                            styles.fileRowSize,
+                            { color: theme.colors.foregroundMuted },
+                          ]}
+                        >
+                          {formatBytes(item.bytes)}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+
+                {addingFileForSkillId === group.id ? (
+                  <InlineCreateForm
+                    value={newSkillFilePath}
+                    onChangeText={onChangeSkillFilePath}
+                    placeholder="references/guide.md"
+                    error={skillFileInputError}
+                    submitLabel={t("common.add")}
+                    cancelLabel={t("common.cancel")}
+                    onCancel={onCancelAddFile}
+                    onSubmit={() => onCreateSkillFile(group.id)}
+                    theme={theme}
+                    bordered={false}
+                  />
+                ) : (
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => onStartAddFile(group.id)}
+                    style={styles.addFileLink}
+                  >
+                    <Icon
+                      name="Plus"
+                      size={11}
+                      color={theme.colors.foregroundMuted}
+                    />
+                    <Text
+                      style={[
+                        styles.addFileLinkText,
+                        { color: theme.colors.foregroundMuted },
+                      ]}
+                    >
+                      {t("knowledge.addSupportingFile")}
+                    </Text>
+                  </Pressable>
+                )}
+              </View>
+            );
+          })}
+        </View>
+      )}
+    </View>
+  );
+});
 
 export interface KnowledgeManagerDialogOptions {
   open: boolean;
@@ -281,12 +894,14 @@ export function KnowledgeManager({
   compact,
   active = true,
 }: KnowledgeManagerProps) {
+  const { t } = useTeamTranslation();
   const toast = useToast();
+  const targetSig = knowledgeTargetSignature(hostId, target);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: targetSig captures all normalized target fields
   const normalizedTarget = useMemo(
     () => (target ? normalizeKnowledgeTarget(target) : null),
-    [target],
+    [targetSig],
   );
-  const targetSig = knowledgeTargetSignature(hostId, normalizedTarget);
   const hasMemoryTab =
     normalizedTarget !== null && normalizedTarget.scope !== "shared";
   const effectiveActive = dialog ? dialog.open && active : active;
@@ -296,10 +911,9 @@ export function KnowledgeManager({
     normalizedTarget?.scope === "shared" ? "skills" : "memory",
   );
   const [selectedFile, setSelectedFile] = useState<KnowledgeFile | null>(null);
-  const [stagedTemplateForKey, setStagedTemplateForKey] = useState<{
-    key: string;
-    text: string;
-  } | null>(null);
+  const [stagedTemplateKey, setStagedTemplateKey] = useState<string | null>(
+    null,
+  );
   const [editorText, setEditorText] = useState("");
   const [loadedText, setLoadedText] = useState("");
   const [loadedRevision, setLoadedRevision] = useState<string | null>(null);
@@ -360,9 +974,7 @@ export function KnowledgeManager({
   const dreamStart = useDreamStart();
 
   const hasStagedTemplate =
-    selectedFileKey !== null &&
-    stagedTemplateForKey !== null &&
-    stagedTemplateForKey.key === selectedFileKey;
+    selectedFileKey !== null && stagedTemplateKey === selectedFileKey;
   const editorBusy = writeMutation.isPending || deleteMutation.isPending;
   const readFailed = Boolean(readQuery.error);
   const dirtyState = assessKnowledgeDirtyState({
@@ -399,28 +1011,9 @@ export function KnowledgeManager({
 
   // Reset all view/editor state when switching targets or host.
   useEffect(() => {
-    lastSyncedReadDataRef.current = undefined;
     setActiveTab(normalizedTarget?.scope === "shared" ? "skills" : "memory");
-    setSelectedFile(null);
-    setStagedTemplateForKey(null);
-    setEditorText("");
-    setLoadedText("");
-    setLoadedRevision(null);
-    setPreviewMode(false);
-    setEditorError(null);
-    setEditorConflict(false);
-    setRemoteUpdatedWhileDirty(false);
-    setConfirmingDelete(false);
-    setPendingNavigation(null);
-    setCreatingTopic(false);
-    setNewTopicId("");
-    setTopicInputError(null);
-    setCreatingSkill(false);
-    setNewSkillId("");
-    setSkillInputError(null);
-    setAddingFileForSkillId(null);
-    setNewSkillFilePath("");
-    setSkillFileInputError(null);
+    clearSelectedEditorState();
+    clearInlineCreationForms();
     setSkillToggleError(null);
     setTogglingSkillId(null);
     setDreamError(null);
@@ -480,46 +1073,39 @@ export function KnowledgeManager({
     }
   }, [editorDirty, loadedRevision, readQuery.data, selectedFile]);
 
-  const items = listQuery.data?.items ?? [];
+  const items = listQuery.data?.items ?? EMPTY_ITEMS;
 
-  const itemsByKey = useMemo(() => {
-    const map = new Map<string, KnowledgeItem>();
-    for (const item of items) {
-      map.set(knowledgeFileKey(item.file), item);
-    }
-    return map;
-  }, [items]);
-
-  const topicItems = useMemo(
-    () =>
-      items
-        .filter((item) => item.file.kind === "topic")
-        .sort((a, b) =>
-          a.file.kind === "topic" && b.file.kind === "topic"
-            ? a.file.id.localeCompare(b.file.id)
-            : 0,
-        ),
-    [items],
-  );
-
-  const skillGroups = useMemo<SkillGroup[]>(() => {
+  const { itemsByKey, topicItems, skillGroups } = useMemo(() => {
+    const byKey = new Map<string, KnowledgeItem>();
+    const topics: KnowledgeItem[] = [];
     const grouped = new Map<string, SkillGroup>();
+
     for (const item of items) {
-      if (item.file.kind !== "skill") continue;
-      let group = grouped.get(item.file.id);
-      if (!group) {
-        group = { id: item.file.id, skillMd: null, files: [] };
-        grouped.set(item.file.id, group);
-      }
-      group.files.push(item);
-      if (item.file.path === "SKILL.md") {
-        group.skillMd = item;
+      byKey.set(knowledgeFileKey(item.file), item);
+      if (item.file.kind === "topic") {
+        topics.push(item);
+      } else if (item.file.kind === "skill") {
+        let group = grouped.get(item.file.id);
+        if (!group) {
+          group = { id: item.file.id, skillMd: null, files: [] };
+          grouped.set(item.file.id, group);
+        }
+        group.files.push(item);
+        if (item.file.path === "SKILL.md") {
+          group.skillMd = item;
+        }
       }
     }
-    const list = Array.from(grouped.values()).sort((a, b) =>
+
+    topics.sort((a, b) =>
+      a.file.kind === "topic" && b.file.kind === "topic"
+        ? a.file.id.localeCompare(b.file.id)
+        : 0,
+    );
+    const skills = Array.from(grouped.values()).sort((a, b) =>
       a.id.localeCompare(b.id),
     );
-    for (const group of list) {
+    for (const group of skills) {
       group.files.sort((a, b) => {
         if (a.file.kind !== "skill" || b.file.kind !== "skill") return 0;
         if (a.file.path === "SKILL.md") return -1;
@@ -527,7 +1113,8 @@ export function KnowledgeManager({
         return a.file.path.localeCompare(b.file.path);
       });
     }
-    return list;
+
+    return { itemsByKey: byKey, topicItems: topics, skillGroups: skills };
   }, [items]);
 
   const savedMemoryEnabled = listQuery.data?.memoryEnabled === true;
@@ -535,7 +1122,7 @@ export function KnowledgeManager({
   const dreamState = listQuery.data?.dream ?? null;
   const dreamBusy =
     dreamState?.status === "queued" || dreamState?.status === "running";
-  const dreamStatusMeta = formatDreamStatus(dreamState);
+  const dreamSpec = DREAM_STATUS_META[dreamState?.status ?? "idle"];
 
   function clearInlineCreationForms() {
     setCreatingTopic(false);
@@ -553,9 +1140,7 @@ export function KnowledgeManager({
     const key = knowledgeFileKey(file);
     lastSyncedReadDataRef.current = undefined;
     setSelectedFile(file);
-    setStagedTemplateForKey(
-      starterTemplate !== undefined ? { key, text: starterTemplate } : null,
-    );
+    setStagedTemplateKey(starterTemplate !== undefined ? key : null);
     setEditorText(starterTemplate ?? "");
     setLoadedText("");
     setLoadedRevision(null);
@@ -570,7 +1155,7 @@ export function KnowledgeManager({
   function clearSelectedEditorState() {
     lastSyncedReadDataRef.current = undefined;
     setSelectedFile(null);
-    setStagedTemplateForKey(null);
+    setStagedTemplateKey(null);
     setEditorText("");
     setLoadedText("");
     setLoadedRevision(null);
@@ -658,7 +1243,7 @@ export function KnowledgeManager({
     const clean = newTopicId.trim().toLowerCase();
     if (!clean || !ID_REGEX.test(clean)) {
       setTopicInputError(
-        "Use lowercase letters, numbers, hyphens, or underscores (e.g. architecture).",
+        t("knowledge.invalidSlugId", { example: "architecture" }),
       );
       return;
     }
@@ -674,7 +1259,7 @@ export function KnowledgeManager({
     const clean = newSkillId.trim().toLowerCase();
     if (!clean || !ID_REGEX.test(clean)) {
       setSkillInputError(
-        "Use lowercase letters, numbers, hyphens, or underscores (e.g. code-review).",
+        t("knowledge.invalidSlugId", { example: "code-review" }),
       );
       return;
     }
@@ -689,9 +1274,7 @@ export function KnowledgeManager({
   function handleCreateSkillFile(skillId: string) {
     const validPath = validateSkillFilePath(newSkillFilePath);
     if (!validPath) {
-      setSkillFileInputError(
-        "Enter a relative path like references/guide.md or scripts/helper.sh (no .. or leading /).",
-      );
+      setSkillFileInputError(t("knowledge.invalidSkillFilePath"));
       return;
     }
     const file: KnowledgeFile = { kind: "skill", id: skillId, path: validPath };
@@ -734,12 +1317,17 @@ export function KnowledgeManager({
       lastSyncedReadDataRef.current = latestReadDataRef.current;
       setLoadedText(savedText);
       setLoadedRevision(result.revision);
-      setStagedTemplateForKey(null);
+      setStagedTemplateKey(null);
       setRemoteUpdatedWhileDirty(false);
       setConfirmingDelete(false);
-      toast.show(`Saved ${formatKnowledgeFileLabel(selectedFile)}`, {
-        variant: "success",
-      });
+      toast.show(
+        t("knowledge.savedFileToast", {
+          file: formatKnowledgeFileLabel(selectedFile),
+        }),
+        {
+          variant: "success",
+        },
+      );
       return true;
     } catch (error) {
       if (
@@ -753,7 +1341,9 @@ export function KnowledgeManager({
         // Keep unsaved text intact in the editor on CONFLICT.
         setEditorConflict(true);
         setEditorError(
-          `Conflict: ${formatKnowledgeFileLabel(selectedFile)} changed since you opened it. Your edits are still in the editor - copy anything you need, then reload the latest version.`,
+          t("knowledge.saveConflictError", {
+            file: formatKnowledgeFileLabel(selectedFile),
+          }),
         );
       } else {
         setEditorError(message);
@@ -793,18 +1383,11 @@ export function KnowledgeManager({
       ) {
         return;
       }
-      lastSyncedReadDataRef.current = undefined;
-      setConfirmingDelete(false);
-      setStagedTemplateForKey(null);
-      setPendingNavigation(null);
-      setSelectedFile(null);
-      setEditorText("");
-      setLoadedText("");
-      setLoadedRevision(null);
+      clearSelectedEditorState();
       toast.show(
         deletingWholeSkill
-          ? `Deleted skill ${selectedFile.id}`
-          : `Deleted ${label}`,
+          ? t("knowledge.deletedSkillToast", { id: selectedFile.id })
+          : t("knowledge.deletedFileToast", { file: label }),
         { variant: "success" },
       );
     } catch (error) {
@@ -817,9 +1400,7 @@ export function KnowledgeManager({
       const message = getErrorMessage(error);
       if (isConflictError(error)) {
         setEditorConflict(true);
-        setEditorError(
-          `Conflict while deleting ${label}: the file changed on disk. Reload the latest version before deleting.`,
-        );
+        setEditorError(t("knowledge.deleteConflictError", { file: label }));
       } else {
         setEditorError(message);
       }
@@ -834,7 +1415,7 @@ export function KnowledgeManager({
     setEditorError(null);
     setEditorConflict(false);
     setRemoteUpdatedWhileDirty(false);
-    setStagedTemplateForKey(null);
+    setStagedTemplateKey(null);
     setPendingNavigation(null);
     const result = await refetchRead();
     if (
@@ -870,8 +1451,8 @@ export function KnowledgeManager({
       if (targetSigRef.current !== capturedSig) return;
       toast.show(
         nextEnabled
-          ? `Activated team skill ${group.id}`
-          : `Disabled team skill ${group.id}`,
+          ? t("knowledge.activatedTeamSkillToast", { id: group.id })
+          : t("knowledge.disabledTeamSkillToast", { id: group.id }),
         { variant: "success" },
       );
     } catch (error) {
@@ -879,7 +1460,7 @@ export function KnowledgeManager({
       const message = getErrorMessage(error);
       if (isConflictError(error)) {
         setSkillToggleError(
-          `Conflict updating ${group.id}: SKILL.md changed on disk. Refreshed latest revisions - try again.`,
+          t("knowledge.toggleSkillConflictError", { id: group.id }),
         );
         void refetchList();
       } else {
@@ -909,7 +1490,7 @@ export function KnowledgeManager({
     try {
       await dreamStart.mutateAsync({ hostId, target: memoryTarget });
       if (targetSigRef.current !== capturedSig) return;
-      toast.show("Dreaming started", { variant: "success" });
+      toast.show(t("knowledge.dreamStartedToast"), { variant: "success" });
     } catch (error) {
       if (targetSigRef.current !== capturedSig) return;
       const message = getErrorMessage(error);
@@ -932,17 +1513,93 @@ export function KnowledgeManager({
     selectedFileLabel?.toLowerCase().endsWith(".md"),
   );
 
-  const tabs: readonly { id: KnowledgeSectionTab; label: string; icon: string }[] =
-    hasMemoryTab
-      ? [
-          { id: "memory", label: "Memory & Decisions", icon: "Brain" },
-          { id: "skills", label: `Skills (${skillGroups.length})`, icon: "BookOpen" },
-          { id: "history", label: "History", icon: "History" },
-        ]
-      : [
-          { id: "skills", label: `Skills (${skillGroups.length})`, icon: "BookOpen" },
-          { id: "history", label: "History", icon: "History" },
-        ];
+  const tabs: readonly { id: KnowledgeSectionTab; label: string; icon: string }[] = [
+    ...(hasMemoryTab
+      ? [{ id: "memory" as const, label: t("knowledge.tabMemory"), icon: "Brain" }]
+      : []),
+    {
+      id: "skills",
+      label: t("knowledge.skillsCount", { count: skillGroups.length }),
+      icon: "BookOpen",
+    },
+    { id: "history", label: t("knowledge.tabHistory"), icon: "History" },
+  ];
+
+  // Stable sidebar callbacks so typing in editorText never re-renders the memoized sidebars.
+  const actionsRef = useRef({
+    selectFile,
+    handleCreateTopic,
+    handleCreateSkill,
+    handleCreateSkillFile,
+    handleToggleSharedSkill,
+  });
+  actionsRef.current = {
+    selectFile,
+    handleCreateTopic,
+    handleCreateSkill,
+    handleCreateSkillFile,
+    handleToggleSharedSkill,
+  };
+  const onSelectFileStable = useCallback(
+    (file: KnowledgeFile) => actionsRef.current.selectFile(file),
+    [],
+  );
+  const onToggleCreateTopic = useCallback(() => {
+    setCreatingTopic((prev) => !prev);
+    setTopicInputError(null);
+  }, []);
+  const onChangeTopicId = useCallback((text: string) => {
+    setNewTopicId(text);
+    setTopicInputError(null);
+  }, []);
+  const onCancelCreateTopic = useCallback(() => {
+    setCreatingTopic(false);
+    setNewTopicId("");
+    setTopicInputError(null);
+  }, []);
+  const onCreateTopicStable = useCallback(
+    () => actionsRef.current.handleCreateTopic(),
+    [],
+  );
+  const onToggleCreateSkill = useCallback(() => {
+    setCreatingSkill((prev) => !prev);
+    setSkillInputError(null);
+  }, []);
+  const onChangeSkillId = useCallback((text: string) => {
+    setNewSkillId(text);
+    setSkillInputError(null);
+  }, []);
+  const onCancelCreateSkill = useCallback(() => {
+    setCreatingSkill(false);
+    setNewSkillId("");
+    setSkillInputError(null);
+  }, []);
+  const onCreateSkillStable = useCallback(
+    () => actionsRef.current.handleCreateSkill(),
+    [],
+  );
+  const onStartAddFile = useCallback((skillId: string) => {
+    setAddingFileForSkillId(skillId);
+    setNewSkillFilePath("");
+    setSkillFileInputError(null);
+  }, []);
+  const onChangeSkillFilePath = useCallback((text: string) => {
+    setNewSkillFilePath(text);
+    setSkillFileInputError(null);
+  }, []);
+  const onCancelAddFile = useCallback(() => {
+    setAddingFileForSkillId(null);
+    setNewSkillFilePath("");
+    setSkillFileInputError(null);
+  }, []);
+  const onCreateSkillFileStable = useCallback(
+    (skillId: string) => actionsRef.current.handleCreateSkillFile(skillId),
+    [],
+  );
+  const onToggleSharedSkillStable = useCallback(
+    (group: SkillGroup) => void actionsRef.current.handleToggleSharedSkill(group),
+    [],
+  );
 
   const editorPanel = selectedFile ? (
     <View
@@ -967,12 +1624,14 @@ export function KnowledgeManager({
             style={[styles.editorMeta, { color: theme.colors.foregroundMuted }]}
           >
             {fileExistsOnDisk
-              ? `${formatBytes(selectedFileItem?.bytes ?? editorText.length)}${editorDirty ? " · Unsaved changes" : ""}`
+              ? `${formatBytes(selectedFileItem?.bytes ?? editorText.length)}${
+                  editorDirty ? ` · ${t("common.unsavedChanges")}` : ""
+                }`
               : normalizedTarget?.scope === "shared" &&
                   selectedFile.kind === "skill" &&
                   selectedFile.path === "SKILL.md"
-                ? "New skill · active on save"
-                : "New file"}
+                ? t("knowledge.newSkillActiveOnSave")
+                : t("knowledge.newFile")}
           </Text>
         </View>
 
@@ -997,14 +1656,14 @@ export function KnowledgeManager({
               <Text
                 style={[styles.secondaryBtnText, { color: theme.colors.foreground }]}
               >
-                {previewMode ? "Edit" : "Preview"}
+                {previewMode ? t("common.edit") : t("common.preview")}
               </Text>
             </Pressable>
           ) : null}
 
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="Reload file"
+            accessibilityLabel={t("knowledge.reloadFileA11y")}
             disabled={editorBusy || readQuery.isFetching}
             onPress={() => void handleReloadSelectedFile()}
             style={[
@@ -1021,7 +1680,9 @@ export function KnowledgeManager({
           {fileExistsOnDisk ? (
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel={`Delete ${selectedFileLabel}`}
+              accessibilityLabel={t("knowledge.deleteFileA11y", {
+                file: selectedFileLabel ?? "",
+              })}
               disabled={editorBusy || readQuery.isLoading || readFailed}
               onPress={() => setConfirmingDelete(true)}
               style={[
@@ -1063,81 +1724,30 @@ export function KnowledgeManager({
                 { color: theme.colors.accentForeground },
               ]}
             >
-              Save
+              {t("common.save")}
             </Text>
           </Pressable>
         </View>
       </View>
 
       {remoteUpdatedWhileDirty && !editorConflict ? (
-        <View
-          style={[
-            styles.banner,
-            {
-              backgroundColor: theme.colors.surface2,
-              borderColor: theme.colors.statusWarning,
-            },
-          ]}
-        >
-          <Icon name="AlertTriangle" size={14} color={theme.colors.statusWarning} />
-          <Text style={[styles.bannerText, { color: theme.colors.foreground }]}>
-            This file was updated while you were editing. Saving will check for
-            conflicts, or reload to view the latest content.
-          </Text>
-          <Pressable
-            accessibilityRole="button"
-            onPress={() => void handleReloadSelectedFile()}
-            style={[
-              styles.secondaryBtn,
-              {
-                backgroundColor: theme.colors.surface0,
-                borderColor: theme.colors.border,
-              },
-            ]}
-          >
-            <Text
-              style={[styles.secondaryBtnText, { color: theme.colors.foreground }]}
-            >
-              Reload
-            </Text>
-          </Pressable>
-        </View>
+        <TeamErrorBanner
+          theme={theme}
+          tone="warning"
+          message={t("knowledge.remoteUpdatedNotice")}
+          actionLabel={t("common.reload")}
+          onAction={() => void handleReloadSelectedFile()}
+        />
       ) : null}
 
       {editorError ? (
-        <View
-          style={[
-            styles.banner,
-            {
-              backgroundColor: theme.colors.surface2,
-              borderColor: theme.colors.statusDanger,
-            },
-          ]}
-        >
-          <Icon name="AlertTriangle" size={14} color={theme.colors.statusDanger} />
-          <Text style={[styles.bannerText, { color: theme.colors.statusDanger }]}>
-            {editorError}
-          </Text>
-          {editorConflict ? (
-            <Pressable
-              accessibilityRole="button"
-              onPress={() => void handleReloadSelectedFile()}
-              style={[
-                styles.secondaryBtn,
-                {
-                  backgroundColor: theme.colors.surface0,
-                  borderColor: theme.colors.border,
-                },
-              ]}
-            >
-              <Text
-                style={[styles.secondaryBtnText, { color: theme.colors.foreground }]}
-              >
-                Reload latest
-              </Text>
-            </Pressable>
-          ) : null}
-        </View>
+        <TeamErrorBanner
+          theme={theme}
+          message={editorError}
+          icon="AlertTriangle"
+          actionLabel={editorConflict ? t("knowledge.reloadLatest") : undefined}
+          onAction={editorConflict ? () => void handleReloadSelectedFile() : undefined}
+        />
       ) : null}
 
       {confirmingDelete ? (
@@ -1152,8 +1762,8 @@ export function KnowledgeManager({
         >
           <Text style={[styles.confirmText, { color: theme.colors.foreground }]}>
             {isDeletingWholeSkill
-              ? `Deleting SKILL.md will permanently remove the entire "${selectedFile.id}" skill and all its supporting files. Continue?`
-              : `Delete ${selectedFileLabel}?`}
+              ? t("knowledge.confirmDeleteWholeSkill", { id: selectedFile.id })
+              : t("knowledge.confirmDeleteFile", { file: selectedFileLabel ?? "" })}
           </Text>
           <View style={styles.confirmActions}>
             <Pressable
@@ -1171,7 +1781,7 @@ export function KnowledgeManager({
               <Text
                 style={[styles.secondaryBtnText, { color: theme.colors.foreground }]}
               >
-                Cancel
+                {t("common.cancel")}
               </Text>
             </Pressable>
             <Pressable
@@ -1200,7 +1810,9 @@ export function KnowledgeManager({
                   { color: theme.colors.accentForeground },
                 ]}
               >
-                {isDeletingWholeSkill ? "Delete skill" : "Delete"}
+                {isDeletingWholeSkill
+                  ? t("knowledge.deleteSkillButton")
+                  : t("common.delete")}
               </Text>
             </Pressable>
           </View>
@@ -1208,26 +1820,14 @@ export function KnowledgeManager({
       ) : null}
 
       {readQuery.isLoading ? (
-        <View style={styles.centerBox}>
-          <ActivityIndicator size="small" color={theme.colors.accent} />
-          <Text style={[styles.mutedText, { color: theme.colors.foregroundMuted }]}>
-            Loading file...
-          </Text>
-        </View>
+        <TeamLoadingBox theme={theme} label={t("knowledge.loadingFile")} />
       ) : readQuery.error ? (
-        <View
-          style={[
-            styles.banner,
-            {
-              backgroundColor: theme.colors.surface2,
-              borderColor: theme.colors.statusDanger,
-            },
-          ]}
-        >
-          <Text style={[styles.bannerText, { color: theme.colors.statusDanger }]}>
-            Could not read file: {getErrorMessage(readQuery.error)}
-          </Text>
-        </View>
+        <TeamErrorBanner
+          theme={theme}
+          message={t("knowledge.readFileError", {
+            error: getErrorMessage(readQuery.error),
+          })}
+        />
       ) : previewMode && isMarkdownFile ? (
         <View
           style={[
@@ -1242,7 +1842,7 @@ export function KnowledgeManager({
             <Markdown>{editorText}</Markdown>
           ) : (
             <Text style={[styles.mutedText, { color: theme.colors.foregroundMuted }]}>
-              Empty file.
+              {t("knowledge.emptyFile")}
             </Text>
           )}
         </View>
@@ -1255,7 +1855,9 @@ export function KnowledgeManager({
               setEditorError(null);
             }
           }}
-          placeholder={`Write contents for ${selectedFileLabel}...`}
+          placeholder={t("knowledge.editorPlaceholder", {
+            file: selectedFileLabel ?? "",
+          })}
           placeholderTextColor={theme.colors.foregroundMuted}
           multiline
           numberOfLines={14}
@@ -1283,7 +1885,7 @@ export function KnowledgeManager({
     >
       <Icon name="FileText" size={20} color={theme.colors.foregroundMuted} />
       <Text style={[styles.emptyTitle, { color: theme.colors.foregroundMuted }]}>
-        Select a file
+        {t("knowledge.selectAFile")}
       </Text>
     </View>
   );
@@ -1291,20 +1893,23 @@ export function KnowledgeManager({
   const pendingConfirmation =
     isPendingNavigationActive && pendingNavigation ? (
       <DiscardConfirmation
-        message={buildKnowledgeConfirmationMessage({
-          kind: pendingNavigation.kind,
-          fileLabel: selectedFileLabel,
-          editorDirty: dirtyState.editorDirty,
-          hasInlineInput: dirtyState.hasInlineInput,
-          canSaveBeforeProceeding: dirtyState.canSaveBeforeProceeding,
-        })}
+        message={buildKnowledgeConfirmationMessage(
+          {
+            kind: pendingNavigation.kind,
+            fileLabel: selectedFileLabel,
+            editorDirty: dirtyState.editorDirty,
+            hasInlineInput: dirtyState.hasInlineInput,
+            canSaveBeforeProceeding: dirtyState.canSaveBeforeProceeding,
+          },
+          t,
+        )}
         theme={theme}
         compact={compact}
         busy={editorBusy}
         saveLabel={
           pendingNavigation.kind === "close"
-            ? "Save & close"
-            : "Save & continue"
+            ? t("dialog.saveAndClose")
+            : t("dialog.saveAndContinue")
         }
         onKeepEditing={() => setPendingNavigation(null)}
         onDiscard={() => executePendingNavigation(pendingNavigation)}
@@ -1328,27 +1933,17 @@ export function KnowledgeManager({
     >
       <Icon name="Info" size={18} color={theme.colors.accent} />
       <Text style={[styles.unsavedText, { color: theme.colors.foreground }]}>
-        {unsavedHint ??
-          "Save this record first before managing memory, decisions, skills, and history."}
+        {unsavedHint ?? t("knowledge.unsavedRecordHint")}
       </Text>
     </View>
   ) : (
     <View style={styles.root}>
       {pendingToggleNotice ? (
-        <View
-          style={[
-            styles.banner,
-            {
-              backgroundColor: theme.colors.surface1,
-              borderColor: theme.colors.border,
-            },
-          ]}
-        >
-          <Icon name="Info" size={14} color={theme.colors.accent} />
-          <Text style={[styles.bannerText, { color: theme.colors.foregroundMuted }]}>
-            {pendingToggleNotice}
-          </Text>
-        </View>
+        <TeamErrorBanner
+          theme={theme}
+          tone="muted"
+          message={pendingToggleNotice}
+        />
       ) : null}
 
       {!dialog && pendingConfirmation ? pendingConfirmation : null}
@@ -1412,7 +2007,7 @@ export function KnowledgeManager({
         {activeTab !== "history" ? (
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="Refresh knowledge files"
+            accessibilityLabel={t("knowledge.refreshKnowledgeFiles")}
             disabled={listQuery.isFetching}
             onPress={() => void listQuery.refetch()}
             style={[
@@ -1434,20 +2029,13 @@ export function KnowledgeManager({
       </View>
 
       {listQuery.error && activeTab !== "history" ? (
-        <View
-          style={[
-            styles.banner,
-            {
-              backgroundColor: theme.colors.surface1,
-              borderColor: theme.colors.statusDanger,
-            },
-          ]}
-        >
-          <Icon name="AlertTriangle" size={14} color={theme.colors.statusDanger} />
-          <Text style={[styles.bannerText, { color: theme.colors.statusDanger }]}>
-            Could not load knowledge files: {getErrorMessage(listQuery.error)}
-          </Text>
-        </View>
+        <TeamErrorBanner
+          theme={theme}
+          icon="AlertTriangle"
+          message={t("knowledge.loadKnowledgeError", {
+            error: getErrorMessage(listQuery.error),
+          })}
+        />
       ) : null}
 
       {activeTab === "history" ? (
@@ -1461,20 +2049,12 @@ export function KnowledgeManager({
       ) : activeTab === "memory" && hasMemoryTab ? (
         <View style={styles.sectionStack}>
           {listQuery.data && !savedMemoryEnabled ? (
-            <View
-              style={[
-                styles.banner,
-                {
-                  backgroundColor: theme.colors.surface1,
-                  borderColor: theme.colors.statusWarning,
-                },
-              ]}
-            >
-              <Icon name="Info" size={15} color={theme.colors.statusWarning} />
-              <Text style={[styles.bannerText, { color: theme.colors.foreground }]}>
-                Memory & Decisions is off. Files stay editable here.
-              </Text>
-            </View>
+            <TeamErrorBanner
+              theme={theme}
+              tone="warning"
+              icon="Info"
+              message={t("knowledge.memoryOffNotice")}
+            />
           ) : null}
 
           <View
@@ -1496,11 +2076,11 @@ export function KnowledgeManager({
                     name="Sparkles"
                     size={14}
                     color={
-                      dreamStatusMeta.tone === "danger"
+                      dreamSpec.tone === "danger"
                         ? theme.colors.statusDanger
-                        : dreamStatusMeta.tone === "success"
+                        : dreamSpec.tone === "success"
                           ? theme.colors.statusSuccess
-                          : dreamStatusMeta.tone === "warning"
+                          : dreamSpec.tone === "warning"
                             ? theme.colors.statusWarning
                             : theme.colors.accent
                     }
@@ -1509,7 +2089,7 @@ export function KnowledgeManager({
                 <Text
                   style={[styles.dreamStatusText, { color: theme.colors.foreground }]}
                 >
-                  Dreaming: {dreamStatusMeta.label}
+                  {t("knowledge.dreamingStatusLine", { status: t(dreamSpec.key) })}
                 </Text>
               </View>
               {dreamState?.error || dreamError ? (
@@ -1523,7 +2103,7 @@ export function KnowledgeManager({
 
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel="Dream now"
+              accessibilityLabel={t("knowledge.dreamNow")}
               disabled={!savedMemoryEnabled || dreamBusy || dreamStart.isPending}
               onPress={() => void handleDreamNow()}
               style={[
@@ -1555,18 +2135,13 @@ export function KnowledgeManager({
                   { color: theme.colors.accentForeground },
                 ]}
               >
-                {dreamBusy ? "Dreaming..." : "Dream now"}
+                {dreamBusy ? t("knowledge.dreamStatusRunning") : t("knowledge.dreamNow")}
               </Text>
             </Pressable>
           </View>
 
           {listQuery.isLoading ? (
-            <View style={styles.centerBox}>
-              <ActivityIndicator size="small" color={theme.colors.accent} />
-              <Text style={[styles.mutedText, { color: theme.colors.foregroundMuted }]}>
-                Loading memory files...
-              </Text>
-            </View>
+            <TeamLoadingBox theme={theme} label={t("knowledge.loadingMemoryFiles")} />
           ) : (
             <View
               style={[
@@ -1574,248 +2149,22 @@ export function KnowledgeManager({
                 compact ? styles.splitCompact : styles.splitWide,
               ]}
             >
-              <View style={compact ? styles.sidebarCompact : styles.sidebarWide}>
-                <Text
-                  style={[
-                    styles.groupLabel,
-                    { color: theme.colors.foregroundMuted },
-                  ]}
-                >
-                  Core files
-                </Text>
-                <View style={styles.fileList}>
-                  {CORE_MEMORY_FILES.map((entry) => {
-                    const key = knowledgeFileKey(entry.file);
-                    const item = itemsByKey.get(key) ?? null;
-                    const selected = knowledgeFilesEqual(selectedFile, entry.file);
-
-                    return (
-                      <Pressable
-                        key={key}
-                        accessibilityRole="button"
-                        onPress={() => selectFile(entry.file)}
-                        style={[
-                          styles.fileRow,
-                          {
-                            backgroundColor: selected
-                              ? theme.colors.surface2
-                              : theme.colors.surface1,
-                            borderColor: selected
-                              ? theme.colors.accent
-                              : theme.colors.border,
-                          },
-                        ]}
-                      >
-                        <View style={styles.fileRowTop}>
-                          <Text
-                            numberOfLines={1}
-                            style={[
-                              styles.fileRowTitle,
-                              { color: theme.colors.foreground },
-                            ]}
-                          >
-                            {entry.label}
-                          </Text>
-                          <Text
-                            style={[
-                              styles.fileRowSize,
-                              { color: theme.colors.foregroundMuted },
-                            ]}
-                          >
-                            {item ? formatBytes(item.bytes) : "Not created"}
-                          </Text>
-                        </View>
-                        <Text
-                          numberOfLines={1}
-                          style={[
-                            styles.fileRowHint,
-                            { color: theme.colors.foregroundMuted },
-                          ]}
-                        >
-                          {entry.hint}
-                        </Text>
-                      </Pressable>
-                    );
-                  })}
-                </View>
-
-                <View style={styles.groupHeaderRow}>
-                  <Text
-                    style={[
-                      styles.groupLabel,
-                      { color: theme.colors.foregroundMuted },
-                    ]}
-                  >
-                    Topics ({topicItems.length})
-                  </Text>
-                  <Pressable
-                    accessibilityRole="button"
-                    onPress={() => {
-                      setCreatingTopic((prev) => !prev);
-                      setTopicInputError(null);
-                    }}
-                    style={[
-                      styles.inlineAddBtn,
-                      {
-                        backgroundColor: theme.colors.surface1,
-                        borderColor: theme.colors.border,
-                      },
-                    ]}
-                  >
-                    <Icon name="Plus" size={12} color={theme.colors.accent} />
-                    <Text
-                      style={[
-                        styles.inlineAddText,
-                        { color: theme.colors.foreground },
-                      ]}
-                    >
-                      New topic
-                    </Text>
-                  </Pressable>
-                </View>
-
-                {creatingTopic ? (
-                  <View
-                    style={[
-                      styles.inlineForm,
-                      {
-                        backgroundColor: theme.colors.surface1,
-                        borderColor: theme.colors.border,
-                      },
-                    ]}
-                  >
-                    <TextInput
-                      value={newTopicId}
-                      onChangeText={(text) => {
-                        setNewTopicId(text);
-                        setTopicInputError(null);
-                      }}
-                      placeholder="topic-slug"
-                      placeholderTextColor={theme.colors.foregroundMuted}
-                      autoCapitalize="none"
-                      autoCorrect={false}
-                      onSubmitEditing={handleCreateTopic}
-                      style={[
-                        styles.inlineInput,
-                        {
-                          backgroundColor: theme.colors.surface0,
-                          borderColor: theme.colors.border,
-                          color: theme.colors.foreground,
-                        },
-                      ]}
-                    />
-                    {topicInputError ? (
-                      <Text
-                        style={[
-                          styles.inlineFormError,
-                          { color: theme.colors.statusDanger },
-                        ]}
-                      >
-                        {topicInputError}
-                      </Text>
-                    ) : null}
-                    <View style={styles.inlineFormActions}>
-                      <Pressable
-                        accessibilityRole="button"
-                        onPress={() => {
-                          setCreatingTopic(false);
-                          setNewTopicId("");
-                          setTopicInputError(null);
-                        }}
-                        style={[
-                          styles.secondaryBtn,
-                          {
-                            backgroundColor: theme.colors.surface2,
-                            borderColor: theme.colors.border,
-                          },
-                        ]}
-                      >
-                        <Text
-                          style={[
-                            styles.secondaryBtnText,
-                            { color: theme.colors.foreground },
-                          ]}
-                        >
-                          Cancel
-                        </Text>
-                      </Pressable>
-                      <Pressable
-                        accessibilityRole="button"
-                        onPress={handleCreateTopic}
-                        style={[
-                          styles.primaryBtn,
-                          { backgroundColor: theme.colors.accent },
-                        ]}
-                      >
-                        <Text
-                          style={[
-                            styles.primaryBtnText,
-                            { color: theme.colors.accentForeground },
-                          ]}
-                        >
-                          Open
-                        </Text>
-                      </Pressable>
-                    </View>
-                  </View>
-                ) : null}
-
-                {topicItems.length === 0 ? (
-                  <Text
-                    style={[
-                      styles.emptyListNote,
-                      { color: theme.colors.foregroundMuted },
-                    ]}
-                  >
-                    No topic files yet.
-                  </Text>
-                ) : (
-                  <View style={styles.fileList}>
-                    {topicItems.map((item) => {
-                      const key = knowledgeFileKey(item.file);
-                      const selected = knowledgeFilesEqual(selectedFile, item.file);
-                      return (
-                        <Pressable
-                          key={key}
-                          accessibilityRole="button"
-                          onPress={() => selectFile(item.file)}
-                          style={[
-                            styles.fileRow,
-                            {
-                              backgroundColor: selected
-                                ? theme.colors.surface2
-                                : theme.colors.surface1,
-                              borderColor: selected
-                                ? theme.colors.accent
-                                : theme.colors.border,
-                            },
-                          ]}
-                        >
-                          <View style={styles.fileRowTop}>
-                            <Text
-                              numberOfLines={1}
-                              style={[
-                                styles.fileRowTitle,
-                                { color: theme.colors.foreground },
-                              ]}
-                            >
-                              {formatKnowledgeFileLabel(item.file)}
-                            </Text>
-                            <Text
-                              style={[
-                                styles.fileRowSize,
-                                { color: theme.colors.foregroundMuted },
-                              ]}
-                            >
-                              {formatBytes(item.bytes)}
-                            </Text>
-                          </View>
-                        </Pressable>
-                      );
-                    })}
-                  </View>
-                )}
-              </View>
+              <MemorySidebar
+                compact={compact}
+                theme={theme}
+                t={t}
+                itemsByKey={itemsByKey}
+                topicItems={topicItems}
+                selectedFileKey={selectedFileKey}
+                creatingTopic={creatingTopic}
+                newTopicId={newTopicId}
+                topicInputError={topicInputError}
+                onToggleCreateTopic={onToggleCreateTopic}
+                onChangeTopicId={onChangeTopicId}
+                onCancelCreateTopic={onCancelCreateTopic}
+                onCreateTopic={onCreateTopicStable}
+                onSelectFile={onSelectFileStable}
+              />
 
               {editorPanel}
             </View>
@@ -1830,60 +2179,31 @@ export function KnowledgeManager({
                 { color: theme.colors.foregroundMuted },
               ]}
             >
-              UI-created skills activate immediately; Engineer-created skills
-              stay pending until enabled.
+              {t("knowledge.sharedSkillsHint")}
             </Text>
           ) : null}
 
           {normalizedTarget.scope !== "shared" &&
           listQuery.data &&
           !savedSkillsEnabled ? (
-            <View
-              style={[
-                styles.banner,
-                {
-                  backgroundColor: theme.colors.surface1,
-                  borderColor: theme.colors.statusWarning,
-                },
-              ]}
-            >
-              <Icon name="Info" size={15} color={theme.colors.statusWarning} />
-              <Text style={[styles.bannerText, { color: theme.colors.foreground }]}>
-                Skills are off. Files stay editable here.
-              </Text>
-            </View>
+            <TeamErrorBanner
+              theme={theme}
+              tone="warning"
+              icon="Info"
+              message={t("knowledge.skillsOffNotice")}
+            />
           ) : null}
 
           {skillToggleError ? (
-            <View
-              style={[
-                styles.banner,
-                {
-                  backgroundColor: theme.colors.surface2,
-                  borderColor: theme.colors.statusDanger,
-                },
-              ]}
-            >
-              <Icon
-                name="AlertTriangle"
-                size={14}
-                color={theme.colors.statusDanger}
-              />
-              <Text
-                style={[styles.bannerText, { color: theme.colors.statusDanger }]}
-              >
-                {skillToggleError}
-              </Text>
-            </View>
+            <TeamErrorBanner
+              theme={theme}
+              icon="AlertTriangle"
+              message={skillToggleError}
+            />
           ) : null}
 
           {listQuery.isLoading ? (
-            <View style={styles.centerBox}>
-              <ActivityIndicator size="small" color={theme.colors.accent} />
-              <Text style={[styles.mutedText, { color: theme.colors.foregroundMuted }]}>
-                Loading skills...
-              </Text>
-            </View>
+            <TeamLoadingBox theme={theme} label={t("knowledge.loadingSkills")} />
           ) : (
             <View
               style={[
@@ -1891,468 +2211,32 @@ export function KnowledgeManager({
                 compact ? styles.splitCompact : styles.splitWide,
               ]}
             >
-              <View style={compact ? styles.sidebarCompact : styles.sidebarWide}>
-                <View style={styles.groupHeaderRow}>
-                  <Text
-                    style={[
-                      styles.groupLabel,
-                      { color: theme.colors.foregroundMuted },
-                    ]}
-                  >
-                    Skills ({skillGroups.length})
-                  </Text>
-                  <Pressable
-                    accessibilityRole="button"
-                    onPress={() => {
-                      setCreatingSkill((prev) => !prev);
-                      setSkillInputError(null);
-                    }}
-                    style={[
-                      styles.inlineAddBtn,
-                      {
-                        backgroundColor: theme.colors.surface1,
-                        borderColor: theme.colors.border,
-                      },
-                    ]}
-                  >
-                    <Icon name="Plus" size={12} color={theme.colors.accent} />
-                    <Text
-                      style={[
-                        styles.inlineAddText,
-                        { color: theme.colors.foreground },
-                      ]}
-                    >
-                      New skill
-                    </Text>
-                  </Pressable>
-                </View>
-
-                {creatingSkill ? (
-                  <View
-                    style={[
-                      styles.inlineForm,
-                      {
-                        backgroundColor: theme.colors.surface1,
-                        borderColor: theme.colors.border,
-                      },
-                    ]}
-                  >
-                    <TextInput
-                      value={newSkillId}
-                      onChangeText={(text) => {
-                        setNewSkillId(text);
-                        setSkillInputError(null);
-                      }}
-                      placeholder="skill-id"
-                      placeholderTextColor={theme.colors.foregroundMuted}
-                      autoCapitalize="none"
-                      autoCorrect={false}
-                      onSubmitEditing={handleCreateSkill}
-                      style={[
-                        styles.inlineInput,
-                        {
-                          backgroundColor: theme.colors.surface0,
-                          borderColor: theme.colors.border,
-                          color: theme.colors.foreground,
-                        },
-                      ]}
-                    />
-                    {skillInputError ? (
-                      <Text
-                        style={[
-                          styles.inlineFormError,
-                          { color: theme.colors.statusDanger },
-                        ]}
-                      >
-                        {skillInputError}
-                      </Text>
-                    ) : null}
-                    <View style={styles.inlineFormActions}>
-                      <Pressable
-                        accessibilityRole="button"
-                        onPress={() => {
-                          setCreatingSkill(false);
-                          setNewSkillId("");
-                          setSkillInputError(null);
-                        }}
-                        style={[
-                          styles.secondaryBtn,
-                          {
-                            backgroundColor: theme.colors.surface2,
-                            borderColor: theme.colors.border,
-                          },
-                        ]}
-                      >
-                        <Text
-                          style={[
-                            styles.secondaryBtnText,
-                            { color: theme.colors.foreground },
-                          ]}
-                        >
-                          Cancel
-                        </Text>
-                      </Pressable>
-                      <Pressable
-                        accessibilityRole="button"
-                        onPress={handleCreateSkill}
-                        style={[
-                          styles.primaryBtn,
-                          { backgroundColor: theme.colors.accent },
-                        ]}
-                      >
-                        <Text
-                          style={[
-                            styles.primaryBtnText,
-                            { color: theme.colors.accentForeground },
-                          ]}
-                        >
-                          Create
-                        </Text>
-                      </Pressable>
-                    </View>
-                  </View>
-                ) : null}
-
-                {skillGroups.length === 0 ? (
-                  <View
-                    style={[
-                      styles.emptySkillBox,
-                      {
-                        backgroundColor: theme.colors.surface1,
-                        borderColor: theme.colors.border,
-                      },
-                    ]}
-                  >
-                    <Text
-                      style={[
-                        styles.emptyListNote,
-                        { color: theme.colors.foregroundMuted },
-                      ]}
-                    >
-                      No skills in this scope yet.
-                    </Text>
-                  </View>
-                ) : (
-                  <View style={styles.skillCardsList}>
-                    {skillGroups.map((group) => {
-                      const isShared = normalizedTarget.scope === "shared";
-                      const isEnabled = group.skillMd?.enabled === true;
-                      const isPendingApproval =
-                        isShared && group.skillMd?.enabled === false;
-                      const togglingThis = togglingSkillId === group.id;
-
-                      return (
-                        <View
-                          key={group.id}
-                          style={[
-                            styles.skillCard,
-                            {
-                              backgroundColor: theme.colors.surface1,
-                              borderColor: isPendingApproval
-                                ? theme.colors.statusWarning
-                                : theme.colors.border,
-                            },
-                          ]}
-                        >
-                          <View style={styles.skillCardHeader}>
-                            <View style={styles.skillCardTitleCol}>
-                              <View style={styles.skillTitleBadges}>
-                                <Text
-                                  numberOfLines={1}
-                                  style={[
-                                    styles.skillName,
-                                    { color: theme.colors.foreground },
-                                  ]}
-                                >
-                                  {group.id}
-                                </Text>
-                                {isPendingApproval ? (
-                                  <View
-                                    style={[
-                                      styles.statusBadge,
-                                      {
-                                        backgroundColor: theme.colors.surface2,
-                                        borderColor: theme.colors.statusWarning,
-                                      },
-                                    ]}
-                                  >
-                                    <Text
-                                      style={[
-                                        styles.statusBadgeText,
-                                        { color: theme.colors.statusWarning },
-                                      ]}
-                                    >
-                                      Pending
-                                    </Text>
-                                  </View>
-                                ) : isShared && isEnabled ? (
-                                  <View
-                                    style={[
-                                      styles.statusBadge,
-                                      {
-                                        backgroundColor: theme.colors.surface2,
-                                        borderColor: theme.colors.statusSuccess,
-                                      },
-                                    ]}
-                                  >
-                                    <Text
-                                      style={[
-                                        styles.statusBadgeText,
-                                        { color: theme.colors.statusSuccess },
-                                      ]}
-                                    >
-                                      Active
-                                    </Text>
-                                  </View>
-                                ) : null}
-                              </View>
-                              <Text
-                                style={[
-                                  styles.skillScopeLabel,
-                                  { color: theme.colors.foregroundMuted },
-                                ]}
-                              >
-                                {scopeDisplayLabel(normalizedTarget.scope)}
-                              </Text>
-                            </View>
-
-                            {isShared && group.skillMd ? (
-                              <Pressable
-                                accessibilityRole="switch"
-                                accessibilityState={{
-                                  checked: isEnabled,
-                                  disabled: togglingThis || sharedSkillToggle.isPending,
-                                }}
-                                accessibilityLabel={
-                                  isEnabled
-                                    ? `Disable ${group.id}`
-                                    : `Activate ${group.id}`
-                                }
-                                disabled={togglingThis || sharedSkillToggle.isPending}
-                                onPress={() => void handleToggleSharedSkill(group)}
-                                style={[
-                                  styles.activateBtn,
-                                  {
-                                    backgroundColor: isEnabled
-                                      ? theme.colors.surface2
-                                      : theme.colors.accent,
-                                    borderColor: isEnabled
-                                      ? theme.colors.border
-                                      : theme.colors.accent,
-                                    opacity:
-                                      togglingThis || sharedSkillToggle.isPending
-                                        ? 0.6
-                                        : 1,
-                                  },
-                                ]}
-                              >
-                                {togglingThis ? (
-                                  <ActivityIndicator
-                                    size="small"
-                                    color={
-                                      isEnabled
-                                        ? theme.colors.foreground
-                                        : theme.colors.accentForeground
-                                    }
-                                  />
-                                ) : null}
-                                <Text
-                                  style={[
-                                    styles.activateBtnText,
-                                    {
-                                      color: isEnabled
-                                        ? theme.colors.foreground
-                                        : theme.colors.accentForeground,
-                                    },
-                                  ]}
-                                >
-                                  {isEnabled ? "Disable" : "Activate"}
-                                </Text>
-                              </Pressable>
-                            ) : null}
-                          </View>
-
-                          {group.skillMd?.description ? (
-                            <Text
-                              numberOfLines={2}
-                              style={[
-                                styles.skillDescription,
-                                { color: theme.colors.foregroundMuted },
-                              ]}
-                            >
-                              {group.skillMd.description}
-                            </Text>
-                          ) : null}
-
-                          <View style={styles.skillFilesTree}>
-                            {group.files.map((item) => {
-                              if (item.file.kind !== "skill") return null;
-                              const selected = knowledgeFilesEqual(
-                                selectedFile,
-                                item.file,
-                              );
-                              return (
-                                <Pressable
-                                  key={knowledgeFileKey(item.file)}
-                                  accessibilityRole="button"
-                                  onPress={() => selectFile(item.file)}
-                                  style={[
-                                    styles.treeFileRow,
-                                    {
-                                      backgroundColor: selected
-                                        ? theme.colors.surface2
-                                        : theme.colors.surface0,
-                                      borderColor: selected
-                                        ? theme.colors.accent
-                                        : theme.colors.border,
-                                    },
-                                  ]}
-                                >
-                                  <Icon
-                                    name={
-                                      item.file.path === "SKILL.md"
-                                        ? "BookOpen"
-                                        : "FileText"
-                                    }
-                                    size={12}
-                                    color={
-                                      selected
-                                        ? theme.colors.accent
-                                        : theme.colors.foregroundMuted
-                                    }
-                                  />
-                                  <Text
-                                    numberOfLines={1}
-                                    ellipsizeMode="middle"
-                                    style={[
-                                      styles.treeFilePath,
-                                      { color: theme.colors.foreground },
-                                    ]}
-                                  >
-                                    {item.file.path}
-                                  </Text>
-                                  <Text
-                                    style={[
-                                      styles.fileRowSize,
-                                      { color: theme.colors.foregroundMuted },
-                                    ]}
-                                  >
-                                    {formatBytes(item.bytes)}
-                                  </Text>
-                                </Pressable>
-                              );
-                            })}
-                          </View>
-
-                          {addingFileForSkillId === group.id ? (
-                            <View style={styles.addSubfileForm}>
-                              <TextInput
-                                value={newSkillFilePath}
-                                onChangeText={(text) => {
-                                  setNewSkillFilePath(text);
-                                  setSkillFileInputError(null);
-                                }}
-                                placeholder="references/guide.md"
-                                placeholderTextColor={theme.colors.foregroundMuted}
-                                autoCapitalize="none"
-                                autoCorrect={false}
-                                onSubmitEditing={() =>
-                                  handleCreateSkillFile(group.id)
-                                }
-                                style={[
-                                  styles.inlineInput,
-                                  {
-                                    backgroundColor: theme.colors.surface0,
-                                    borderColor: theme.colors.border,
-                                    color: theme.colors.foreground,
-                                  },
-                                ]}
-                              />
-                              {skillFileInputError ? (
-                                <Text
-                                  style={[
-                                    styles.inlineFormError,
-                                    { color: theme.colors.statusDanger },
-                                  ]}
-                                >
-                                  {skillFileInputError}
-                                </Text>
-                              ) : null}
-                              <View style={styles.inlineFormActions}>
-                                <Pressable
-                                  accessibilityRole="button"
-                                  onPress={() => {
-                                    setAddingFileForSkillId(null);
-                                    setNewSkillFilePath("");
-                                    setSkillFileInputError(null);
-                                  }}
-                                  style={[
-                                    styles.secondaryBtn,
-                                    {
-                                      backgroundColor: theme.colors.surface2,
-                                      borderColor: theme.colors.border,
-                                    },
-                                  ]}
-                                >
-                                  <Text
-                                    style={[
-                                      styles.secondaryBtnText,
-                                      { color: theme.colors.foreground },
-                                    ]}
-                                  >
-                                    Cancel
-                                  </Text>
-                                </Pressable>
-                                <Pressable
-                                  accessibilityRole="button"
-                                  onPress={() => handleCreateSkillFile(group.id)}
-                                  style={[
-                                    styles.primaryBtn,
-                                    { backgroundColor: theme.colors.accent },
-                                  ]}
-                                >
-                                  <Text
-                                    style={[
-                                      styles.primaryBtnText,
-                                      { color: theme.colors.accentForeground },
-                                    ]}
-                                  >
-                                    Add
-                                  </Text>
-                                </Pressable>
-                              </View>
-                            </View>
-                          ) : (
-                            <Pressable
-                              accessibilityRole="button"
-                              onPress={() => {
-                                setAddingFileForSkillId(group.id);
-                                setNewSkillFilePath("");
-                                setSkillFileInputError(null);
-                              }}
-                              style={styles.addFileLink}
-                            >
-                              <Icon
-                                name="Plus"
-                                size={11}
-                                color={theme.colors.foregroundMuted}
-                              />
-                              <Text
-                                style={[
-                                  styles.addFileLinkText,
-                                  { color: theme.colors.foregroundMuted },
-                                ]}
-                              >
-                                Add supporting file
-                              </Text>
-                            </Pressable>
-                          )}
-                        </View>
-                      );
-                    })}
-                  </View>
-                )}
-              </View>
+              <SkillsSidebar
+                compact={compact}
+                theme={theme}
+                t={t}
+                scope={normalizedTarget.scope}
+                skillGroups={skillGroups}
+                selectedFileKey={selectedFileKey}
+                creatingSkill={creatingSkill}
+                newSkillId={newSkillId}
+                skillInputError={skillInputError}
+                addingFileForSkillId={addingFileForSkillId}
+                newSkillFilePath={newSkillFilePath}
+                skillFileInputError={skillFileInputError}
+                togglingSkillId={togglingSkillId}
+                togglePending={sharedSkillToggle.isPending}
+                onToggleCreateSkill={onToggleCreateSkill}
+                onChangeSkillId={onChangeSkillId}
+                onCancelCreateSkill={onCancelCreateSkill}
+                onCreateSkill={onCreateSkillStable}
+                onStartAddFile={onStartAddFile}
+                onChangeSkillFilePath={onChangeSkillFilePath}
+                onCancelAddFile={onCancelAddFile}
+                onCreateSkillFile={onCreateSkillFileStable}
+                onToggleSharedSkill={onToggleSharedSkillStable}
+                onSelectFile={onSelectFileStable}
+              />
 
               {editorPanel}
             </View>
@@ -2483,21 +2367,6 @@ const styles = StyleSheet.create({
   },
   sectionStack: {
     gap: 12,
-  },
-  banner: {
-    flexDirection: "row",
-    flexWrap: "wrap",
-    alignItems: "center",
-    gap: 8,
-    borderWidth: 1,
-    borderRadius: 8,
-    padding: 10,
-  },
-  bannerText: {
-    flex: 1,
-    minWidth: 180,
-    fontSize: 12,
-    lineHeight: 17,
   },
   quietHint: {
     fontSize: 12,
@@ -2844,11 +2713,6 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontFamily: MONOSPACE_FONT,
     textAlignVertical: "top",
-  },
-  centerBox: {
-    padding: 24,
-    alignItems: "center",
-    gap: 8,
   },
   mutedText: {
     fontSize: 13,

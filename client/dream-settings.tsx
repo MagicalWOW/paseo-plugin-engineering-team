@@ -16,43 +16,26 @@ import {
 } from "react-native";
 import type { DreamConfig } from "../shared/types";
 import {
+  EMPTY_SELECT_VALUE,
+  ensureOptionPresent,
+  formatAgentProfileOptionLabel,
   useAgentProfiles,
   useAvailableProviders,
   useProviderModels,
 } from "./host-data";
+import { useTeamTranslation } from "./i18n";
 import {
   getErrorMessage,
   isConflictError,
   useDreamSettings,
   useSaveDreamSettings,
 } from "./knowledge-data";
-
-const EMPTY_VALUE = "__none__";
-
-const DREAM_MODE_OPTIONS: readonly {
-  label: string;
-  value: DreamConfig["mode"];
-}[] = [
-  { label: "Inherit engineer model (default)", value: "inherit" },
-  { label: "Paseo Agent Profile", value: "profile" },
-  { label: "Custom provider & model", value: "custom" },
-];
+import { TeamLoadingBox } from "./team-ui";
 
 type DraftDreamConfig =
   | { mode: "inherit" }
   | { mode: "profile"; profileId: string }
   | { mode: "custom"; provider: string; model: string };
-
-function ensureOptionPresent(
-  options: { label: string; value: string }[],
-  value: string,
-  fallbackLabel: string,
-) {
-  if (!value || options.some((opt) => opt.value === value)) {
-    return options;
-  }
-  return [...options, { label: fallbackLabel, value }];
-}
 
 function dreamConfigsEqual(a: DraftDreamConfig, b: DraftDreamConfig): boolean {
   if (a.mode !== b.mode) return false;
@@ -94,9 +77,21 @@ export function DreamSettingsCard({
   defaultCwd,
   active = true,
 }: DreamSettingsCardProps) {
+  const { t } = useTeamTranslation();
   const toast = useToast();
   const settingsQuery = useDreamSettings(hostId, active);
   const saveMutation = useSaveDreamSettings();
+
+  const dreamModeOptions = useMemo<
+    readonly { label: string; value: DreamConfig["mode"] }[]
+  >(
+    () => [
+      { label: t("dreamSettings.modeInherit"), value: "inherit" },
+      { label: t("common.paseoAgentProfile"), value: "profile" },
+      { label: t("common.customProviderModel"), value: "custom" },
+    ],
+    [t],
+  );
 
   const [draft, setDraft] = useState<DraftDreamConfig>(() =>
     toDraft(settingsQuery.data?.config),
@@ -112,23 +107,28 @@ export function DreamSettingsCard({
   const draftRef = useRef<DraftDreamConfig>(draft);
   draftRef.current = draft;
 
-  // Reset cleanly on host switch.
-  useEffect(() => {
-    if (syncedHostRef.current !== hostId) {
-      syncedHostRef.current = hostId;
-      const fresh = toDraft(settingsQuery.data?.config);
-      syncedConfigRef.current = fresh;
-      draftRef.current = fresh;
-      setDraft(fresh);
-      setLoadedRevision(settingsQuery.data?.revision ?? null);
-      setSaveError(null);
-      setIsConflict(false);
-    }
-  }, [hostId, settingsQuery.data?.config, settingsQuery.data?.revision]);
+  function syncDraft(
+    config: DreamConfig | undefined,
+    revision: string | null,
+    clearError = true,
+  ) {
+    const next = toDraft(config);
+    syncedConfigRef.current = next;
+    draftRef.current = next;
+    setDraft(next);
+    setLoadedRevision(revision);
+    if (clearError) setSaveError(null);
+    setIsConflict(false);
+  }
 
-  // Dirty-aware sync from server refetches (also refresh loadedRevision if
-  // incoming server state matches the current draft so saving does not CAS-conflict).
+  // Reset cleanly on host switch and apply dirty-aware sync on server refetches.
   useEffect(() => {
+    const hostChanged = syncedHostRef.current !== hostId;
+    if (hostChanged) {
+      syncedHostRef.current = hostId;
+      syncDraft(settingsQuery.data?.config, settingsQuery.data?.revision ?? null);
+      return;
+    }
     if (!settingsQuery.data) return;
     const incoming = toDraft(settingsQuery.data.config);
     const hasUnsavedEdits = !dreamConfigsEqual(
@@ -136,13 +136,9 @@ export function DreamSettingsCard({
       syncedConfigRef.current,
     );
     if (!hasUnsavedEdits || dreamConfigsEqual(draftRef.current, incoming)) {
-      syncedConfigRef.current = incoming;
-      draftRef.current = incoming;
-      setDraft(incoming);
-      setLoadedRevision(settingsQuery.data.revision);
-      setIsConflict(false);
+      syncDraft(settingsQuery.data.config, settingsQuery.data.revision, false);
     }
-  }, [settingsQuery.data]);
+  }, [hostId, settingsQuery.data]);
 
   const profilesQuery = useAgentProfiles(
     active && draft.mode === "profile",
@@ -152,7 +148,9 @@ export function DreamSettingsCard({
     active && draft.mode === "custom",
     hostId,
   );
+  const currentProfileId = draft.mode === "profile" ? draft.profileId : "";
   const customProvider = draft.mode === "custom" ? draft.provider : "";
+  const customModel = draft.mode === "custom" ? draft.model : "";
   const modelsQuery = useProviderModels(
     customProvider,
     defaultCwd,
@@ -161,54 +159,58 @@ export function DreamSettingsCard({
   );
 
   const profileOptions = useMemo(() => {
-    const list: { label: string; value: string }[] = [
+    const list = [
       {
         label: profilesQuery.isLoading
-          ? "Loading profiles..."
-          : "Select a Paseo Agent Profile...",
-        value: EMPTY_VALUE,
+          ? t("common.loadingProfiles")
+          : t("common.selectProfile"),
+        value: EMPTY_SELECT_VALUE,
       },
+      ...(profilesQuery.data ?? []).map((profile) => ({
+        label: formatAgentProfileOptionLabel(profile),
+        value: profile.id,
+      })),
     ];
-    for (const profile of profilesQuery.data ?? []) {
-      const spec = profile.model
-        ? `${profile.provider}/${profile.model}`
-        : profile.provider;
-      const thinking = profile.thinkingOptionId ? ` · ${profile.thinkingOptionId}` : "";
-      list.push({ label: `${profile.name} (${spec}${thinking})`, value: profile.id });
-    }
-    const current = draft.mode === "profile" ? draft.profileId || EMPTY_VALUE : EMPTY_VALUE;
-    return ensureOptionPresent(list, current, `${current} (saved)`);
-  }, [draft, profilesQuery.data, profilesQuery.isLoading]);
+    return ensureOptionPresent(list, currentProfileId, (value) =>
+      t("common.savedSuffix", { value }),
+    );
+  }, [currentProfileId, profilesQuery.data, profilesQuery.isLoading, t]);
 
   const providerOptions = useMemo(() => {
-    const list: { label: string; value: string }[] = [
+    const list = [
       {
         label: providersQuery.isLoading
-          ? "Loading providers..."
-          : "Select a provider...",
-        value: EMPTY_VALUE,
+          ? t("common.loadingProviders")
+          : t("common.selectProvider"),
+        value: EMPTY_SELECT_VALUE,
       },
+      ...(providersQuery.data ?? []).map((provider) => ({
+        label: provider,
+        value: provider,
+      })),
     ];
-    for (const provider of providersQuery.data ?? []) {
-      list.push({ label: provider, value: provider });
-    }
-    const current = draft.mode === "custom" ? draft.provider || EMPTY_VALUE : EMPTY_VALUE;
-    return ensureOptionPresent(list, current, `${current} (saved)`);
-  }, [draft, providersQuery.data, providersQuery.isLoading]);
+    return ensureOptionPresent(list, customProvider, (value) =>
+      t("common.savedSuffix", { value }),
+    );
+  }, [customProvider, providersQuery.data, providersQuery.isLoading, t]);
 
   const modelOptions = useMemo(() => {
-    const list: { label: string; value: string }[] = [
+    const list = [
       {
-        label: modelsQuery.isLoading ? "Loading models..." : "Provider default",
-        value: EMPTY_VALUE,
+        label: modelsQuery.isLoading
+          ? t("common.loadingModels")
+          : t("common.providerDefault"),
+        value: EMPTY_SELECT_VALUE,
       },
+      ...(modelsQuery.data ?? []).map((model) => ({
+        label: model.label,
+        value: model.id,
+      })),
     ];
-    for (const model of modelsQuery.data ?? []) {
-      list.push({ label: model.label, value: model.id });
-    }
-    const current = draft.mode === "custom" ? draft.model || EMPTY_VALUE : EMPTY_VALUE;
-    return ensureOptionPresent(list, current, `${current} (saved)`);
-  }, [draft, modelsQuery.data, modelsQuery.isLoading]);
+    return ensureOptionPresent(list, customModel, (value) =>
+      t("common.savedSuffix", { value }),
+    );
+  }, [customModel, modelsQuery.data, modelsQuery.isLoading, t]);
 
   const savedDraft = toDraft(settingsQuery.data?.config);
   const isDirty = !settingsQuery.isLoading && !dreamConfigsEqual(draft, savedDraft);
@@ -234,13 +236,7 @@ export function DreamSettingsCard({
   }
 
   function handleReset() {
-    const fresh = toDraft(settingsQuery.data?.config);
-    syncedConfigRef.current = fresh;
-    draftRef.current = fresh;
-    setDraft(fresh);
-    setLoadedRevision(settingsQuery.data?.revision ?? null);
-    setSaveError(null);
-    setIsConflict(false);
+    syncDraft(settingsQuery.data?.config, settingsQuery.data?.revision ?? null);
   }
 
   async function handleReload() {
@@ -250,11 +246,7 @@ export function DreamSettingsCard({
     const result = await settingsQuery.refetch();
     if (syncedHostRef.current !== capturedHost) return;
     if (result.data) {
-      const fresh = toDraft(result.data.config);
-      syncedConfigRef.current = fresh;
-      draftRef.current = fresh;
-      setDraft(fresh);
-      setLoadedRevision(result.data.revision);
+      syncDraft(result.data.config, result.data.revision, false);
     }
   }
 
@@ -267,14 +259,14 @@ export function DreamSettingsCard({
     } else if (draft.mode === "profile") {
       const profileId = draft.profileId.trim();
       if (!profileId) {
-        setSaveError("Select a Paseo Agent Profile before saving.");
+        setSaveError(t("dreamSettings.selectProfileError"));
         return;
       }
       payload = { mode: "profile", profileId };
     } else {
       const provider = draft.provider.trim();
       if (!provider) {
-        setSaveError("Select a provider before saving.");
+        setSaveError(t("dreamSettings.selectProviderError"));
         return;
       }
       payload = { mode: "custom", provider, model: draft.model.trim() };
@@ -289,20 +281,14 @@ export function DreamSettingsCard({
         expectedRevision: loadedRevision,
       });
       if (syncedHostRef.current !== capturedHost) return;
-      const confirmed = toDraft(saved.config);
-      syncedConfigRef.current = confirmed;
-      draftRef.current = confirmed;
-      setDraft(confirmed);
-      setLoadedRevision(saved.revision);
-      toast.show("Saved dreaming model settings", { variant: "success" });
+      syncDraft(saved.config, saved.revision, false);
+      toast.show(t("dreamSettings.savedToast"), { variant: "success" });
     } catch (error) {
       if (syncedHostRef.current !== capturedHost) return;
       const message = getErrorMessage(error);
       if (isConflictError(error)) {
         setIsConflict(true);
-        setSaveError(
-          "Conflict: dreaming settings changed since you loaded them. Reload to sync the latest settings before saving.",
-        );
+        setSaveError(t("dreamSettings.conflictError"));
       } else {
         setSaveError(message);
       }
@@ -311,19 +297,18 @@ export function DreamSettingsCard({
   }
 
   return (
-    <SettingsSection title="Dreaming Model">
+    <SettingsSection title={t("dreamSettings.sectionTitle")}>
       <SettingsCard>
         {settingsQuery.isLoading ? (
           <View style={styles.loadingRow}>
-            <ActivityIndicator size="small" color={theme.colors.accent} />
-            <Text style={[styles.hintText, { color: theme.colors.foregroundMuted }]}>
-              Loading dreaming settings...
-            </Text>
+            <TeamLoadingBox theme={theme} label={t("dreamSettings.loading")} inline />
           </View>
         ) : settingsQuery.error ? (
           <View style={styles.bannerWrap}>
             <Text style={[styles.errorText, { color: theme.colors.statusDanger }]}>
-              Could not load dreaming settings: {getErrorMessage(settingsQuery.error)}
+              {t("dreamSettings.loadError", {
+                error: getErrorMessage(settingsQuery.error),
+              })}
             </Text>
             <Pressable
               accessibilityRole="button"
@@ -337,30 +322,30 @@ export function DreamSettingsCard({
               ]}
             >
               <Text style={[styles.btnText, { color: theme.colors.foreground }]}>
-                Retry
+                {t("common.retry")}
               </Text>
             </Pressable>
           </View>
         ) : (
           <>
             <SettingsSelect
-              label="Model"
-              hint="Used when consolidating memory and archiving old decisions."
+              label={t("common.model")}
+              hint={t("dreamSettings.modelHint")}
               value={draft.mode}
-              options={DREAM_MODE_OPTIONS}
+              options={dreamModeOptions}
               disabled={busy}
               onValueChange={handleModeChange}
             />
 
             {draft.mode === "profile" ? (
               <SettingsSelect
-                label="Paseo Agent Profile"
+                label={t("common.paseoAgentProfile")}
                 hint={
                   profilesQuery.data && profilesQuery.data.length === 0
-                    ? "No Agent Profiles configured on this host."
+                    ? t("dreamSettings.noProfilesHint")
                     : undefined
                 }
-                value={draft.profileId || EMPTY_VALUE}
+                value={draft.profileId || EMPTY_SELECT_VALUE}
                 options={profileOptions}
                 disabled={busy}
                 onValueChange={(nextId) => {
@@ -368,27 +353,27 @@ export function DreamSettingsCard({
                   setIsConflict(false);
                   setDraft({
                     mode: "profile",
-                    profileId: nextId === EMPTY_VALUE ? "" : nextId,
+                    profileId: nextId === EMPTY_SELECT_VALUE ? "" : nextId,
                   });
                 }}
               />
             ) : draft.mode === "custom" ? (
               <>
                 <SettingsSelect
-                  label="Provider"
+                  label={t("common.provider")}
                   hint={
                     providersQuery.data && providersQuery.data.length === 0
-                      ? "No available providers found on this host. Configure a provider in Paseo settings first."
+                      ? t("common.noProvidersHint")
                       : undefined
                   }
-                  value={draft.provider || EMPTY_VALUE}
+                  value={draft.provider || EMPTY_SELECT_VALUE}
                   options={providerOptions}
                   disabled={busy}
                   onValueChange={(nextProvider) => {
                     setSaveError(null);
                     setIsConflict(false);
                     const provider =
-                      nextProvider === EMPTY_VALUE ? "" : nextProvider;
+                      nextProvider === EMPTY_SELECT_VALUE ? "" : nextProvider;
                     setDraft({
                       mode: "custom",
                       provider,
@@ -398,8 +383,8 @@ export function DreamSettingsCard({
                 />
                 {draft.provider ? (
                   <SettingsSelect
-                    label="Model"
-                    value={draft.model || EMPTY_VALUE}
+                    label={t("common.model")}
+                    value={draft.model || EMPTY_SELECT_VALUE}
                     options={modelOptions}
                     disabled={busy}
                     onValueChange={(nextModel) => {
@@ -408,7 +393,7 @@ export function DreamSettingsCard({
                       setDraft({
                         mode: "custom",
                         provider: draft.provider,
-                        model: nextModel === EMPTY_VALUE ? "" : nextModel,
+                        model: nextModel === EMPTY_SELECT_VALUE ? "" : nextModel,
                       });
                     }}
                   />
@@ -451,7 +436,7 @@ export function DreamSettingsCard({
                     <Text
                       style={[styles.btnText, { color: theme.colors.foreground }]}
                     >
-                      Reload
+                      {t("common.reload")}
                     </Text>
                   </Pressable>
                 ) : null}
@@ -470,7 +455,7 @@ export function DreamSettingsCard({
                   <Text
                     style={[styles.hintText, { color: theme.colors.foregroundMuted }]}
                   >
-                    Unsaved changes
+                    {t("common.unsavedChanges")}
                   </Text>
                 ) : (
                   <View />
@@ -492,7 +477,7 @@ export function DreamSettingsCard({
                       <Text
                         style={[styles.btnText, { color: theme.colors.foreground }]}
                       >
-                        Reset
+                        {t("common.reset")}
                       </Text>
                     </Pressable>
                   ) : null}
@@ -526,7 +511,7 @@ export function DreamSettingsCard({
                         { color: theme.colors.accentForeground },
                       ]}
                     >
-                      Save
+                      {t("common.save")}
                     </Text>
                   </Pressable>
                 </View>

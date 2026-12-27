@@ -16,6 +16,7 @@ import {
   View,
   type ViewProps,
 } from "react-native";
+import { useTeamTranslation } from "./i18n";
 
 type HostPlatform = PluginHostProps["layout"]["platform"];
 
@@ -83,6 +84,7 @@ export function TeamDialog({
   confirmation,
   maxWidth = 1040,
 }: TeamDialogProps) {
+  const { t } = useTeamTranslation();
   const visible = open && !suspended;
   const useWideOverlay = shouldUseWideTeamDialog(compact, platform);
   const isConfirming = Boolean(confirmation);
@@ -153,13 +155,7 @@ export function TeamDialog({
     return null;
   }
 
-  function handleRequestClose() {
-    if (!visible) return;
-    onRequestClose();
-  }
-
   function handleKeyDown(event: WebKeyDownEvent) {
-    if (!visible) return;
     const key = event.key ?? event.nativeEvent?.key;
     if (key !== "Escape") return;
     const alreadyHandled =
@@ -181,7 +177,7 @@ export function TeamDialog({
         accessible={false}
         aria-hidden
         tabIndex={-1}
-        onPress={handleRequestClose}
+        onPress={onRequestClose}
         style={styles.backdrop}
       />
 
@@ -235,9 +231,9 @@ export function TeamDialog({
 
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="Close"
+            accessibilityLabel={t("common.close")}
             hitSlop={6}
-            onPress={handleRequestClose}
+            onPress={onRequestClose}
             style={({ pressed }) => [
               styles.closeButton,
               {
@@ -306,19 +302,24 @@ export interface DiscardConfirmationProps {
 }
 
 export function DiscardConfirmation({
-  title = "Discard unsaved changes?",
+  title,
   message,
   theme,
   compact,
   busy = false,
-  keepLabel = "Keep editing",
-  discardLabel = "Discard",
-  saveLabel = "Save & close",
+  keepLabel,
+  discardLabel,
+  saveLabel,
   saveDisabled = false,
   onKeepEditing,
   onDiscard,
   onSave,
 }: DiscardConfirmationProps) {
+  const { t } = useTeamTranslation();
+  const resolvedTitle = title ?? t("dialog.discardTitle");
+  const resolvedKeepLabel = keepLabel ?? t("dialog.keepEditing");
+  const resolvedDiscardLabel = discardLabel ?? t("dialog.discard");
+  const resolvedSaveLabel = saveLabel ?? t("dialog.saveAndClose");
   const isSaveDisabled = busy || saveDisabled;
 
   return (
@@ -353,7 +354,7 @@ export function DiscardConfirmation({
             accessibilityRole="header"
             style={[styles.confirmTitle, { color: theme.colors.foreground }]}
           >
-            {title}
+            {resolvedTitle}
           </Text>
           <Text
             style={[
@@ -380,7 +381,7 @@ export function DiscardConfirmation({
           style={({ pressed }) => [
             styles.confirmButton,
             compact ? styles.confirmButtonCompact : null,
-            styles.confirmSecondaryButton,
+            styles.confirmBorderedButton,
             {
               backgroundColor: theme.colors.surface2,
               borderColor: theme.colors.border,
@@ -391,7 +392,7 @@ export function DiscardConfirmation({
           <Text
             style={[styles.confirmButtonText, { color: theme.colors.foreground }]}
           >
-            {keepLabel}
+            {resolvedKeepLabel}
           </Text>
         </Pressable>
 
@@ -403,7 +404,7 @@ export function DiscardConfirmation({
           style={({ pressed }) => [
             styles.confirmButton,
             compact ? styles.confirmButtonCompact : null,
-            styles.confirmDangerButton,
+            styles.confirmBorderedButton,
             {
               backgroundColor: theme.colors.surface2,
               borderColor: theme.colors.statusDanger,
@@ -417,7 +418,7 @@ export function DiscardConfirmation({
               { color: theme.colors.statusDanger },
             ]}
           >
-            {discardLabel}
+            {resolvedDiscardLabel}
           </Text>
         </Pressable>
 
@@ -458,7 +459,7 @@ export function DiscardConfirmation({
                 { color: theme.colors.accentForeground },
               ]}
             >
-              {saveLabel}
+              {resolvedSaveLabel}
             </Text>
           </Pressable>
         ) : null}
@@ -633,10 +634,7 @@ const styles = StyleSheet.create({
     minHeight: 44,
     paddingVertical: 11,
   },
-  confirmSecondaryButton: {
-    borderWidth: 1,
-  },
-  confirmDangerButton: {
+  confirmBorderedButton: {
     borderWidth: 1,
   },
   confirmButtonText: {

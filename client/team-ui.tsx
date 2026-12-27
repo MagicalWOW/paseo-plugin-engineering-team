@@ -1,13 +1,107 @@
 import type { PluginTheme } from "@getpaseo/plugin";
+import type {
+  PluginTabLocation,
+  PluginWorkspaceLayout,
+} from "@getpaseo/plugin/client";
 import { Icon, TextInput } from "@getpaseo/plugin/client/ui";
 import { type ReactNode, useEffect, useState } from "react";
 import {
   ActivityIndicator,
+  Platform,
   Pressable,
   StyleSheet,
   Text,
   View,
 } from "react-native";
+import type {
+  ActiveEngineerInstance,
+  WorkspaceEngineerEntry,
+} from "../shared/types";
+import { defaultEnglishT, type TeamTranslator } from "./i18n";
+
+export const MONOSPACE_FONT = Platform.select({
+  ios: "Menlo",
+  android: "monospace",
+  default: "monospace",
+});
+
+export function getEngineerStatusTone(
+  activeInstances: readonly ActiveEngineerInstance[],
+): "running" | "active" | "idle" {
+  if (activeInstances.some((inst) => inst.status === "running")) {
+    return "running";
+  }
+  return activeInstances.length > 0 ? "active" : "idle";
+}
+
+export function countActiveInstances(
+  assigned: readonly WorkspaceEngineerEntry[],
+): number {
+  let total = 0;
+  for (const entry of assigned) {
+    total += entry.activeInstances.length;
+  }
+  return total;
+}
+
+export function formatActiveInstanceStatus(
+  status: string,
+  isCurrentTab: boolean,
+  t: TeamTranslator = defaultEnglishT,
+): string {
+  if (isCurrentTab) return t("composerPill.instanceCurrent");
+  if (status === "running") return t("composerPill.instanceRunning");
+  if (status === "idle") return t("composerPill.instanceOpen");
+  return status;
+}
+
+export function formatInstanceLabel(
+  engineerName: string,
+  instance: ActiveEngineerInstance,
+  index: number,
+  allInstances: readonly ActiveEngineerInstance[],
+): string {
+  const title = instance.title?.trim();
+  if (!title) return `${engineerName} #${index + 1}`;
+  const duplicateCount = allInstances.filter(
+    (item) => item.title?.trim() === title,
+  ).length;
+  return duplicateCount > 1 ? `${title} #${index + 1}` : title;
+}
+
+/**
+ * Focuses an agent tab in the workspace, ensuring hidden panes are revealed
+ * rather than leaving focus stuck in a collapsed pane.
+ */
+export function focusAgentTabInWorkspace(
+  workspaceLayout: PluginWorkspaceLayout,
+  targetAgentId: string,
+): PluginTabLocation {
+  const layoutState = workspaceLayout.get();
+  const existingTab = layoutState.tabs.find(
+    (tab) =>
+      tab.panelId === "paseo/agent" && tab.params.agentId === targetAgentId,
+  );
+  if (
+    existingTab &&
+    (existingTab.paneId === null ||
+      layoutState.panes.some((pane) => pane.id === existingTab.paneId))
+  ) {
+    workspaceLayout.focus(existingTab.id);
+    return { tabId: existingTab.id, paneId: existingTab.paneId };
+  }
+  const location = workspaceLayout.open(
+    {
+      panelId: "paseo/agent",
+      params: { agentId: targetAgentId },
+    },
+    { intent: "reveal" },
+  );
+  if (location?.tabId) {
+    workspaceLayout.focus(location.tabId);
+  }
+  return location;
+}
 
 export interface StatusDotProps {
   theme: PluginTheme;
@@ -35,6 +129,136 @@ export function StatusDot({ theme, tone, size = 8 }: StatusDotProps) {
         },
       ]}
     />
+  );
+}
+
+export interface TeamLoadingBoxProps {
+  theme: PluginTheme;
+  label: string;
+  inline?: boolean;
+}
+
+export function TeamLoadingBox({
+  theme,
+  label,
+  inline = false,
+}: TeamLoadingBoxProps) {
+  return (
+    <View style={inline ? styles.loadingInline : styles.loadingCentered}>
+      <ActivityIndicator size="small" color={theme.colors.accent} />
+      <Text style={[styles.loadingText, { color: theme.colors.foregroundMuted }]}>
+        {label}
+      </Text>
+    </View>
+  );
+}
+
+export interface TeamErrorBannerProps {
+  theme: PluginTheme;
+  message: string;
+  title?: string;
+  tone?: "danger" | "warning" | "muted";
+  icon?: "AlertCircle" | "AlertTriangle" | "Info";
+  actionLabel?: string;
+  onAction?: () => void;
+  actionDisabled?: boolean;
+  actionIcon?: "RefreshCw";
+}
+
+export function TeamErrorBanner({
+  theme,
+  message,
+  title,
+  tone = "danger",
+  icon,
+  actionLabel,
+  onAction,
+  actionDisabled = false,
+  actionIcon,
+}: TeamErrorBannerProps) {
+  const accentColor =
+    tone === "warning"
+      ? theme.colors.statusWarning
+      : tone === "muted"
+        ? theme.colors.foregroundMuted
+        : theme.colors.statusDanger;
+  const borderColor =
+    tone === "muted" ? theme.colors.border : accentColor;
+  const iconName =
+    icon ?? (tone === "warning" ? "AlertTriangle" : tone === "muted" ? "Info" : "AlertCircle");
+
+  return (
+    <View
+      style={[
+        styles.bannerCard,
+        {
+          backgroundColor: theme.colors.surface1,
+          borderColor,
+        },
+      ]}
+    >
+      <View style={styles.bannerHeaderRow}>
+        <Icon name={iconName} size={14} color={accentColor} />
+        <Text
+          style={[
+            title ? styles.bannerTitle : styles.bannerBody,
+            { color: title ? theme.colors.foreground : tone === "danger" ? accentColor : theme.colors.foreground },
+          ]}
+        >
+          {title ?? message}
+        </Text>
+        {actionLabel && onAction && !title ? (
+          <Pressable
+            accessibilityRole="button"
+            disabled={actionDisabled}
+            onPress={onAction}
+            style={[
+              styles.bannerActionButton,
+              {
+                backgroundColor: theme.colors.surface2,
+                borderColor: theme.colors.border,
+                opacity: actionDisabled ? 0.5 : 1,
+              },
+            ]}
+          >
+            {actionIcon ? (
+              <Icon name={actionIcon} size={12} color={theme.colors.foreground} />
+            ) : null}
+            <Text style={[styles.bannerActionText, { color: theme.colors.foreground }]}>
+              {actionLabel}
+            </Text>
+          </Pressable>
+        ) : null}
+      </View>
+      {title ? (
+        <Text style={[styles.bannerBody, { color: theme.colors.foregroundMuted }]}>
+          {message}
+        </Text>
+      ) : null}
+      {actionLabel && onAction && title ? (
+        <Pressable
+          accessibilityRole="button"
+          disabled={actionDisabled}
+          onPress={onAction}
+          style={[
+            styles.bannerActionButton,
+            styles.bannerActionSelfStart,
+            {
+              backgroundColor: theme.colors.surface2,
+              borderColor: theme.colors.border,
+              opacity: actionDisabled ? 0.5 : 1,
+            },
+          ]}
+        >
+          {actionIcon ? (
+            <Icon name={actionIcon} size={12} color={theme.colors.foreground} />
+          ) : null}
+          <Text style={[styles.bannerActionText, { color: theme.colors.foreground }]}>
+            {actionLabel}
+          </Text>
+        </Pressable>
+      ) : null}
+    </View>
   );
 }
 
@@ -67,87 +291,44 @@ export function GuildTagBadge({
 export interface GuildChipProps {
   theme: PluginTheme;
   name: string;
-  slug: string;
-  activeCount: number;
   selected: boolean;
   onSelect(): void;
-  onInsertMention?: () => void;
-  countLabel?: string;
+  countLabel: string;
+  showIcon?: boolean;
   accessibilityLabel?: string;
 }
 
 export function GuildChip({
   theme,
   name,
-  slug,
-  activeCount,
   selected,
   onSelect,
-  onInsertMention,
   countLabel,
+  showIcon = true,
   accessibilityLabel,
 }: GuildChipProps) {
-  const displayCount = countLabel ?? `${activeCount} active`;
-  const containerStyle = [
-    styles.guildChip,
-    onInsertMention ? styles.guildChipWithMention : styles.guildChipSimple,
-    {
-      backgroundColor: selected ? theme.colors.surface2 : theme.colors.surface1,
-      borderColor: selected ? theme.colors.accent : theme.colors.border,
-    },
-  ];
-
-  if (!onInsertMention) {
-    return (
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={accessibilityLabel}
-        accessibilityState={{ selected }}
-        onPress={onSelect}
-        style={containerStyle}
-      >
-        <Icon name="Tag" size={11} color={theme.colors.accent} />
-        <Text style={[styles.guildChipName, { color: theme.colors.foreground }]}>
-          {name}
-        </Text>
-        <Text style={[styles.guildChipCount, { color: theme.colors.foregroundMuted }]}>
-          {displayCount}
-        </Text>
-      </Pressable>
-    );
-  }
-
   return (
-    <View style={containerStyle}>
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={accessibilityLabel}
-        accessibilityState={{ selected }}
-        onPress={onSelect}
-        style={styles.guildChipMainPress}
-      >
-        <Icon name="Tag" size={11} color={theme.colors.accent} />
-        <Text style={[styles.guildChipName, { color: theme.colors.foreground }]}>
-          {name}
-        </Text>
-        <Text style={[styles.guildChipCount, { color: theme.colors.foregroundMuted }]}>
-          {displayCount}
-        </Text>
-      </Pressable>
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={`Insert @${slug}`}
-        onPress={onInsertMention}
-        style={[
-          styles.guildMentionButton,
-          { backgroundColor: theme.colors.surface0 },
-        ]}
-      >
-        <Text style={[styles.guildMentionText, { color: theme.colors.foregroundMuted }]}>
-          @
-        </Text>
-      </Pressable>
-    </View>
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={accessibilityLabel}
+      accessibilityState={{ selected }}
+      onPress={onSelect}
+      style={[
+        styles.guildChip,
+        {
+          backgroundColor: selected ? theme.colors.surface2 : theme.colors.surface1,
+          borderColor: selected ? theme.colors.accent : theme.colors.border,
+        },
+      ]}
+    >
+      {showIcon ? <Icon name="Tag" size={11} color={theme.colors.accent} /> : null}
+      <Text style={[styles.guildChipName, { color: theme.colors.foreground }]}>
+        {name}
+      </Text>
+      <Text style={[styles.guildChipCount, { color: theme.colors.foregroundMuted }]}>
+        {countLabel}
+      </Text>
+    </Pressable>
   );
 }
 
@@ -190,29 +371,25 @@ export function EngineerTeamRow({
     },
   ];
 
-  const mainContent = (
-    <>
-      <StatusDot theme={theme} tone={resolvedTone} />
-      <View style={styles.engineerRowText}>
-        <Text
-          numberOfLines={1}
-          style={[styles.engineerRowName, { color: theme.colors.foreground }]}
-        >
-          {name}
-        </Text>
-        <Text
-          numberOfLines={1}
-          style={[styles.engineerRowSubtitle, { color: theme.colors.foregroundMuted }]}
-        >
-          {subtitle}
-        </Text>
-      </View>
-    </>
-  );
-
   const topContent = (
     <>
-      <View style={styles.engineerRowMain}>{mainContent}</View>
+      <View style={styles.engineerRowMain}>
+        <StatusDot theme={theme} tone={resolvedTone} />
+        <View style={styles.engineerRowText}>
+          <Text
+            numberOfLines={1}
+            style={[styles.engineerRowName, { color: theme.colors.foreground }]}
+          >
+            {name}
+          </Text>
+          <Text
+            numberOfLines={1}
+            style={[styles.engineerRowSubtitle, { color: theme.colors.foregroundMuted }]}
+          >
+            {subtitle}
+          </Text>
+        </View>
+      </View>
       {trailing ? <View style={styles.engineerRowTrailing}>{trailing}</View> : null}
     </>
   );
@@ -354,6 +531,7 @@ export interface CollapsibleSectionHeaderProps {
   title: string;
   summaryLabel: string;
   summaryTone: "active" | "partial" | "off";
+  quiet?: boolean;
   expanded: boolean;
   accessibilityLabel: string;
   onToggle(): void;
@@ -364,12 +542,11 @@ export function CollapsibleSectionHeader({
   title,
   summaryLabel,
   summaryTone,
+  quiet = false,
   expanded,
   accessibilityLabel,
   onToggle,
 }: CollapsibleSectionHeaderProps) {
-  const isQuietActive =
-    summaryTone === "active" && summaryLabel === "All active";
   const dotColor =
     summaryTone === "active"
       ? theme.colors.statusSuccess
@@ -400,15 +577,13 @@ export function CollapsibleSectionHeader({
         <View
           style={[
             styles.disclosureSummaryBadge,
-            isQuietActive ? styles.disclosureSummaryQuiet : null,
+            quiet ? styles.disclosureSummaryQuiet : null,
             {
               backgroundColor:
-                isQuietActive || summaryTone === "off"
+                quiet || summaryTone === "off"
                   ? "transparent"
                   : theme.colors.surface2,
-              borderColor: isQuietActive
-                ? "transparent"
-                : theme.colors.border,
+              borderColor: quiet ? "transparent" : theme.colors.border,
             },
           ]}
         >
@@ -417,17 +592,17 @@ export function CollapsibleSectionHeader({
               styles.disclosureSummaryDot,
               {
                 backgroundColor: dotColor,
-                opacity: isQuietActive ? 0.65 : 1,
+                opacity: quiet ? 0.65 : 1,
               },
             ]}
           />
           <Text
             style={[
               styles.disclosureSummaryText,
-              isQuietActive ? styles.disclosureSummaryTextQuiet : null,
+              quiet ? styles.disclosureSummaryTextQuiet : null,
               {
                 color:
-                  isQuietActive || summaryTone === "off"
+                  quiet || summaryTone === "off"
                     ? theme.colors.foregroundMuted
                     : theme.colors.foreground,
               },
@@ -450,6 +625,59 @@ const styles = StyleSheet.create({
   statusDot: {
     flexShrink: 0,
   },
+  loadingCentered: {
+    paddingVertical: 20,
+    alignItems: "center",
+    gap: 8,
+  },
+  loadingInline: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    paddingVertical: 14,
+  },
+  loadingText: {
+    fontSize: 12,
+  },
+  bannerCard: {
+    borderWidth: 1,
+    borderRadius: 8,
+    padding: 10,
+    gap: 6,
+  },
+  bannerHeaderRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+  },
+  bannerTitle: {
+    flex: 1,
+    fontSize: 13,
+    fontWeight: "600",
+  },
+  bannerBody: {
+    flex: 1,
+    fontSize: 12,
+    lineHeight: 17,
+  },
+  bannerActionButton: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+    borderWidth: 1,
+    borderRadius: 6,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+  },
+  bannerActionSelfStart: {
+    alignSelf: "flex-start",
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+  },
+  bannerActionText: {
+    fontSize: 12,
+    fontWeight: "500",
+  },
   guildTagBadge: {
     flexDirection: "row",
     alignItems: "center",
@@ -466,22 +694,9 @@ const styles = StyleSheet.create({
     alignItems: "center",
     borderWidth: 1,
     borderRadius: 999,
-  },
-  guildChipSimple: {
     gap: 5,
     paddingHorizontal: 10,
     paddingVertical: 5,
-  },
-  guildChipWithMention: {
-    gap: 6,
-    paddingLeft: 9,
-    paddingRight: 5,
-    paddingVertical: 4,
-  },
-  guildChipMainPress: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 5,
   },
   guildChipName: {
     fontSize: 12,
@@ -489,14 +704,6 @@ const styles = StyleSheet.create({
   },
   guildChipCount: {
     fontSize: 11,
-  },
-  guildMentionButton: {
-    paddingHorizontal: 5,
-    paddingVertical: 2,
-    borderRadius: 999,
-  },
-  guildMentionText: {
-    fontSize: 10,
   },
   engineerRowCard: {
     borderWidth: 1,

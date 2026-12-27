@@ -6,13 +6,44 @@ import { useAgent } from "@getpaseo/plugin/client";
 import { Icon, useToast } from "@getpaseo/plugin/client/ui";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import type { RoutingTimelineData } from "../shared/types";
+import { type TeamTranslator, useTeamTranslation } from "./i18n";
 
-const SOURCE_LABELS: Record<RoutingTimelineData["source"], string> = {
-  mention: "@mention",
-  slash: "/command",
-  tool: "team tool",
-  ui: "team panel",
-};
+const SOURCE_LABEL_KEYS = {
+  mention: "routing.source.mention",
+  slash: "routing.source.slash",
+  tool: "routing.source.tool",
+  ui: "routing.source.ui",
+} as const;
+
+function formatLocalizedSummary(
+  data: RoutingTimelineData,
+  t: TeamTranslator,
+): string {
+  if (data.deliveries.length === 0) {
+    if (data.warnings.length > 0) {
+      return data.warnings[0];
+    }
+    return data.summary && data.summary !== "No Engineers notified."
+      ? data.summary
+      : t("routing.noEngineersNotified");
+  }
+
+  const started: string[] = [];
+  const messaged: string[] = [];
+  for (const d of data.deliveries) {
+    const label = `${d.engineerName} (@${d.engineerSlug})`;
+    if (d.action === "started") started.push(label);
+    else if (d.action === "messaged") messaged.push(label);
+  }
+  const parts: string[] = [];
+  if (started.length > 0) {
+    parts.push(t("routing.startedSummary", { list: started.join(", ") }));
+  }
+  if (messaged.length > 0) {
+    parts.push(t("routing.notifiedSummary", { list: messaged.join(", ") }));
+  }
+  return parts.join(" · ");
+}
 
 export function createRoutingTimelineItem(client: PluginClientContext) {
   return function RoutingTimelineItem({
@@ -21,6 +52,7 @@ export function createRoutingTimelineItem(client: PluginClientContext) {
     theme,
     layout,
   }: PluginTimelineItemProps<RoutingTimelineData>) {
+    const { t } = useTeamTranslation();
     const toast = useToast();
     const workspaceId =
       useAgent(agentId, (agent) => agent?.workspaceId ?? null) ?? null;
@@ -53,12 +85,12 @@ export function createRoutingTimelineItem(client: PluginClientContext) {
           <View style={styles.summaryRow}>
             <Icon name="Sparkles" size={14} color={theme.colors.accent} />
             <Text style={[styles.summaryText, { color: theme.colors.foreground }]}>
-              {data.summary}
+              {formatLocalizedSummary(data, t)}
             </Text>
           </View>
           <View style={[styles.sourceBadge, { backgroundColor: theme.colors.surface2 }]}>
             <Text style={[styles.sourceText, { color: theme.colors.foregroundMuted }]}>
-              {SOURCE_LABELS[data.source]}
+              {t(SOURCE_LABEL_KEYS[data.source])}
             </Text>
           </View>
         </View>
@@ -97,7 +129,9 @@ export function createRoutingTimelineItem(client: PluginClientContext) {
                   <Text
                     style={[styles.deliveryAction, { color: theme.colors.foregroundMuted }]}
                   >
-                    {isStarted ? "started" : "messaged"}
+                    {isStarted
+                      ? t("routing.action.started")
+                      : t("routing.action.messaged")}
                   </Text>
                   {workspaceId ? (
                     <Icon

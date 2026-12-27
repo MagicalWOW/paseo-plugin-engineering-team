@@ -2,8 +2,6 @@ import type {
   PluginClientContext,
   PluginComposerPillItemProps,
   PluginComposerPillPopoverProps,
-  PluginTabLocation,
-  PluginWorkspaceLayout,
 } from "@getpaseo/plugin/client";
 import { useWorkspaceLayout } from "@getpaseo/plugin/client";
 import {
@@ -21,18 +19,39 @@ import {
   View,
 } from "react-native";
 import {
-  type ActiveEngineerInstance,
   engineerGuildSlugs,
   type GuildSummary,
   type WorkspaceEngineerEntry,
 } from "../shared/types";
 import {
+  getErrorMessage,
   type TeamSyncHub,
   useStartOrMessageEngineer,
   useWorkspaceTeam,
   withTeamSyncHub,
 } from "./host-data";
-import { EngineerTeamRow, GuildChip, StatusDot } from "./team-ui";
+import { useTeamTranslation } from "./i18n";
+import {
+  countActiveInstances,
+  EngineerTeamRow,
+  focusAgentTabInWorkspace,
+  formatActiveInstanceStatus,
+  formatInstanceLabel,
+  getEngineerStatusTone,
+  GuildChip,
+  StatusDot,
+  TeamErrorBanner,
+  TeamLoadingBox,
+} from "./team-ui";
+
+export {
+  focusAgentTabInWorkspace,
+  formatActiveInstanceStatus,
+  formatInstanceLabel,
+};
+
+const EMPTY_ASSIGNED: readonly WorkspaceEngineerEntry[] = [];
+const EMPTY_GUILDS: readonly GuildSummary[] = [];
 
 /**
  * Filter assigned Engineers by an optional guild slug.
@@ -64,88 +83,6 @@ export function reconcileSelectedGuild(
     : null;
 }
 
-/**
- * Format an active tab's status label so open waiting tabs ("open") are never
- * confused with unstarted Engineers ("not started").
- */
-export function formatActiveInstanceStatus(
-  status: string,
-  isCurrent: boolean,
-): string {
-  if (isCurrent) return "current";
-  if (status === "running") return "running";
-  if (status === "idle") return "open";
-  return status;
-}
-
-/**
- * Build a readable label for one instance when an Engineer has multiple active tabs.
- */
-export function formatInstanceLabel(
-  engineerName: string,
-  instance: ActiveEngineerInstance,
-  index: number,
-  allInstances: readonly ActiveEngineerInstance[],
-): string {
-  const rawTitle = instance.title?.trim() ?? "";
-  if (!rawTitle) {
-    return `${engineerName} #${index + 1}`;
-  }
-  const hasDuplicateTitle =
-    allInstances.filter((item) => (item.title?.trim() ?? "") === rawTitle).length > 1;
-  return hasDuplicateTitle ? `${rawTitle} #${index + 1}` : rawTitle;
-}
-
-/**
- * Focus an existing `paseo/agent` tab in the workspace layout if already visible,
- * or reveal/open and focus it when hidden (e.g. collapsed Explorer) or newly created.
- */
-export function focusAgentTabInWorkspace(
-  workspaceLayout: PluginWorkspaceLayout,
-  targetAgentId: string,
-): PluginTabLocation {
-  const layoutState = workspaceLayout.get();
-  const existingTab = layoutState.tabs.find(
-    (tab) =>
-      tab.panelId === "paseo/agent" && tab.params.agentId === targetAgentId,
-  );
-
-  if (existingTab) {
-    const isInVisiblePane =
-      existingTab.paneId === null ||
-      layoutState.panes.some((pane) => pane.id === existingTab.paneId);
-
-    if (isInVisiblePane) {
-      workspaceLayout.focus(existingTab.id);
-      return { tabId: existingTab.id, paneId: existingTab.paneId };
-    }
-  }
-
-  const location = workspaceLayout.open(
-    {
-      panelId: "paseo/agent",
-      params: { agentId: targetAgentId },
-    },
-    { intent: "reveal" },
-  );
-  if (location?.tabId) {
-    workspaceLayout.focus(location.tabId);
-  }
-  return location;
-}
-
-function getErrorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
-function getEngineerStatusTone(
-  instances: readonly ActiveEngineerInstance[],
-): "active" | "running" | "idle" {
-  if (instances.length === 0) return "idle";
-  if (instances.some((inst) => inst.status === "running")) return "running";
-  return "active";
-}
-
 export function createTeamComposerPill(
   _client: PluginClientContext,
   syncHub: TeamSyncHub,
@@ -158,13 +95,14 @@ export function createTeamComposerPill(
     close,
     openScreen,
   }: PluginComposerPillPopoverProps) {
+    const { t } = useTeamTranslation();
     const toast = useToast();
     const workspaceLayout = useWorkspaceLayout(workspaceId);
     const teamQuery = useWorkspaceTeam(workspaceId);
     const startOrMessage = useStartOrMessageEngineer();
 
-    const assigned = teamQuery.data?.assigned ?? [];
-    const guilds = teamQuery.data?.guilds ?? [];
+    const assigned = teamQuery.data?.assigned ?? EMPTY_ASSIGNED;
+    const guilds = teamQuery.data?.guilds ?? EMPTY_GUILDS;
     const projectPath = teamQuery.data?.projectPath ?? null;
     const parseError = teamQuery.data?.parseError ?? null;
 
@@ -190,29 +128,25 @@ export function createTeamComposerPill(
     useEffect(() => {
       setSelectedGuildSlug(null);
       setActionError(null);
-      startingSlugsRef.current.clear();
-      setStartingSlugs(new Set());
+      if (startingSlugsRef.current.size > 0) {
+        startingSlugsRef.current.clear();
+        setStartingSlugs(new Set());
+      }
     }, [workspaceId]);
 
-    // Reconcile selected guild filter when the workspace roster updates.
-    useEffect(() => {
-      const nextGuild = reconcileSelectedGuild(guilds, selectedGuildSlug);
-      if (nextGuild !== selectedGuildSlug) {
-        setSelectedGuildSlug(nextGuild);
-      }
-    }, [guilds, selectedGuildSlug]);
+    const effectiveGuildSlug = reconcileSelectedGuild(guilds, selectedGuildSlug);
 
     const filteredEngineers = useMemo(
-      () => filterEngineersByGuild(assigned, selectedGuildSlug),
-      [assigned, selectedGuildSlug],
+      () => filterEngineersByGuild(assigned, effectiveGuildSlug),
+      [assigned, effectiveGuildSlug],
     );
 
     const selectedGuild = useMemo(
       () =>
-        selectedGuildSlug
-          ? (guilds.find((guild) => guild.slug === selectedGuildSlug) ?? null)
+        effectiveGuildSlug
+          ? (guilds.find((guild) => guild.slug === effectiveGuildSlug) ?? null)
           : null,
-      [guilds, selectedGuildSlug],
+      [guilds, effectiveGuildSlug],
     );
 
     function openProjectSettings() {
@@ -289,8 +223,11 @@ export function createTeamComposerPill(
     }
 
     const engineersHeading = selectedGuild
-      ? `Engineers in ${selectedGuild.name} (${filteredEngineers.length})`
-      : `Engineers (${assigned.length})`;
+      ? t("composerPill.engineersInGuild", {
+          name: selectedGuild.name,
+          count: filteredEngineers.length,
+        })
+      : t("common.engineersCount", { count: assigned.length });
 
     return (
       <View
@@ -309,156 +246,61 @@ export function createTeamComposerPill(
             <View style={styles.headerTitleRow}>
               <Icon name="Users" size={16} color={theme.colors.accent} />
               <Text style={[styles.headerTitle, { color: theme.colors.foreground }]}>
-                Engineering Team
+                {t("nav.engineeringTeam")}
               </Text>
             </View>
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel="Manage Project Team"
+              accessibilityLabel={t("common.manageProjectTeam")}
               onPress={openProjectSettings}
               style={styles.manageButton}
             >
               <Icon name="Settings" size={13} color={theme.colors.foregroundMuted} />
               <Text style={[styles.manageText, { color: theme.colors.foregroundMuted }]}>
-                Manage
+                {t("common.manage")}
               </Text>
             </Pressable>
           </View>
 
           {parseError ? (
-            <View
-              style={[
-                styles.errorBanner,
-                {
-                  backgroundColor: theme.colors.surface2,
-                  borderColor: theme.colors.statusDanger,
-                },
-              ]}
-            >
-              <View style={styles.errorBannerHeader}>
-                <Icon
-                  name="AlertTriangle"
-                  size={14}
-                  color={theme.colors.statusDanger}
-                />
-                <Text
-                  style={[styles.errorBannerTitle, { color: theme.colors.statusDanger }]}
-                >
-                  Malformed .paseo/engineers.json
-                </Text>
-              </View>
-              <Text style={[styles.errorBannerBody, { color: theme.colors.foreground }]}>
-                {parseError}
-              </Text>
-            </View>
+            <TeamErrorBanner
+              theme={theme}
+              title={t("common.malformedConfig")}
+              message={parseError}
+              icon="AlertTriangle"
+            />
           ) : null}
 
           {teamQuery.error && teamQuery.data ? (
-            <View
-              style={[
-                styles.errorBanner,
-                {
-                  backgroundColor: theme.colors.surface2,
-                  borderColor: theme.colors.statusDanger,
-                },
-              ]}
-            >
-              <View style={styles.errorBannerHeader}>
-                <Icon
-                  name="AlertTriangle"
-                  size={14}
-                  color={theme.colors.statusDanger}
-                />
-                <Text
-                  style={[styles.errorBannerBody, { color: theme.colors.statusDanger }]}
-                >
-                  Could not refresh workspace team: {getErrorMessage(teamQuery.error)}
-                </Text>
-              </View>
-              <Pressable
-                accessibilityRole="button"
-                onPress={() => void teamQuery.refetch()}
-                style={[
-                  styles.retryButton,
-                  {
-                    backgroundColor: theme.colors.surface0,
-                    borderColor: theme.colors.border,
-                  },
-                ]}
-              >
-                <Text style={[styles.retryText, { color: theme.colors.foreground }]}>
-                  Retry
-                </Text>
-              </Pressable>
-            </View>
+            <TeamErrorBanner
+              theme={theme}
+              message={t("composerPill.refreshError", {
+                error: getErrorMessage(teamQuery.error),
+              })}
+              icon="AlertTriangle"
+              actionLabel={t("common.retry")}
+              onAction={() => void teamQuery.refetch()}
+            />
           ) : null}
 
           {actionError ? (
-            <View
-              style={[
-                styles.errorBanner,
-                {
-                  backgroundColor: theme.colors.surface2,
-                  borderColor: theme.colors.statusDanger,
-                },
-              ]}
-            >
-              <View style={styles.errorBannerHeader}>
-                <Icon
-                  name="AlertTriangle"
-                  size={14}
-                  color={theme.colors.statusDanger}
-                />
-                <Text
-                  style={[styles.errorBannerBody, { color: theme.colors.statusDanger }]}
-                >
-                  {actionError}
-                </Text>
-              </View>
-            </View>
+            <TeamErrorBanner
+              theme={theme}
+              message={actionError}
+              icon="AlertTriangle"
+            />
           ) : null}
 
           {teamQuery.isLoading && !teamQuery.data ? (
-            <View style={styles.loadingBox}>
-              <ActivityIndicator size="small" color={theme.colors.accent} />
-              <Text style={[styles.loadingText, { color: theme.colors.foregroundMuted }]}>
-                Loading workspace team...
-              </Text>
-            </View>
+            <TeamLoadingBox theme={theme} label={t("common.loadingWorkspaceTeam")} />
           ) : teamQuery.error && !teamQuery.data ? (
-            <View
-              style={[
-                styles.errorBanner,
-                {
-                  backgroundColor: theme.colors.surface1,
-                  borderColor: theme.colors.statusDanger,
-                },
-              ]}
-            >
-              <Text style={[styles.errorBannerTitle, { color: theme.colors.statusDanger }]}>
-                Could not load workspace team
-              </Text>
-              <Text
-                style={[styles.errorBannerBody, { color: theme.colors.foregroundMuted }]}
-              >
-                {getErrorMessage(teamQuery.error)}
-              </Text>
-              <Pressable
-                accessibilityRole="button"
-                onPress={() => void teamQuery.refetch()}
-                style={[
-                  styles.retryButton,
-                  {
-                    backgroundColor: theme.colors.surface2,
-                    borderColor: theme.colors.border,
-                  },
-                ]}
-              >
-                <Text style={[styles.retryText, { color: theme.colors.foreground }]}>
-                  Retry
-                </Text>
-              </Pressable>
-            </View>
+            <TeamErrorBanner
+              theme={theme}
+              title={t("composerPill.loadError")}
+              message={getErrorMessage(teamQuery.error)}
+              actionLabel={t("common.retry")}
+              onAction={() => void teamQuery.refetch()}
+            />
           ) : assigned.length === 0 ? (
             <View
               style={[
@@ -471,7 +313,7 @@ export function createTeamComposerPill(
             >
               <Icon name="Users" size={20} color={theme.colors.foregroundMuted} />
               <Text style={[styles.emptyTitle, { color: theme.colors.foreground }]}>
-                No Engineers assigned to this project
+                {t("common.noEngineersAssignedToProject")}
               </Text>
               <Pressable
                 accessibilityRole="button"
@@ -486,7 +328,7 @@ export function createTeamComposerPill(
               >
                 <Icon name="Settings" size={13} color={theme.colors.foreground} />
                 <Text style={[styles.emptyActionText, { color: theme.colors.foreground }]}>
-                  Manage Project Team
+                  {t("common.manageProjectTeam")}
                 </Text>
               </Pressable>
             </View>
@@ -495,58 +337,31 @@ export function createTeamComposerPill(
               {guilds.length > 0 ? (
                 <View style={styles.sectionBlock}>
                   <Text style={[styles.sectionLabel, { color: theme.colors.foregroundMuted }]}>
-                    Guilds
+                    {t("common.guilds")}
                   </Text>
                   <View style={styles.guildsWrap}>
-                    <Pressable
-                      accessibilityRole="button"
-                      accessibilityLabel="Show all Engineers"
-                      accessibilityState={{ selected: selectedGuildSlug === null }}
-                      onPress={() => setSelectedGuildSlug(null)}
-                      style={[
-                        styles.allGuildChip,
-                        {
-                          backgroundColor:
-                            selectedGuildSlug === null
-                              ? theme.colors.surface2
-                              : theme.colors.surface1,
-                          borderColor:
-                            selectedGuildSlug === null
-                              ? theme.colors.accent
-                              : theme.colors.border,
-                        },
-                      ]}
-                    >
-                      <Text
-                        style={[
-                          styles.allGuildChipLabel,
-                          { color: theme.colors.foreground },
-                        ]}
-                      >
-                        All
-                      </Text>
-                      <Text
-                        style={[
-                          styles.allGuildChipCount,
-                          { color: theme.colors.foregroundMuted },
-                        ]}
-                      >
-                        {assigned.length}
-                      </Text>
-                    </Pressable>
+                    <GuildChip
+                      theme={theme}
+                      name={t("common.all")}
+                      countLabel={String(assigned.length)}
+                      selected={effectiveGuildSlug === null}
+                      showIcon={false}
+                      accessibilityLabel={t("composerPill.showAllEngineers")}
+                      onSelect={() => setSelectedGuildSlug(null)}
+                    />
 
                     {guilds.map((guild) => {
-                      const isSelected = selectedGuildSlug === guild.slug;
+                      const isSelected = effectiveGuildSlug === guild.slug;
                       return (
                         <GuildChip
                           key={guild.slug}
                           theme={theme}
                           name={guild.name}
-                          slug={guild.slug}
-                          activeCount={guild.activeCount}
                           countLabel={String(guild.engineerSlugs.length)}
                           selected={isSelected}
-                          accessibilityLabel={`Filter by guild ${guild.name}`}
+                          accessibilityLabel={t("composerPill.filterByGuild", {
+                            name: guild.name,
+                          })}
                           onSelect={() =>
                             setSelectedGuildSlug(isSelected ? null : guild.slug)
                           }
@@ -573,7 +388,7 @@ export function createTeamComposerPill(
                     ]}
                   >
                     <Text style={[styles.emptyTitle, { color: theme.colors.foreground }]}>
-                      No Engineers in this guild
+                      {t("composerPill.noEngineersInGuild")}
                     </Text>
                     <Pressable
                       accessibilityRole="button"
@@ -589,7 +404,7 @@ export function createTeamComposerPill(
                       <Text
                         style={[styles.emptyActionText, { color: theme.colors.foreground }]}
                       >
-                        Show all Engineers
+                        {t("composerPill.showAllEngineers")}
                       </Text>
                     </Pressable>
                   </View>
@@ -602,19 +417,22 @@ export function createTeamComposerPill(
                     );
                     const statusTone = getEngineerStatusTone(entry.activeInstances);
                     const subtitle = isStarting
-                      ? `@${entry.engineer.slug} · starting...`
+                      ? `@${entry.engineer.slug} · ${t("composerPill.statusStarting")}`
                       : activeCount > 1
-                        ? `@${entry.engineer.slug} · ${activeCount} open`
+                        ? `@${entry.engineer.slug} · ${t("composerPill.statusOpenCount", {
+                            count: activeCount,
+                          })}`
                         : activeCount === 1
                           ? `@${entry.engineer.slug} · ${
                               hasCurrentTab
-                                ? "current tab"
+                                ? t("composerPill.statusCurrentTab")
                                 : formatActiveInstanceStatus(
                                     entry.activeInstances[0].status,
                                     false,
+                                    t,
                                   )
                             }`
-                          : `@${entry.engineer.slug} · not started`;
+                          : `@${entry.engineer.slug} · ${t("composerPill.statusNotStarted")}`;
 
                     return (
                       <EngineerTeamRow
@@ -628,8 +446,10 @@ export function createTeamComposerPill(
                         disabled={isStarting}
                         accessibilityLabel={
                           activeCount > 0
-                            ? `Switch to ${entry.engineer.name}`
-                            : `Start ${entry.engineer.name}`
+                            ? t("composerPill.switchTo", { name: entry.engineer.name })
+                            : t("composerPill.startEngineer", {
+                                name: entry.engineer.name,
+                              })
                         }
                         onPress={() => handleEngineerRowPress(entry)}
                         trailing={
@@ -665,7 +485,7 @@ export function createTeamComposerPill(
                                   { color: theme.colors.foreground },
                                 ]}
                               >
-                                Start
+                                {t("common.start")}
                               </Text>
                             </View>
                           )
@@ -690,7 +510,9 @@ export function createTeamComposerPill(
                                 <Pressable
                                   key={inst.agentId}
                                   accessibilityRole="button"
-                                  accessibilityLabel={`Switch to ${instanceLabel}`}
+                                  accessibilityLabel={t("composerPill.switchTo", {
+                                    name: instanceLabel,
+                                  })}
                                   accessibilityState={{ selected: isCurrentInstance }}
                                   onPress={() => switchToAgentTab(inst.agentId)}
                                   style={[
@@ -732,6 +554,7 @@ export function createTeamComposerPill(
                                     {formatActiveInstanceStatus(
                                       inst.status,
                                       isCurrentInstance,
+                                      t,
                                     )}
                                   </Text>
                                   <Icon
@@ -765,24 +588,26 @@ export function createTeamComposerPill(
     workspaceId,
     openPopover,
   }: PluginComposerPillItemProps) {
+    const { t } = useTeamTranslation();
     const teamQuery = useWorkspaceTeam(workspaceId);
-    const assigned = teamQuery.data?.assigned ?? [];
+    const assigned = teamQuery.data?.assigned ?? EMPTY_ASSIGNED;
     const hasParseError = Boolean(teamQuery.data?.parseError);
 
     if (assigned.length === 0 && !hasParseError) {
       return null;
     }
 
-    const activeCount = assigned.reduce(
-      (sum, entry) => sum + entry.activeInstances.length,
-      0,
-    );
+    const activeCount = countActiveInstances(assigned);
 
     return (
       <ComposerPill
         icon="Users"
-        label={activeCount > 0 ? `Engineers · ${activeCount}` : "Engineers"}
-        title="Engineering Team"
+        label={
+          activeCount > 0
+            ? t("composerPill.labelWithCount", { count: activeCount })
+            : t("nav.engineers")
+        }
+        title={t("nav.engineeringTeam")}
         onPress={() => openPopover(TeamSwitcherPopover)}
       />
     );
@@ -831,46 +656,6 @@ const styles = StyleSheet.create({
   manageText: {
     fontSize: 12,
   },
-  errorBanner: {
-    borderWidth: 1,
-    borderRadius: 8,
-    paddingHorizontal: 10,
-    paddingVertical: 8,
-    gap: 4,
-  },
-  errorBannerHeader: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 6,
-  },
-  errorBannerTitle: {
-    fontSize: 12,
-    fontWeight: "600",
-  },
-  errorBannerBody: {
-    flex: 1,
-    fontSize: 12,
-  },
-  retryButton: {
-    alignSelf: "flex-start",
-    borderWidth: 1,
-    borderRadius: 6,
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    marginTop: 4,
-  },
-  retryText: {
-    fontSize: 12,
-    fontWeight: "600",
-  },
-  loadingBox: {
-    padding: 20,
-    alignItems: "center",
-    gap: 8,
-  },
-  loadingText: {
-    fontSize: 12,
-  },
   emptyCard: {
     borderWidth: 1,
     borderRadius: 8,
@@ -907,22 +692,6 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     flexWrap: "wrap",
     gap: 6,
-  },
-  allGuildChip: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 5,
-    borderWidth: 1,
-    borderRadius: 999,
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-  },
-  allGuildChipLabel: {
-    fontSize: 12,
-    fontWeight: "500",
-  },
-  allGuildChipCount: {
-    fontSize: 11,
   },
   startBadge: {
     flexDirection: "row",

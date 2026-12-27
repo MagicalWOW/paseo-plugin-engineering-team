@@ -1,6 +1,6 @@
 # Paseo Engineers
 
-Open-source Paseo plugin (`paseo-engineers`) with a companion CLI (`scripts/paseo-engineers.mjs`) and skill (`skills/paseo-engineers/`). Distributed as a public Git plugin for the Paseo plugin directory.
+Open-source Paseo plugin (`paseo-engineers`) with a companion CLI (`scripts/paseo-engineers.mjs`) and skill (`skills/paseo-engineers/`). Publish `@magicalwow/paseo-engineers` publicly on npm and keep Git installs available. Use `npm:@magicalwow/paseo-engineers` as the Paseo directory source.
 
 ## Layout
 
@@ -13,9 +13,10 @@ Open-source Paseo plugin (`paseo-engineers`) with a companion CLI (`scripts/pase
 
 ## Rules
 
-- Run checks locally with `./bin/check`. Keep this repository free of GitHub Actions workflows.
-- Keep runtime boundaries strict (`client/`, `server/`, `shared/`) and host-provided packages in `devDependencies`.
-- Keep `OVERVIEW.md` free of install commands (`paseo plugin add`, `npm install`, `npm i`).
+- Local `./bin/check` is the sole verification gate. Keep branch and pull request CI disabled.
+- The only GitHub Actions workflow, `.github/workflows/release.yml`, runs only on pushed stable `vX.Y.Z` tags. It verifies the package name and version, publishes to npm with OIDC and provenance, then creates the GitHub Release if missing. Never store npm tokens.
+- Keep runtime boundaries strict (`client/`, `server/`, `shared/`) and runtime dependencies at zero. Put host-provided packages and types in `devDependencies`.
+- Keep `OVERVIEW.md` and its translations free of install commands (`paseo plugin add`, `npm install`, `npm i`).
 - Keep `.paseo/` gitignored and untracked in this public repository.
 
 ## Commands
@@ -23,4 +24,5 @@ Open-source Paseo plugin (`paseo-engineers`) with a companion CLI (`scripts/pase
 - `./bin/check` - syntax, config, typecheck, and test gate (stamps clean `HEAD` for `.githooks/pre-push`).
 - `./bin/dev` - prints local Paseo install, reload, and log commands.
 - `./bin/merge [<branch>]` - merges a branch into `main`, runs `./bin/check`, and pushes `main`.
-- `./bin/deploy [--dry-run]` - tags and pushes `v<version>` from `package.json` on synced, checked `main` (optional `gh` release).
+- `./bin/release [--dry-run] <major|minor|patch|security|X.Y.Z>` - on clean, synced `main`, commits any version bump, runs `./bin/check` offline, then atomically pushes `main` and `v<version>`. No local `gh` required.
+- `./bin/deploy [--dry-run]` - checks release readiness and prints steps to release, verify a fresh npm install, and submit to the Paseo directory. Dry runs skip branch and remote checks.

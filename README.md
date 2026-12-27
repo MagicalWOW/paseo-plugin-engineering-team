@@ -4,16 +4,25 @@ Define reusable specialist Engineers with their own models and profiles, assign 
 
 ![Designed graphic with the headline “Give each agent a name and a job”, three steps (define a role, assign to a project, call @reviewer), and a workspace mock routing an @reviewer message to the Reviewer tab](assets/hero-en.png)
 
-## Install from GitHub
+## Install
 
-Use Paseo 0.21.2 or later with plugins enabled. The daemon needs access to GitHub. Like other Paseo plugins, this code runs unsandboxed. Review the source before trusting it.
+Use Paseo 0.21.2 or later with plugins enabled. Like other Paseo plugins, this code runs unsandboxed. Review the source before trusting it.
+
+Install from npm:
+
+```sh
+paseo plugin add npm:@magicalwow/paseo-engineers
+paseo plugin ls
+```
+
+Or install from Git. The daemon needs access to GitHub for this option:
 
 ```sh
 paseo plugin add git:MagicalWOW/paseo-plugin-engineering-team
 paseo plugin ls
 ```
 
-Check that `paseo-engineers` shows **running**. Allow the plugin in your client when prompted. To select a specific revision, append `--ref` and a commit SHA to the install command. The plugin uses Paseo's host libraries and needs no separate build, API key or npm package.
+Check that `paseo-engineers` shows **running**. Allow the plugin in your client when prompted. To select a specific Git revision, append `--ref` and a commit SHA to the Git install command. The plugin uses Paseo's host libraries and needs no separate build or API key.
 
 ## Try a code review
 
@@ -90,7 +99,7 @@ Review project files before trusting them or sharing them. Ignore `.paseo/` in G
 
 ## Optional CLI and agent skill
 
-Use Node.js 20 or later and a checkout on the daemon host. Run the CLI with the same environment as the daemon. The Git plugin install does not add a command to your shell.
+Use Node.js 20 or later and a checkout on the daemon host. Run the CLI with the same environment as the daemon. A plugin install does not add a command to your shell.
 
 ```sh
 node scripts/paseo-engineers.mjs list --json
@@ -105,9 +114,13 @@ Use Node.js 24 or 26 for development. Checks run locally. Run `npm ci --ignore-s
 
 ## Releases
 
-This project ships from GitHub. npm publication is planned but not yet published, so install from Git for now. Keep `"private": true` in `package.json` to prevent accidental npm publication. The `files` list in `package.json` already covers `paseo-plugin.json`, `OVERVIEW.md`, and `OVERVIEW.*.md`, so the directory listing ships inside a future npm package. For a tagged release, update the package version and lockfile together, then run `./bin/deploy --dry-run` on the merged main branch before `./bin/deploy`.
+This project publishes to npm as `@magicalwow/paseo-engineers` and creates a GitHub Release from the same version tag.
 
-For each [directory submission](https://github.com/getpaseo/plugins/issues/new?template=submit-plugin.yml), use **Paseo Engineers** as the title, the [repository URL](https://github.com/MagicalWOW/paseo-plugin-engineering-team) and tested commit or tag as the source, and **Orchestration** and **Workspaces** as categories. Keep the English listing ([OVERVIEW.md](OVERVIEW.md)), the Simplified Chinese listing ([OVERVIEW.zh-CN.md](OVERVIEW.zh-CN.md)), and the media current. [Paseo reviews each Git update](https://paseo.sh/docs/plugins/publishing) separately.
+On the merged `main` branch, run `./bin/release <major|minor|patch|security|X.Y.Z>` to release a new version, or `./bin/release <version>` with the current version to release it as is. Use `./bin/release --dry-run <...>` to check the release first. The command runs `./bin/check`, commits any version bump in `package.json` and `package-lock.json`, tags `v<version>`, and pushes `main` and the tag together. It does not need `gh` or a browser approval.
+
+The pushed tag runs the release workflow in GitHub Actions. The workflow checks that the tag matches the package name and version, publishes the package to npm with provenance, and then creates the GitHub Release. Run `./bin/deploy --dry-run` to check release readiness and print the next steps, including how to verify a fresh npm install.
+
+For each [directory submission](https://github.com/getpaseo/plugins/issues/new?template=submit-plugin.yml), use **Paseo Engineers** as the title, `npm:@magicalwow/paseo-engineers` as the source, and **Orchestration** and **Workspaces** as categories. Keep the English listing ([OVERVIEW.md](OVERVIEW.md)), the Simplified Chinese listing ([OVERVIEW.zh-CN.md](OVERVIEW.zh-CN.md)), and the media current.
 
 ## License
 

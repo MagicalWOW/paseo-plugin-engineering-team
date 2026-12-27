@@ -1,7 +1,6 @@
 {
-  "name": "paseo-engineers",
-  "private": true,
-  "version": "0.1.0",
+  "name": "@magicalwow/paseo-engineers",
+  "version": "1.0.0",
   "description": "Define reusable specialist Engineers with their own models and profiles, assign them to projects with local instructions and persistent memory and skills, and collaborate with them by @mention, guild, or engineers_call across workspaces.",
   "keywords": [
     "paseo",
@@ -21,18 +20,20 @@
     "type": "git",
     "url": "git+https://github.com/MagicalWOW/paseo-plugin-engineering-team.git"
   },
+  "publishConfig": {
+    "access": "public"
+  },
   "bin": {
     "paseo-engineers": "scripts/paseo-engineers.mjs"
   },
   "files": [
     "paseo-plugin.json",
+    "LICENSE",
     "OVERVIEW.md",
     "OVERVIEW.*.md",
     "assets/",
-    "index.client.ts",
     "index.client.tsx",
     "index.server.ts",
-    "index.server.tsx",
     "client/",
     "server/",
     "shared/",
@@ -40,7 +41,7 @@
     "skills/"
   ],
   "scripts": {
-    "typecheck": "tsc --noEmit && tsc -p tsconfig.client.json --noEmit",
+    "typecheck": "tsc -p tsconfig.server.json --noEmit --incremental --tsBuildInfoFile node_modules/.cache/tsc-server.tsbuildinfo & p=$!; s=0; tsc -p tsconfig.client.json --noEmit --incremental --tsBuildInfoFile node_modules/.cache/tsc-client.tsbuildinfo || s=$?; wait $p || s=$?; exit $s",
     "test": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./scripts/test-ts-loader.mjs --test \"tests/*.test.mjs\""
   },
   "devDependencies": {

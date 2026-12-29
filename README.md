@@ -35,9 +35,9 @@ You can also use `/engineer reviewer` or the workspace team panel. Short command
 
 ## Build a project team
 
-The [example team](examples/README.md) contains nine roles adapted from a working development team. Each includes a goal, responsibilities, success criteria and guidance on when to call it. Choose your own model or Agent Profile for each role.
+Build the team from roles you define yourself. For each role, write a goal, responsibilities, success criteria and guidance on when to call it. Choose a model or Agent Profile for each role.
 
-Start small. For a bug fix, ask a [General Developer](examples/dev-team/engineers/general-developer.md) to reproduce and fix the issue, then have a [Test Architect](examples/dev-team/engineers/test-architect.md) check the regression. For a larger feature, add a [Product Owner](examples/dev-team/engineers/product-owner.md) to define acceptance criteria and a [Dev Orchestrator](examples/dev-team/engineers/dev-orchestrator.md) to coordinate the work.
+Start small. For a bug fix, create a developer to reproduce and fix the issue, and a tester to check the regression. For a larger feature, add a product role to define acceptance criteria and a coordinator to distribute the work.
 
 Open **Engineering Team → Projects** and select a project. Switch on the Engineers you want, then open a row to set project instructions and choose which memory and skills it can use. Star one Engineer to make it the default for new workspaces. Choose **Save changes**.
 

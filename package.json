@@ -1,6 +1,6 @@
 {
   "name": "@magicalwow/paseo-engineers",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Define reusable specialist Engineers with their own models and profiles, assign them to projects with local instructions and persistent memory and skills, and collaborate with them by @mention, guild, or engineers_call across workspaces.",
   "keywords": [
     "paseo",

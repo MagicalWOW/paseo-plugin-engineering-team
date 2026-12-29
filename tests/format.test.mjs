@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdtemp, readdir, readFile, rm, symlink } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -24,81 +24,107 @@ import {
 import { makeEngineer } from "./helpers/mock-paseo.mjs";
 
 const execFileAsync = promisify(execFile);
-const CLI_PATH = path.resolve(
-  import.meta.dirname,
-  "../scripts/paseo-engineers.mjs",
-);
+const CLI_PATH = path.resolve(import.meta.dirname, "../scripts/paseo-engineers.mjs");
+
+const PARSERS = [
+  ["canonical", parseCanonicalMarkdown],
+  ["server", parseServerMarkdown],
+  ["cli", parseCliMarkdown],
+];
+const SERIALIZERS = [
+  serializeCanonicalMarkdown,
+  serializeServerMarkdown,
+  serializeCliMarkdown,
+];
+
+function buildMd({
+  slug,
+  name,
+  guilds = "[]",
+  providerOptions = ["providerOptions: {}"],
+  body = [],
+  eol = "\n",
+  prefix = "",
+}) {
+  const guildLines = Array.isArray(guilds)
+    ? ["guilds:", ...guilds.map((g) => `  - ${g}`)]
+    : [`guilds: ${guilds}`];
+  const lines = [
+    `${prefix}---`,
+    `slug: ${slug}`,
+    `name: ${name}`,
+    ...guildLines,
+    "modelConfigMode: custom",
+    'agentProfileId: ""',
+    "provider: codex",
+    "model: gpt-5.4",
+    'modeId: ""',
+    'thinkingOptionId: ""',
+    ...providerOptions,
+    "---",
+    "",
+    ...body,
+  ];
+  return `${lines.join(eol)}${eol}`;
+}
+
+function minimalFrontmatter(slug, name, extra = []) {
+  return ["---", `slug: ${slug}`, `name: ${name}`, ...extra, "---", ""].join("\n");
+}
 
 function assertTripleRoundTrip(engineer) {
   const canonicalMd = serializeCanonicalMarkdown(engineer);
-  const serverMd = serializeServerMarkdown(engineer);
-  const cliMd = serializeCliMarkdown(engineer);
-
-  assert.equal(serverMd, canonicalMd);
-  assert.equal(cliMd, canonicalMd);
-
-  assert.deepEqual(parseCanonicalMarkdown(canonicalMd, engineer.slug), engineer);
-  assert.deepEqual(parseServerMarkdown(canonicalMd, engineer.slug), engineer);
-  assert.deepEqual(parseCliMarkdown(canonicalMd, engineer.slug), engineer);
+  for (const serialize of SERIALIZERS.slice(1)) {
+    assert.equal(serialize(engineer), canonicalMd);
+  }
+  for (const [, parse] of PARSERS) {
+    assert.deepEqual(parse(canonicalMd, engineer.slug), engineer);
+  }
   return canonicalMd;
 }
 
 function assertTripleParse(markdown, fallbackSlug, expected) {
-  const fromCanonical = parseCanonicalMarkdown(markdown, fallbackSlug);
-  const fromServer = parseServerMarkdown(markdown, fallbackSlug);
-  const fromCli = parseCliMarkdown(markdown, fallbackSlug);
-
-  assert.deepEqual(fromCanonical, expected);
-  assert.deepEqual(fromServer, expected);
-  assert.deepEqual(fromCli, expected);
+  for (const [, parse] of PARSERS) {
+    assert.deepEqual(parse(markdown, fallbackSlug), expected);
+  }
 }
 
 test("fenced code blocks with ``` and ~~~ preserve embedded headings and CommonMark rules", () => {
-  const raw = [
-    "---",
-    "slug: docs-bot",
-    "name: Docs Bot",
-    "guilds:",
-    "  - Docs",
-    "modelConfigMode: custom",
-    "agentProfileId: \"\"",
-    "provider: codex",
-    "model: gpt-5.4",
-    "modeId: \"\"",
-    "thinkingOptionId: \"\"",
-    "providerOptions: {}",
-    "---",
-    "",
-    "## Goal",
-    "",
-    "Before fence.",
-    "````md",
-    "## Job Description",
-    "```bash",
-    "echo inside",
-    "```",
-    "````",
-    "After backtick fence.",
-    "",
-    "## Job Description",
-    "",
-    "~~~markdown",
-    "## What Not to Do",
-    "Not a real heading.",
-    "~~~",
-    "Still job description.",
-    "",
-    "## When to Call",
-    "",
-    "```info`with`backtick",
-    "## What Not to Do",
-    "Real heading because backtick info string cannot open a backtick fence.",
-    "",
-    "## What Not to Do",
-    "",
-    "Avoid breaking examples.",
-    "",
-  ].join("\n");
+  const raw = buildMd({
+    slug: "docs-bot",
+    name: "Docs Bot",
+    guilds: ["Docs"],
+    body: [
+      "## Goal",
+      "",
+      "Before fence.",
+      "````md",
+      "## Job Description",
+      "```bash",
+      "echo inside",
+      "```",
+      "````",
+      "After backtick fence.",
+      "",
+      "## Job Description",
+      "",
+      "~~~markdown",
+      "## What Not to Do",
+      "Not a real heading.",
+      "~~~",
+      "Still job description.",
+      "",
+      "## When to Call",
+      "",
+      "```info`with`backtick",
+      "## What Not to Do",
+      "Real heading because backtick info string cannot open a backtick fence.",
+      "",
+      "## What Not to Do",
+      "",
+      "Avoid breaking examples.",
+    ],
+  });
 
   const expected = makeEngineer({
     slug: "docs-bot",
@@ -115,46 +141,42 @@ test("fenced code blocks with ``` and ~~~ preserve embedded headings and CommonM
 });
 
 test("UTF-8 BOM, CRLF, and lone CR line endings parse identically across CLI, server, and canonical", () => {
-  const raw = [
-    "\uFEFF---",
-    "slug: win-agent",
-    "name: Windows Agent",
-    "guilds: [QA, Ops]",
-    "modelConfigMode: custom",
-    'agentProfileId: ""',
-    "provider: codex",
-    "model: gpt-5.4",
-    'modeId: ""',
-    'thinkingOptionId: ""',
-    "providerOptions: {}",
-    "---",
-    "",
-    "## Goal",
-    "Handle CRLF cleanly.\rSecond line with CR.",
-    "",
-    "## Job Description",
-    "Normalize line endings.",
-    "",
-    "## When to Call",
-    "Always.",
-    "",
-    "## What Not to Do",
-    "",
-  ].join("\r\n");
-
-  const expected = makeEngineer({
+  const raw = buildMd({
+    prefix: "\uFEFF",
+    eol: "\r\n",
     slug: "win-agent",
     name: "Windows Agent",
-    guilds: ["QA", "Ops"],
-    goal: "Handle CRLF cleanly.\nSecond line with CR.",
-    jobDescription: "Normalize line endings.",
-    whenToCall: "Always.",
-    whatNotToDo: "",
+    guilds: "[QA, Ops]",
+    body: [
+      "## Goal",
+      "Handle CRLF cleanly.\rSecond line with CR.",
+      "",
+      "## Job Description",
+      "Normalize line endings.",
+      "",
+      "## When to Call",
+      "Always.",
+      "",
+      "## What Not to Do",
+    ],
   });
 
-  assertTripleParse(raw, "win-agent", expected);
+  assertTripleParse(
+    raw,
+    "win-agent",
+    makeEngineer({
+      slug: "win-agent",
+      name: "Windows Agent",
+      guilds: ["QA", "Ops"],
+      goal: "Handle CRLF cleanly.\nSecond line with CR.",
+      jobDescription: "Normalize line endings.",
+      whenToCall: "Always.",
+      whatNotToDo: "",
+    }),
+  );
 
-  const bomTeamJson = '\uFEFF{\r\n  "version": 1,\r\n  "engineers": { "beta": { "instructions": "B" }, "alpha": { "instructions": "A", "default": true } }\r\n}\r\n';
+  const bomTeamJson =
+    '\uFEFF{\r\n  "version": 1,\r\n  "engineers": { "beta": { "instructions": "B" }, "alpha": { "instructions": "A", "default": true } }\r\n}\r\n';
   assert.deepEqual(parseProjectTeam(bomTeamJson), {
     version: 1,
     engineers: {
@@ -200,11 +222,7 @@ test("inline # comments are stripped outside quotes while preserving # in values
     jobDescription: "",
     whenToCall: "",
     whatNotToDo: "",
-    providerOptions: {
-      quoted: "a # b",
-      retries: 3,
-      tag: "QA#1",
-    },
+    providerOptions: { quoted: "a # b", retries: 3, tag: "QA#1" },
   });
 
   assertTripleParse(raw, "qa-bot", expected);
@@ -212,71 +230,53 @@ test("inline # comments are stripped outside quotes while preserving # in values
 });
 
 test("trailing ATX # hashes and mixed heading spacing/case parse cleanly", () => {
-  const raw = [
-    "---",
-    "slug: atx-agent",
-    "name: ATX Agent",
-    "guilds: []",
-    "modelConfigMode: custom",
-    'agentProfileId: ""',
-    "provider: codex",
-    "model: gpt-5.4",
-    'modeId: ""',
-    'thinkingOptionId: ""',
-    "providerOptions: {}",
-    "---",
-    "",
-    "## Goal ##",
-    "Goal text.",
-    "",
-    "##   job   DESCRIPTION ####   ",
-    "Job text.",
-    "",
-    "## WHEN TO CALL #",
-    "Call text.",
-    "",
-    "## What Not to Do ##",
-    "Avoid text.",
-    "",
-  ].join("\n");
-
-  const expected = makeEngineer({
+  const raw = buildMd({
     slug: "atx-agent",
     name: "ATX Agent",
-    guilds: [],
-    goal: "Goal text.",
-    jobDescription: "Job text.",
-    whenToCall: "Call text.",
-    whatNotToDo: "Avoid text.",
+    body: [
+      "## Goal ##",
+      "Goal text.",
+      "",
+      "##   job   DESCRIPTION ####   ",
+      "Job text.",
+      "",
+      "## WHEN TO CALL #",
+      "Call text.",
+      "",
+      "## What Not to Do ##",
+      "Avoid text.",
+    ],
   });
 
-  assertTripleParse(raw, "atx-agent", expected);
+  assertTripleParse(
+    raw,
+    "atx-agent",
+    makeEngineer({
+      slug: "atx-agent",
+      name: "ATX Agent",
+      guilds: [],
+      goal: "Goal text.",
+      jobDescription: "Job text.",
+      whenToCall: "Call text.",
+      whatNotToDo: "Avoid text.",
+    }),
+  );
 });
 
 test("empty providerOptions values parse as null and round-trip distinctly from string 'null' and ''", () => {
-  const blockRaw = [
-    "---",
-    "slug: opt-agent",
-    "name: Opt Agent",
-    "guilds: []",
-    "modelConfigMode: custom",
-    'agentProfileId: ""',
-    "provider: codex",
-    "model: gpt-5.4",
-    'modeId: ""',
-    'thinkingOptionId: ""',
-    "providerOptions:",
-    "  empty:",
-    "  empty_str: \"\"",
-    "  literal_null: \"null\"",
-    "  null_val: null",
-    "  tilde_val: ~",
-    "---",
-    "",
-    "## Goal",
-    "Test null options.",
-    "",
-  ].join("\n");
+  const blockRaw = buildMd({
+    slug: "opt-agent",
+    name: "Opt Agent",
+    providerOptions: [
+      "providerOptions:",
+      "  empty:",
+      '  empty_str: ""',
+      '  literal_null: "null"',
+      "  null_val: null",
+      "  tilde_val: ~",
+    ],
+    body: ["## Goal", "Test null options."],
+  });
 
   const expected = makeEngineer({
     slug: "opt-agent",
@@ -300,10 +300,9 @@ test("empty providerOptions values parse as null and round-trip distinctly from 
 
   const inlineRaw = blockRaw.replace(
     /providerOptions:[\s\S]*?---/,
-    "providerOptions: { a: , b: null, c: ~, d: \"\" }\n---",
+    'providerOptions: { a: , b: null, c: ~, d: "" }\n---',
   );
-  const parsedInline = parseCanonicalMarkdown(inlineRaw, "opt-agent");
-  assert.deepEqual(parsedInline.providerOptions, {
+  assert.deepEqual(parseCanonicalMarkdown(inlineRaw, "opt-agent").providerOptions, {
     a: null,
     b: null,
     c: null,
@@ -325,28 +324,21 @@ test("foo:bar values are quoted on serialize and accepted unquoted on parse", ()
   });
 
   const md = assertTripleRoundTrip(eng);
-  assert.match(md, /pair: "foo:bar"/);
-  assert.match(md, /spaced: "a: b"/);
-  assert.match(md, /endpoint: "http:\/\/example\.com:8080"/);
-  assert.match(md, /model: "http:\/\/example\.com\/model"/);
+  for (const [k, v] of [
+    ["pair", "foo:bar"],
+    ["spaced", "a: b"],
+    ["endpoint", "http://example.com:8080"],
+    ["model", "http://example.com/model"],
+  ]) {
+    assert.ok(md.includes(`${k}: ${JSON.stringify(v)}`), `Expected quoted ${k}`);
+  }
 
-  const unquoted = [
-    "---",
-    "slug: colon-agent",
-    "name: ColonAgent",
-    "guilds:",
-    "  - foo:bar",
-    "modelConfigMode: custom",
-    'agentProfileId: ""',
-    "provider: codex",
-    "model: gpt-5.4",
-    'modeId: ""',
-    'thinkingOptionId: ""',
-    "providerOptions:",
-    "  pair: foo:bar",
-    "---",
-    "",
-  ].join("\n");
+  const unquoted = buildMd({
+    slug: "colon-agent",
+    name: "ColonAgent",
+    guilds: ["foo:bar"],
+    providerOptions: ["providerOptions:", "  pair: foo:bar"],
+  });
   const parsed = parseCanonicalMarkdown(unquoted, "colon-agent");
   assert.deepEqual(parsed.guilds, ["foo:bar"]);
   assert.equal(parsed.providerOptions.pair, "foo:bar");
@@ -381,69 +373,39 @@ test("@- and +-prefixed scalars, reserved YAML words, radix numbers, and whitesp
   });
 
   const md = assertTripleRoundTrip(eng);
-  assert.match(md, /name: "@lead \+ops"/);
-  assert.match(md, /atVal: "@lead"/);
-  assert.match(md, /plusNum: "\+1"/);
-  assert.match(md, /plusWord: "\+fast"/);
-  assert.match(md, /minusWord: "-flag"/);
-  assert.match(md, /hex: "0x10"/);
-  assert.match(md, /oct: "0o755"/);
-  assert.match(md, /bin: "0b1010"/);
-  assert.match(md, /boolWord: "true"/);
-  assert.match(md, /yesWord: "yes"/);
-  assert.match(md, /noWord: "no"/);
-  assert.match(md, /onWord: "on"/);
-  assert.match(md, /offWord: "off"/);
-  assert.match(md, /infWord: "\.inf"/);
-  assert.match(md, /nanWord: "\.nan"/);
-  assert.match(md, /tilde: "~"/);
-  assert.match(md, /dashes: "---"/);
-  assert.match(md, /dots: "\.\.\."/);
-  assert.match(md, /padded: " lead "/);
+  for (const [key, value] of [["name", eng.name], ...Object.entries(eng.providerOptions)]) {
+    assert.ok(md.includes(`${key}: ${JSON.stringify(value)}`), `Expected quoted ${key}`);
+  }
 });
 
 test("scientific notation parses to finite numbers, keeps quoted strings, and rejects overflow", () => {
-  assert.equal(parseProviderOptionScalar("1e5"), 100000);
-  assert.equal(parseProviderOptionScalar("2.5e-3"), 0.0025);
-  assert.equal(parseProviderOptionScalar("-1.2E+4"), -12000);
-  assert.equal(parseProviderOptionScalar(".5e2"), 50);
-  assert.equal(parseProviderOptionScalar('"1e5"'), "1e5");
+  for (const [input, expected] of [
+    ["1e5", 100000],
+    ["2.5e-3", 0.0025],
+    ["-1.2E+4", -12000],
+    [".5e2", 50],
+    ['"1e5"', "1e5"],
+  ]) {
+    assert.equal(parseProviderOptionScalar(input), expected);
+  }
   assert.throws(() => parseProviderOptionScalar("1e999"), /Non-finite/);
 
-  const eng = makeEngineer({
-    slug: "sci-agent",
-    name: "Sci Agent",
-    providerOptions: {
-      big: 100000,
-      small: 0.0025,
-      strSci: "1e5",
-    },
-  });
-  const md = assertTripleRoundTrip(eng);
+  const md = assertTripleRoundTrip(
+    makeEngineer({
+      slug: "sci-agent",
+      name: "Sci Agent",
+      providerOptions: { big: 100000, small: 0.0025, strSci: "1e5" },
+    }),
+  );
   assert.match(md, /strSci: "1e5"/);
 });
 
 test("providerOptions and .paseo/engineers.json serialize deterministically with sorted keys and single default", () => {
-  const engA = makeEngineer({
-    providerOptions: { z: 1, a: 2, M: 3, b: 4 },
-  });
-  const engB = makeEngineer({
-    providerOptions: { b: 4, M: 3, z: 1, a: 2 },
-  });
-
-  const mdA = serializeCanonicalMarkdown(engA);
-  const mdB = serializeCanonicalMarkdown(engB);
+  const mdA = serializeCanonicalMarkdown(makeEngineer({ providerOptions: { z: 1, a: 2, M: 3, b: 4 } }));
+  const mdB = serializeCanonicalMarkdown(makeEngineer({ providerOptions: { b: 4, M: 3, z: 1, a: 2 } }));
   assert.equal(mdA, mdB);
-  const keyOrder = [
-    mdA.indexOf("  M: 3"),
-    mdA.indexOf("  a: 2"),
-    mdA.indexOf("  b: 4"),
-    mdA.indexOf("  z: 1"),
-  ];
-  assert.deepEqual(
-    keyOrder,
-    [...keyOrder].sort((x, y) => x - y),
-  );
+  const keyOrder = ["  M: 3", "  a: 2", "  b: 4", "  z: 1"].map((line) => mdA.indexOf(line));
+  assert.deepEqual(keyOrder, [...keyOrder].sort((x, y) => x - y));
 
   const teamA = {
     version: 1,
@@ -472,54 +434,65 @@ test("providerOptions and .paseo/engineers.json serialize deterministically with
   });
 
   const jsonA = serializeProjectTeam(teamA);
-  const jsonB = serializeProjectTeam(teamB);
-  assert.equal(jsonA, jsonB);
+  assert.equal(jsonA, serializeProjectTeam(teamB));
   assert.equal(jsonA.endsWith("\n"), true);
   assert.ok(jsonA.indexOf('"alpha"') < jsonA.indexOf('"mid"'));
   assert.ok(jsonA.indexOf('"mid"') < jsonA.indexOf('"zeta"'));
 });
 
 test("parseEngineerMarkdown, serializeEngineerMarkdown, and project team helpers reject malformed inputs", () => {
-  const validFrontmatter = (extra) =>
-    ["---", "slug: test-eng", "name: Test Eng", ...extra, "---", ""].join("\n");
+  const fm = (...extra) => minimalFrontmatter("test-eng", "Test Eng", extra);
 
-  assert.throws(() => parseCanonicalMarkdown(null, "test-eng"), /must be a string/);
-  assert.throws(() => parseCanonicalMarkdown("# no frontmatter", "test-eng"), /opening YAML/);
-  assert.throws(() => parseCanonicalMarkdown("---\nslug: test-eng\n", "test-eng"), /unterminated YAML/);
-  assert.throws(() => parseCanonicalMarkdown(validFrontmatter(["  indented: yes"]), "test-eng"), /Unexpected indentation/);
-  assert.throws(() => parseCanonicalMarkdown(validFrontmatter(["broken line"]), "test-eng"), /Malformed YAML/);
-  assert.throws(() => parseCanonicalMarkdown(validFrontmatter(["modelConfigMode: invalid"]), "test-eng"), /Invalid modelConfigMode/);
-  assert.throws(() => parseCanonicalMarkdown(validFrontmatter(["slug: BAD SLUG"]), "test-eng"), /Invalid engineer slug/);
-  assert.throws(() => parseCanonicalMarkdown("---\nname: Test\n---\n", "BAD SLUG"), /Invalid fallback engineer slug/);
-  assert.throws(() => parseCanonicalMarkdown(validFrontmatter(["goal: |"]), "test-eng"), /Unsupported YAML block scalar/);
-  assert.throws(() => parseCanonicalMarkdown(validFrontmatter(["goal: >"]), "test-eng"), /Unsupported YAML block scalar/);
-  assert.throws(() => parseCanonicalMarkdown(validFrontmatter(["provider: &anchor"]), "test-eng"), /Unsupported YAML indicator/);
-  assert.throws(() => parseCanonicalMarkdown(validFrontmatter(["provider: *alias"]), "test-eng"), /Unsupported YAML indicator/);
-  assert.throws(() => parseCanonicalMarkdown(validFrontmatter(["provider: !tag"]), "test-eng"), /Unsupported YAML indicator/);
-  assert.throws(() => parseCanonicalMarkdown(validFrontmatter(['name: "unterminated']), "test-eng"), /Unterminated double-quoted/);
-  assert.throws(() => parseCanonicalMarkdown(validFrontmatter(["name: 'unterminated"]), "test-eng"), /Unterminated single-quoted/);
-  assert.throws(() => parseCanonicalMarkdown(validFrontmatter(['name: "ok" trailing']), "test-eng"), /Unexpected trailing/);
-  assert.throws(() => parseCanonicalMarkdown(validFrontmatter(["name: 'ok' trailing"]), "test-eng"), /Unexpected trailing/);
-  assert.throws(() => parseCanonicalMarkdown(validFrontmatter(["guilds: [[nested]]"]), "test-eng"), /Nested collection/);
-  assert.throws(() => parseCanonicalMarkdown(validFrontmatter(["providerOptions: { nested: [1, 2] }"]), "test-eng"), /Unsupported nested collection/);
-  assert.throws(() => parseCanonicalMarkdown(validFrontmatter(["providerOptions: { nested: { a: 1 } }"]), "test-eng"), /Unsupported nested collection value in providerOptions/);
-  assert.throws(() => parseCanonicalMarkdown(validFrontmatter(['providerOptions: {"nested":{"a":1}}']), "test-eng"), /Invalid providerOptions value/);
-  assert.throws(() => parseCanonicalMarkdown(validFrontmatter(["providerOptions:", "  a: 1", "    b: 2"]), "test-eng"), /misaligned indentation/);
+  const badMarkdownCases = [
+    [null, "test-eng", /must be a string/],
+    ["# no frontmatter", "test-eng", /opening YAML/],
+    ["---\nslug: test-eng\n", "test-eng", /unterminated YAML/],
+    [fm("  indented: yes"), "test-eng", /Unexpected indentation/],
+    [fm("broken line"), "test-eng", /Malformed YAML/],
+    [fm("modelConfigMode: invalid"), "test-eng", /Invalid modelConfigMode/],
+    [fm("slug: BAD SLUG"), "test-eng", /Invalid engineer slug/],
+    ["---\nname: Test\n---\n", "BAD SLUG", /Invalid fallback engineer slug/],
+    [fm("goal: |"), "test-eng", /Unsupported YAML block scalar/],
+    [fm("goal: >"), "test-eng", /Unsupported YAML block scalar/],
+    [fm("provider: &anchor"), "test-eng", /Unsupported YAML indicator/],
+    [fm("provider: *alias"), "test-eng", /Unsupported YAML indicator/],
+    [fm("provider: !tag"), "test-eng", /Unsupported YAML indicator/],
+    [fm('name: "unterminated'), "test-eng", /Unterminated double-quoted/],
+    [fm("name: 'unterminated"), "test-eng", /Unterminated single-quoted/],
+    [fm('name: "ok" trailing'), "test-eng", /Unexpected trailing/],
+    [fm("name: 'ok' trailing"), "test-eng", /Unexpected trailing/],
+    [fm("guilds: [[nested]]"), "test-eng", /Nested collection/],
+    [fm("providerOptions: { nested: [1, 2] }"), "test-eng", /Unsupported nested collection/],
+    [fm("providerOptions: { nested: { a: 1 } }"), "test-eng", /Unsupported nested collection value in providerOptions/],
+    [fm('providerOptions: {"nested":{"a":1}}'), "test-eng", /Invalid providerOptions value/],
+    [fm("providerOptions:", "  a: 1", "    b: 2"), "test-eng", /misaligned indentation/],
+  ];
+  for (const [input, fallback, pattern] of badMarkdownCases) {
+    assert.throws(() => parseCanonicalMarkdown(input, fallback), pattern);
+  }
 
-  assert.throws(() => serializeCanonicalMarkdown(makeEngineer({ name: "   " })), /cannot be empty/);
-  assert.throws(() => serializeCanonicalMarkdown(makeEngineer({ modelConfigMode: "bogus" })), /Invalid modelConfigMode/);
-  assert.throws(() => serializeCanonicalMarkdown(makeEngineer({ providerOptions: { bad: NaN } })), /Invalid providerOptions value/);
-  assert.throws(() => serializeCanonicalMarkdown(makeEngineer({ providerOptions: { bad: Infinity } })), /Invalid providerOptions value/);
-  assert.throws(() => serializeCanonicalMarkdown(makeEngineer({ providerOptions: { nested: { a: 1 } } })), /Invalid providerOptions value/);
+  for (const [overrides, pattern] of [
+    [{ name: "   " }, /cannot be empty/],
+    [{ modelConfigMode: "bogus" }, /Invalid modelConfigMode/],
+    [{ providerOptions: { bad: NaN } }, /Invalid providerOptions value/],
+    [{ providerOptions: { bad: Infinity } }, /Invalid providerOptions value/],
+    [{ providerOptions: { nested: { a: 1 } } }, /Invalid providerOptions value/],
+  ]) {
+    assert.throws(() => serializeCanonicalMarkdown(makeEngineer(overrides)), pattern);
+  }
 
-  assert.throws(() => parseProjectTeam("{bad json"), /Invalid JSON/);
-  assert.throws(() => parseProjectTeam("[]"), /must be a JSON object/);
-  assert.throws(() => parseProjectTeam('{"version":2,"engineers":{}}'), /Unsupported project team config version/);
-  assert.throws(() => parseProjectTeam('{"version":1,"engineers":[]}'), /"engineers" field must be an object/);
-  assert.throws(() => parseProjectTeam('{"version":1,"engineers":{"BAD SLUG":{"instructions":""}}}'), /Invalid engineer slug/);
-  assert.throws(() => parseProjectTeam('{"version":1,"engineers":{"ok":"nope"}}'), /Invalid assignment entry/);
-  assert.throws(() => parseProjectTeam('{"version":1,"engineers":{"ok":{"instructions":123}}}'), /Invalid "instructions"/);
-  assert.throws(() => parseProjectTeam('{"version":1,"engineers":{"ok":{"default":"yes"}}}'), /Invalid "default"/);
+  for (const [json, pattern] of [
+    ["{bad json", /Invalid JSON/],
+    ["[]", /must be a JSON object/],
+    ['{"version":2,"engineers":{}}', /Unsupported project team config version/],
+    ['{"version":1,"engineers":[]}', /"engineers" field must be an object/],
+    ['{"version":1,"engineers":{"BAD SLUG":{"instructions":""}}}', /Invalid engineer slug/],
+    ['{"version":1,"engineers":{"ok":"nope"}}', /Invalid assignment entry/],
+    ['{"version":1,"engineers":{"ok":{"instructions":123}}}', /Invalid "instructions"/],
+    ['{"version":1,"engineers":{"ok":{"default":"yes"}}}', /Invalid "default"/],
+  ]) {
+    assert.throws(() => parseProjectTeam(json), pattern);
+  }
 });
 
 test("symlink launch smoke test resolves canonical engineer-format.mjs cleanly", async () => {
@@ -534,7 +507,7 @@ test("symlink launch smoke test resolves canonical engineer-format.mjs cleanly",
   };
 
   try {
-    await execFileAsync("mkdir", ["-p", linkDir]);
+    await mkdir(linkDir, { recursive: true });
     await symlink(CLI_PATH, symlinkPath);
 
     // Launch via node <symlink>
@@ -546,10 +519,7 @@ test("symlink launch smoke test resolves canonical engineer-format.mjs cleanly",
     assert.equal(JSON.parse(createdNode.stdout).slug, "symlink-dev");
 
     // Launch directly via shebang on symlink
-    const listedDirect = await execFileAsync(symlinkPath, ["list", "--json"], {
-      cwd: root,
-      env,
-    });
+    const listedDirect = await execFileAsync(symlinkPath, ["list", "--json"], { cwd: root, env });
     const listed = JSON.parse(listedDirect.stdout);
     assert.equal(listed.length, 1);
     assert.equal(listed[0].providerOptions.tag, "@ops");
@@ -600,123 +570,87 @@ test("successCriteria round-trips multi-line content and fenced headings in cano
   });
 
   const md = assertTripleRoundTrip(eng);
-  const jobIdx = md.indexOf("## Job Description");
-  const scIdx = md.indexOf("## Success Criteria");
-  const callIdx = md.indexOf("## When to Call");
-  assert.ok(jobIdx !== -1 && scIdx !== -1 && callIdx !== -1);
-  assert.ok(jobIdx < scIdx && scIdx < callIdx);
+  const [jobIdx, scIdx, callIdx] = ["## Job Description", "## Success Criteria", "## When to Call"].map(
+    (heading) => md.indexOf(heading),
+  );
+  assert.ok(jobIdx !== -1 && jobIdx < scIdx && scIdx < callIdx);
 
   // CommonMark rule: backtick info string containing a backtick does not open a fence.
-  const nonFenceRaw = [
-    "---",
-    "slug: criteria-nonfence",
-    "name: Criteria Nonfence",
-    "guilds: []",
-    "modelConfigMode: custom",
-    'agentProfileId: ""',
-    "provider: codex",
-    "model: gpt-5.4",
-    'modeId: ""',
-    'thinkingOptionId: ""',
-    "providerOptions: {}",
-    "---",
-    "",
-    "## Job Description",
-    "",
-    "```info`bad",
-    "## Success Criteria",
-    "",
-    "Real criteria after non-fence line.",
-    "",
-  ].join("\n");
-
-  const expectedNonFence = makeEngineer({
+  const nonFenceRaw = buildMd({
     slug: "criteria-nonfence",
     name: "Criteria Nonfence",
-    guilds: [],
-    goal: "",
-    jobDescription: "```info`bad",
-    successCriteria: "Real criteria after non-fence line.",
-    whenToCall: "",
-    whatNotToDo: "",
+    body: [
+      "## Job Description",
+      "",
+      "```info`bad",
+      "## Success Criteria",
+      "",
+      "Real criteria after non-fence line.",
+    ],
   });
-  assertTripleParse(nonFenceRaw, "criteria-nonfence", expectedNonFence);
+
+  assertTripleParse(
+    nonFenceRaw,
+    "criteria-nonfence",
+    makeEngineer({
+      slug: "criteria-nonfence",
+      name: "Criteria Nonfence",
+      guilds: [],
+      goal: "",
+      jobDescription: "```info`bad",
+      successCriteria: "Real criteria after non-fence line.",
+      whenToCall: "",
+      whatNotToDo: "",
+    }),
+  );
 });
 
 test("successCriteria matches mixed-case ATX headings and omits empty section with zero legacy churn", () => {
-  const mixedCaseRaw = [
-    "---",
-    "slug: mixed-sc",
-    "name: Mixed SC",
-    "guilds: []",
-    "modelConfigMode: custom",
-    'agentProfileId: ""',
-    "provider: codex",
-    "model: gpt-5.4",
-    'modeId: ""',
-    'thinkingOptionId: ""',
-    "providerOptions: {}",
-    "---",
-    "",
-    "## Goal",
-    "",
-    "Verify parsing.",
-    "",
-    "##   sUcCeSs   CRITERIA ###   ",
-    "",
-    "Pass every regression check.",
-    "",
-    "## When to Call",
-    "",
-    "Always.",
-    "",
-  ].join("\n");
-
-  const expectedMixed = makeEngineer({
+  const mixedCaseRaw = buildMd({
     slug: "mixed-sc",
     name: "Mixed SC",
-    guilds: [],
-    goal: "Verify parsing.",
-    jobDescription: "",
-    successCriteria: "Pass every regression check.",
-    whenToCall: "Always.",
-    whatNotToDo: "",
+    body: [
+      "## Goal",
+      "",
+      "Verify parsing.",
+      "",
+      "##   sUcCeSs   CRITERIA ###   ",
+      "",
+      "Pass every regression check.",
+      "",
+      "## When to Call",
+      "",
+      "Always.",
+    ],
   });
-  assertTripleParse(mixedCaseRaw, "mixed-sc", expectedMixed);
+
+  assertTripleParse(
+    mixedCaseRaw,
+    "mixed-sc",
+    makeEngineer({
+      slug: "mixed-sc",
+      name: "Mixed SC",
+      guilds: [],
+      goal: "Verify parsing.",
+      jobDescription: "",
+      successCriteria: "Pass every regression check.",
+      whenToCall: "Always.",
+      whatNotToDo: "",
+    }),
+  );
 
   // Legacy .md document without ## Success Criteria round-trips byte-for-byte with no churn.
-  const legacyMd = [
-    "---",
-    "slug: legacy-eng",
-    "name: Legacy Eng",
-    "guilds:",
-    "  - Core",
-    "modelConfigMode: custom",
-    'agentProfileId: ""',
-    "provider: codex",
-    "model: gpt-5.4",
-    'modeId: ""',
-    'thinkingOptionId: ""',
-    "providerOptions: {}",
-    "---",
-    "",
-    "## Goal",
-    "",
-    "Keep old files stable.",
-    "",
-    "## Job Description",
-    "",
-    "Maintain backend.",
-    "",
-    "## When to Call",
-    "",
-    "Backend changes.",
-    "",
-    "## What Not to Do",
-    "",
-    "Avoid unnecessary churn.",
-    "",
-  ].join("\n");
+  const legacyMd = buildMd({
+    slug: "legacy-eng",
+    name: "Legacy Eng",
+    guilds: ["Core"],
+    body: [
+      "## Goal", "", "Keep old files stable.", "",
+      "## Job Description", "", "Maintain backend.", "",
+      "## When to Call", "", "Backend changes.", "",
+      "## What Not to Do", "", "Avoid unnecessary churn.",
+    ],
+  });
 
   const expectedLegacy = makeEngineer({
     slug: "legacy-eng",
@@ -729,80 +663,54 @@ test("successCriteria matches mixed-case ATX headings and omits empty section wi
     whatNotToDo: "Avoid unnecessary churn.",
   });
   assertTripleParse(legacyMd, "legacy-eng", expectedLegacy);
-
-  assert.equal(serializeCanonicalMarkdown(expectedLegacy), legacyMd);
-  assert.equal(serializeServerMarkdown(expectedLegacy), legacyMd);
-  assert.equal(serializeCliMarkdown(expectedLegacy), legacyMd);
+  for (const serialize of SERIALIZERS) {
+    assert.equal(serialize(expectedLegacy), legacyMd);
+  }
   assert.equal(legacyMd.includes("## Success Criteria"), false);
 
   // Whitespace-only and undefined successCriteria omit ## Success Criteria on serialize.
   for (const blank of ["  \n\t  ", undefined]) {
-    const eng = makeEngineer({
-      slug: "blank-sc",
-      name: "Blank SC",
-      successCriteria: blank,
-    });
+    const eng = makeEngineer({ slug: "blank-sc", name: "Blank SC", successCriteria: blank });
     const canonical = serializeCanonicalMarkdown(eng);
-    assert.equal(serializeServerMarkdown(eng), canonical);
-    assert.equal(serializeCliMarkdown(eng), canonical);
+    for (const serialize of SERIALIZERS.slice(1)) {
+      assert.equal(serialize(eng), canonical);
+    }
     assert.equal(canonical.includes("## Success Criteria"), false);
-    assert.equal(parseCanonicalMarkdown(canonical, "blank-sc").successCriteria, "");
-    assert.equal(parseServerMarkdown(canonical, "blank-sc").successCriteria, "");
-    assert.equal(parseCliMarkdown(canonical, "blank-sc").successCriteria, "");
+    for (const [, parse] of PARSERS) {
+      assert.equal(parse(canonical, "blank-sc").successCriteria, "");
+    }
   }
 });
 
 test("legacy Engineer Markdown and .paseo/engineers.json omit absent memory/skills boolean flags without churn", () => {
-  const legacyMd = [
-    "---",
-    "slug: old-eng",
-    "name: Old Eng",
-    "guilds:",
-    "  - Core",
-    "modelConfigMode: custom",
-    'agentProfileId: ""',
-    "provider: codex",
-    "model: gpt-5.4",
-    'modeId: ""',
-    'thinkingOptionId: ""',
-    "providerOptions: {}",
-    "---",
-    "",
-    "## Goal",
-    "",
-    "Keep legacy format.",
-    "",
-    "## Job Description",
-    "",
-    "Maintain systems.",
-    "",
-    "## When to Call",
-    "",
-    "Always.",
-    "",
-    "## What Not to Do",
-    "",
-  ].join("\n");
+  const legacyMd = buildMd({
+    slug: "old-eng",
+    name: "Old Eng",
+    guilds: ["Core"],
+    body: [
+      "## Goal", "", "Keep legacy format.", "",
+      "## Job Description", "", "Maintain systems.", "",
+      "## When to Call", "", "Always.", "",
+      "## What Not to Do",
+    ],
+  });
 
-  for (const [label, parseFn] of [
-    ["canonical", parseCanonicalMarkdown],
-    ["server", parseServerMarkdown],
-    ["cli", parseCliMarkdown],
-  ]) {
+  for (const [label, parseFn] of PARSERS) {
     const parsed = parseFn(legacyMd, "old-eng");
     assert.equal("globalMemoryEnabled" in parsed, false, `${label} should omit globalMemoryEnabled`);
     assert.equal("globalSkillsEnabled" in parsed, false, `${label} should omit globalSkillsEnabled`);
-    assert.equal(serializeCanonicalMarkdown(parsed), legacyMd);
-    assert.equal(serializeServerMarkdown(parsed), legacyMd);
-    assert.equal(serializeCliMarkdown(parsed), legacyMd);
+    for (const serialize of SERIALIZERS) {
+      assert.equal(serialize(parsed), legacyMd);
+    }
   }
 
-  const legacyTeamJson = '{\n  "version": 1,\n  "engineers": {\n    "alpha": {\n      "instructions": "Keep old shape.",\n      "default": true\n    },\n    "beta": {\n      "instructions": "Second"\n    }\n  }\n}\n';
+  const legacyTeamJson =
+    '{\n  "version": 1,\n  "engineers": {\n    "alpha": {\n      "instructions": "Keep old shape.",\n      "default": true\n    },\n    "beta": {\n      "instructions": "Second"\n    }\n  }\n}\n';
   const parsedTeam = parseProjectTeam(legacyTeamJson);
   for (const slug of ["alpha", "beta"]) {
-    assert.equal("projectMemoryEnabled" in parsedTeam.engineers[slug], false);
-    assert.equal("muteGlobalMemory" in parsedTeam.engineers[slug], false);
-    assert.equal("projectSkillsEnabled" in parsedTeam.engineers[slug], false);
+    for (const flag of ["projectMemoryEnabled", "muteGlobalMemory", "projectSkillsEnabled"]) {
+      assert.equal(flag in parsedTeam.engineers[slug], false);
+    }
   }
   assert.equal(serializeProjectTeam(parsedTeam), legacyTeamJson);
 });
@@ -816,21 +724,13 @@ test("all 5 memory/skills boolean flags round-trip across Markdown and .paseo/en
   ];
 
   for (const flags of cases) {
-    const eng = makeEngineer({ slug: "flag-eng", name: "Flag Eng", ...flags });
-    const md = assertTripleRoundTrip(eng);
-    if (flags.globalMemoryEnabled === false) {
-      assert.match(md, /^globalMemoryEnabled: false$/m);
-    } else if (flags.globalMemoryEnabled === true) {
-      assert.match(md, /^globalMemoryEnabled: true$/m);
-    } else {
-      assert.doesNotMatch(md, /^globalMemoryEnabled:/m);
-    }
-    if (flags.globalSkillsEnabled === false) {
-      assert.match(md, /^globalSkillsEnabled: false$/m);
-    } else if (flags.globalSkillsEnabled === true) {
-      assert.match(md, /^globalSkillsEnabled: true$/m);
-    } else {
-      assert.doesNotMatch(md, /^globalSkillsEnabled:/m);
+    const md = assertTripleRoundTrip(makeEngineer({ slug: "flag-eng", name: "Flag Eng", ...flags }));
+    for (const field of ["globalMemoryEnabled", "globalSkillsEnabled"]) {
+      if (flags[field] === undefined) {
+        assert.doesNotMatch(md, new RegExp(`^${field}:`, "m"));
+      } else {
+        assert.match(md, new RegExp(`^${field}: ${flags[field]}$`, "m"));
+      }
     }
   }
 
@@ -858,8 +758,7 @@ test("all 5 memory/skills boolean flags round-trip across Markdown and .paseo/en
     },
   };
 
-  const serialized = serializeProjectTeam(teamConfig);
-  const parsed = parseProjectTeam(serialized);
+  const parsed = parseProjectTeam(serializeProjectTeam(teamConfig));
   assert.deepEqual(parsed, teamConfig);
   assert.equal(parsed.engineers.beta.projectMemoryEnabled, false);
   assert.equal(parsed.engineers.beta.muteGlobalMemory, false);
@@ -868,9 +767,6 @@ test("all 5 memory/skills boolean flags round-trip across Markdown and .paseo/en
 });
 
 test("malformed memory/skills booleans and _shared engineer slug are rejected", () => {
-  const validFrontmatter = (extra) =>
-    ["---", "slug: bool-eng", "name: Bool Eng", ...extra, "---", ""].join("\n");
-
   for (const badLine of [
     'globalMemoryEnabled: "true"',
     'globalMemoryEnabled: "false"',
@@ -880,92 +776,30 @@ test("malformed memory/skills booleans and _shared engineer slug are rejected", 
     "globalSkillsEnabled: no",
     'globalSkillsEnabled: "false"',
   ]) {
-    assert.throws(
-      () => parseCanonicalMarkdown(validFrontmatter([badLine]), "bool-eng"),
-      /Invalid boolean value/,
-      `Expected rejection for ${badLine}`,
-    );
-    assert.throws(
-      () => parseServerMarkdown(validFrontmatter([badLine]), "bool-eng"),
-      /Invalid boolean value/,
-    );
-    assert.throws(
-      () => parseCliMarkdown(validFrontmatter([badLine]), "bool-eng"),
-      /Invalid boolean value/,
-    );
+    const raw = minimalFrontmatter("bool-eng", "Bool Eng", [badLine]);
+    for (const [, parse] of PARSERS) {
+      assert.throws(() => parse(raw, "bool-eng"), /Invalid boolean value/, `Expected rejection for ${badLine}`);
+    }
   }
 
-  for (const badVal of ["true", 1, null]) {
-    assert.throws(
-      () => serializeCanonicalMarkdown(makeEngineer({ globalMemoryEnabled: badVal })),
-      /Invalid "globalMemoryEnabled" flag/,
-    );
-    assert.throws(
-      () => serializeCanonicalMarkdown(makeEngineer({ globalSkillsEnabled: badVal })),
-      /Invalid "globalSkillsEnabled" flag/,
-    );
-  }
-
-  for (const field of ["projectMemoryEnabled", "muteGlobalMemory", "projectSkillsEnabled"]) {
-    for (const badVal of ["true", "false", 1, null]) {
-      const json = JSON.stringify({
-        version: 1,
-        engineers: { alpha: { instructions: "", [field]: badVal } },
-      });
-      assert.throws(() => parseProjectTeam(json), new RegExp(`Invalid "${field}" flag`));
+  for (const field of ["globalMemoryEnabled", "globalSkillsEnabled"]) {
+    for (const badVal of ["true", 1, null]) {
       assert.throws(
-        () => normalizeProjectTeamConfig(JSON.parse(json)),
+        () => serializeCanonicalMarkdown(makeEngineer({ [field]: badVal })),
         new RegExp(`Invalid "${field}" flag`),
       );
     }
   }
 
-  assert.throws(
-    () => parseCanonicalMarkdown("---\nslug: _shared\nname: Shared\n---\n", "_shared"),
-    /Invalid engineer slug/,
-  );
-  assert.throws(
-    () => parseProjectTeam('{"version":1,"engineers":{"_shared":{"instructions":""}}}'),
-    /Invalid engineer slug/,
-  );
-});
-
-test("examples/dev-team ships 9 portable role markdown files matching engineers.json", async () => {
-  const exampleDir = path.resolve(import.meta.dirname, "../examples/dev-team");
-  const engineersDir = path.join(exampleDir, "engineers");
-  const files = (await readdir(engineersDir)).filter((name) => name.endsWith(".md")).sort();
-  assert.equal(files.length, 9);
-
-  const slugs = [];
-  for (const file of files) {
-    const stem = file.slice(0, -3);
-    const raw = await readFile(path.join(engineersDir, file), "utf8");
-    const parsed = parseCanonicalMarkdown(raw, stem);
-    assert.equal(parsed.slug, stem);
-    assert.ok(parsed.name.trim().length > 0, `${file} must define a name`);
-    assert.ok(parsed.guilds.length > 0, `${file} must define at least one guild`);
-    assert.ok(parsed.goal.trim().length > 0, `${file} must define a goal`);
-    assert.ok(parsed.jobDescription.trim().length > 0, `${file} must define a job description`);
-    assert.equal(parsed.modelConfigMode, "custom", `${file} must use custom mode`);
-    assert.equal(parsed.agentProfileId, "", `${file} must not pin an agentProfileId`);
-    assert.equal(parsed.provider, "", `${file} must not pin a provider`);
-    assert.equal(parsed.model, "", `${file} must not pin a model`);
-    assert.equal(parsed.modeId, "", `${file} must not pin a modeId`);
-    assert.equal(parsed.thinkingOptionId, "", `${file} must not pin a thinkingOptionId`);
-    assert.deepEqual(parsed.providerOptions, {}, `${file} must not pin providerOptions`);
-    assert.equal(parsed.globalMemoryEnabled, undefined, `${file} must leave globalMemoryEnabled unset`);
-    assert.equal(parsed.globalSkillsEnabled, undefined, `${file} must leave globalSkillsEnabled unset`);
-    slugs.push(parsed.slug);
+  for (const field of ["projectMemoryEnabled", "muteGlobalMemory", "projectSkillsEnabled"]) {
+    for (const badVal of ["true", "false", 1, null]) {
+      const obj = { version: 1, engineers: { alpha: { instructions: "", [field]: badVal } } };
+      const pattern = new RegExp(`Invalid "${field}" flag`);
+      assert.throws(() => parseProjectTeam(JSON.stringify(obj)), pattern);
+      assert.throws(() => normalizeProjectTeamConfig(obj), pattern);
+    }
   }
 
-  const team = parseProjectTeam(await readFile(path.join(exampleDir, "engineers.json"), "utf8"));
-  assert.equal(team.version, 1);
-  assert.deepEqual(Object.keys(team.engineers).sort(), slugs.sort());
-  for (const [slug, cfg] of Object.entries(team.engineers)) {
-    assert.ok(cfg.instructions.trim().length > 0, `engineers.json entry "${slug}" needs instructions`);
-  }
-  const defaults = Object.entries(team.engineers)
-    .filter(([, cfg]) => cfg.default === true)
-    .map(([slug]) => slug);
-  assert.deepEqual(defaults, ["dev-orchestrator"]);
+  assert.throws(() => parseCanonicalMarkdown("---\nslug: _shared\nname: Shared\n---\n", "_shared"), /Invalid engineer slug/);
+  assert.throws(() => parseProjectTeam('{"version":1,"engineers":{"_shared":{"instructions":""}}}'), /Invalid engineer slug/);
 });

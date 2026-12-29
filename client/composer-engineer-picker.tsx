@@ -17,6 +17,7 @@ import {
   getDefaultProjectEngineerSlug,
 } from "../shared/types";
 import {
+  type AgentProfileOption,
   EMPTY_SELECT_VALUE,
   resolveEngineerModelSummary,
   TEAM_ROLE_PREVIEW_ROOT,
@@ -31,8 +32,56 @@ import { useTrackedNewWorkspaceProject } from "./project-context-store";
 
 const INLINE_CONTEXT_START_MARKER = "[Engineering Team Context]";
 const INLINE_CONTEXT_END_MARKER = "[/Engineering Team Context]";
-const MAX_SCOPE_STATE_ENTRIES = 64;
 const EMPTY_ENGINEERS: readonly EngineerConfig[] = [];
+
+type ComposerOptionValue = PluginComposer["agent"]["options"][string];
+
+interface ComposerAgentSnapshot {
+  provider: string | null;
+  model: string | null;
+  mode: string | null;
+  thinking: string | null;
+  options: Record<string, ComposerOptionValue>;
+}
+
+interface ComposerScopeState {
+  generation: number;
+  mountCount: number;
+  baseline: ComposerAgentSnapshot | null;
+  lastRequestedProvider: string | null;
+  pendingSlug: string | null | undefined;
+  lastAutoAppliedProjectId: string | null;
+  baselineTouchedOptionKeys: Set<string>;
+  optionKeys: string[];
+  hadModel: boolean;
+  ownedPrefix: string | null;
+  ownedEngineerSlug: string | null;
+  lastReconciledSignature: string | null;
+}
+
+const composerScopeStates = new Map<string, ComposerScopeState>();
+
+function getComposerScopeState(scopeKey: string): ComposerScopeState {
+  let state = composerScopeStates.get(scopeKey);
+  if (!state) {
+    state = {
+      generation: 0,
+      mountCount: 0,
+      baseline: null,
+      lastRequestedProvider: null,
+      pendingSlug: undefined,
+      lastAutoAppliedProjectId: null,
+      baselineTouchedOptionKeys: new Set(),
+      optionKeys: [],
+      hadModel: false,
+      ownedPrefix: null,
+      ownedEngineerSlug: null,
+      lastReconciledSignature: null,
+    };
+    composerScopeStates.set(scopeKey, state);
+  }
+  return state;
+}
 
 function buildEngineerMetadataPayload(
   engineer: EngineerConfig,
@@ -50,63 +99,119 @@ function buildEngineerMetadataPayload(
   };
 }
 
-function buildReconcileSignature(
-  slug: string,
-  needsInlineContext: boolean,
-  contextFingerprint: string,
-  prefix: string,
-): string {
-  return `${slug}:${needsInlineContext}:${contextFingerprint}:${prefix}`;
+function snapshotComposerAgent(composer: PluginComposer): ComposerAgentSnapshot {
+  return {
+    provider: composer.agent.provider ?? null,
+    model: composer.agent.model ?? null,
+    mode: composer.agent.mode ?? null,
+    thinking: composer.agent.thinking ?? null,
+    options: { ...(composer.agent.options ?? {}) },
+  };
 }
 
-// Track the last (mountToken, hostId, projectId) for which the New workspace default
-// was applied, shared across inline + overflow sheet instances so dual-mounted items
-// never double-apply while re-opening New workspace gets a fresh mountToken.
-let lastAutoAppliedProjectKey: string | null = null;
-
-interface ComposerScopeState {
-  generation: number;
-  optionKeys: string[];
-  hadMode: boolean;
-  hadThinking: boolean;
-  ownedPrefix: string | null;
-  ownedEngineerSlug: string | null;
-  lastReconciledSignature: string | null;
-}
-
-const composerScopeStates = new Map<string, ComposerScopeState>();
-
-function getComposerScopeState(scopeKey: string): ComposerScopeState {
-  let state = composerScopeStates.get(scopeKey);
-  if (!state) {
-    state = {
-      generation: 0,
-      optionKeys: [],
-      hadMode: false,
-      hadThinking: false,
-      ownedPrefix: null,
-      ownedEngineerSlug: null,
-      lastReconciledSignature: null,
-    };
-    composerScopeStates.set(scopeKey, state);
+function sameJsonValue(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (!a || !b || typeof a !== "object" || typeof b !== "object") return false;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    return (
+      Array.isArray(a) &&
+      Array.isArray(b) &&
+      a.length === b.length &&
+      a.every((item, idx) => sameJsonValue(item, b[idx]))
+    );
   }
-  return state;
+  const aObj = a as Record<string, unknown>;
+  const bObj = b as Record<string, unknown>;
+  const aKeys = Object.keys(aObj);
+  return (
+    aKeys.length === Object.keys(bObj).length &&
+    aKeys.every((key) => Object.hasOwn(bObj, key) && sameJsonValue(aObj[key], bObj[key]))
+  );
 }
 
-function pruneStaleComposerScopeStates(hostId: string, activeMountToken: number): void {
-  const prefix = `${hostId}:new-workspace:`;
-  for (const key of Array.from(composerScopeStates.keys())) {
-    if (!key.startsWith(prefix)) continue;
-    const token = Number(key.slice(prefix.length));
-    if (Number.isFinite(token) && token < activeMountToken) {
-      composerScopeStates.delete(key);
+function recordBaselineOptionDiffs(
+  touchedKeys: Set<string>,
+  currentOptions: Readonly<Record<string, ComposerOptionValue>>,
+  baselineOptions: Readonly<Record<string, ComposerOptionValue>>,
+): void {
+  for (const key of Object.keys(currentOptions)) {
+    if (!Object.hasOwn(baselineOptions, key) || !sameJsonValue(currentOptions[key], baselineOptions[key])) {
+      touchedKeys.add(key);
     }
   }
-  while (composerScopeStates.size > MAX_SCOPE_STATE_ENTRIES) {
-    const oldestKey = composerScopeStates.keys().next().value;
-    if (oldestKey === undefined) break;
-    composerScopeStates.delete(oldestKey);
+  for (const key of Object.keys(baselineOptions)) {
+    if (!Object.hasOwn(currentOptions, key)) touchedKeys.add(key);
   }
+}
+
+function resolveEngineerSettings(
+  engineer: EngineerConfig,
+  profiles: readonly AgentProfileOption[] | undefined,
+) {
+  const profile =
+    engineer.modelConfigMode === "profile" && engineer.agentProfileId
+      ? profiles?.find((entry) => entry.id === engineer.agentProfileId)
+      : undefined;
+  const rawOptions = profile
+    ? { ...(profile.featureValues ?? {}), ...(profile.options ?? {}) }
+    : engineer.providerOptions;
+  const options: Record<string, string | number | boolean | null> = {};
+  for (const [key, value] of Object.entries(rawOptions ?? {})) {
+    if (
+      value === null ||
+      typeof value === "string" ||
+      typeof value === "number" ||
+      typeof value === "boolean"
+    ) {
+      options[key] = value;
+    }
+  }
+  return {
+    provider: (profile ? profile.provider : engineer.provider).trim(),
+    model: (profile ? (profile.model ?? "") : engineer.model).trim(),
+    modeId: (profile ? (profile.modeId ?? "") : engineer.modeId).trim(),
+    thinkingOptionId: (profile ? (profile.thinkingOptionId ?? "") : engineer.thinkingOptionId).trim(),
+    options,
+  };
+}
+
+function buildOptionsPatch(
+  cleanOptions: Readonly<Record<string, ComposerOptionValue>>,
+  baseline: ComposerAgentSnapshot | null,
+  matchesBaseline: boolean,
+  providerReset: boolean,
+  scopeState: ComposerScopeState,
+  latestComposer: PluginComposer,
+): Record<string, ComposerOptionValue> {
+  const patch: Record<string, ComposerOptionValue> = {};
+  const restoreVal = (key: string) =>
+    matchesBaseline && baseline && Object.hasOwn(baseline.options, key)
+      ? baseline.options[key]
+      : null;
+
+  if (!providerReset) {
+    for (const prevKey of scopeState.optionKeys) {
+      if (!(prevKey in cleanOptions)) patch[prevKey] = restoreVal(prevKey);
+    }
+  }
+  if (matchesBaseline && baseline) {
+    const syncKeys = new Set(scopeState.baselineTouchedOptionKeys);
+    if (latestComposer.agent.provider === baseline.provider) {
+      recordBaselineOptionDiffs(syncKeys, latestComposer.agent.options ?? {}, baseline.options);
+    } else if (providerReset) {
+      for (const key of Object.keys(baseline.options)) syncKeys.add(key);
+    }
+    for (const key of syncKeys) {
+      if (!(key in cleanOptions) && !(key in patch)) patch[key] = restoreVal(key);
+    }
+  }
+  return Object.assign(patch, cleanOptions);
+}
+
+function clearOwnedPrefix(scopeState: ComposerScopeState): void {
+  scopeState.ownedPrefix = null;
+  scopeState.ownedEngineerSlug = null;
+  scopeState.lastReconciledSignature = null;
 }
 
 function buildOwnedPrefix(contextBlock: string): string {
@@ -114,54 +219,32 @@ function buildOwnedPrefix(contextBlock: string): string {
   return trimmed ? `${trimmed}\n\n` : "";
 }
 
-/**
- * Match an exact owned prefix at the start of `prompt`.
- * Returns the remaining user text verbatim, or `null` if the prefix was
- * manually edited or removed by the user.
- */
 function stripOwnedPrefix(prompt: string, ownedPrefix: string | null): string | null {
   if (!ownedPrefix) return null;
-  if (prompt.startsWith(ownedPrefix)) {
-    return prompt.slice(ownedPrefix.length);
-  }
+  if (prompt.startsWith(ownedPrefix)) return prompt.slice(ownedPrefix.length);
   const trimmedPrefix = ownedPrefix.trimEnd();
-  if (trimmedPrefix.length > 0 && prompt === trimmedPrefix) {
-    return "";
-  }
-  return null;
+  return trimmedPrefix.length > 0 && prompt === trimmedPrefix ? "" : null;
 }
 
-/**
- * Detect whether an inline Engineering Team context block is currently present
- * anywhere in the prompt, even if trailing whitespace was trimmed or the draft
- * was reloaded from disk without in-memory `ownedPrefix`.
- */
 function hasInlineContextBlock(prompt: string): boolean {
   const start = prompt.indexOf(INLINE_CONTEXT_START_MARKER);
-  if (start === -1) return false;
-  const end = prompt.indexOf(
-    INLINE_CONTEXT_END_MARKER,
-    start + INLINE_CONTEXT_START_MARKER.length,
+  return (
+    start !== -1 &&
+    prompt.indexOf(INLINE_CONTEXT_END_MARKER, start + INLINE_CONTEXT_START_MARKER.length) !== -1
   );
-  return end !== -1;
 }
 
-function toJsonOptions(
-  raw: Record<string, unknown> | undefined,
-): Record<string, string | number | boolean | null> {
-  const out: Record<string, string | number | boolean | null> = {};
-  if (!raw) return out;
-  for (const [key, value] of Object.entries(raw)) {
-    if (
-      typeof value === "string" ||
-      typeof value === "number" ||
-      typeof value === "boolean" ||
-      value === null
-    ) {
-      out[key] = value;
-    }
+async function runComposerStep(
+  scopeState: ComposerScopeState,
+  gen: number,
+  step: () => Promise<void>,
+): Promise<boolean> {
+  try {
+    await step();
+  } catch {
+    // Ignore unsupported provider, model, mode, thinking, or option mutations.
   }
-  return out;
+  return scopeState.generation === gen;
 }
 
 interface DraftComposerEngineerPickerProps {
@@ -184,62 +267,42 @@ function DraftComposerEngineerPicker({
 
   const trackedNewWs = useTrackedNewWorkspaceProject();
   const projectsQuery = useProjectsList(isNewWorkspace, hostId);
-  const workspacesFilter = useMemo(
-    () => ({ hosts: isDraft ? [hostId] : [] }),
-    [hostId, isDraft],
-  );
+  const workspacesFilter = useMemo(() => ({ hosts: isDraft ? [hostId] : [] }), [hostId, isDraft]);
   const workspaceRefs = useWorkspaces(workspacesFilter);
   const previewRoleContext = useRpc(previewRoleContextRpc);
 
-  // Prune stale mountToken scope states whenever New Workspace opens a fresh session.
-  useEffect(() => {
-    if (isNewWorkspace && trackedNewWs.mountToken > 0) {
-      pruneStaleComposerScopeStates(hostId, trackedNewWs.mountToken);
-    }
-  }, [hostId, isNewWorkspace, trackedNewWs.mountToken]);
-
-  // For draft composers inside an existing workspace, find which workspace
-  // currently holds a focused (or open) draft tab on this host.
   const draftWorkspaceId = useMemo(() => {
     if (!isDraft) return null;
-    let fallbackOpenDraftWsId: string | null = null;
+    let fallbackId: string | null = null;
     for (const ref of workspaceRefs) {
       if (ref.hostId !== hostId) continue;
       try {
-        const layoutState = client.workspaceLayout(ref.id).get();
-        const focusedTab = layoutState.focusedTabId
-          ? layoutState.tabs.find((tab) => tab.id === layoutState.focusedTabId)
-          : null;
-        if (focusedTab?.panelId === "paseo/draft") {
+        const { focusedTabId, tabs } = client.workspaceLayout(ref.id).get();
+        if (focusedTabId && tabs.find((tab) => tab.id === focusedTabId)?.panelId === "paseo/draft") {
           return ref.id;
         }
-        if (
-          !fallbackOpenDraftWsId &&
-          layoutState.tabs.some((tab) => tab.panelId === "paseo/draft")
-        ) {
-          fallbackOpenDraftWsId = ref.id;
+        if (!fallbackId && tabs.some((tab) => tab.panelId === "paseo/draft")) {
+          fallbackId = ref.id;
         }
       } catch {
         // Ignore workspaces without a local layout handle.
       }
     }
-    return fallbackOpenDraftWsId;
+    return fallbackId;
   }, [client, hostId, isDraft, workspaceRefs]);
 
-  // For New workspace screen, resolve the selected project's root path.
   const newWorkspaceProjectId =
     isNewWorkspace && trackedNewWs.hostId === hostId ? trackedNewWs.projectId : null;
-  const newWorkspaceProjectPath = useMemo(() => {
-    if (!isNewWorkspace || !newWorkspaceProjectId) return null;
-    const matched = (projectsQuery.data ?? []).find(
-      (project) => project.id === newWorkspaceProjectId,
-    );
-    return matched?.path ?? null;
-  }, [isNewWorkspace, newWorkspaceProjectId, projectsQuery.data]);
+  const newWorkspaceProjectPath = useMemo(
+    () =>
+      isNewWorkspace && newWorkspaceProjectId
+        ? ((projectsQuery.data ?? []).find((p) => p.id === newWorkspaceProjectId)?.path ?? null)
+        : null,
+    [isNewWorkspace, newWorkspaceProjectId, projectsQuery.data],
+  );
 
   const engineersQuery = useEngineersList(isNewWorkspace);
   const profilesQuery = useAgentProfiles(true, hostId);
-
   const newWorkspaceTeamQuery = useProjectTeam(
     newWorkspaceProjectPath,
     isNewWorkspace && Boolean(newWorkspaceProjectPath),
@@ -251,70 +314,44 @@ function DraftComposerEngineerPicker({
 
   const allEngineers = engineersQuery.data?.engineers ?? EMPTY_ENGINEERS;
 
-  // Filter strictly to Engineers assigned to the active project.
   const { engineers, defaultEngineerSlug, scopeReady } = useMemo(() => {
+    const empty = (ready: boolean) => ({
+      engineers: EMPTY_ENGINEERS,
+      defaultEngineerSlug: null as string | null,
+      scopeReady: ready,
+    });
     if (isNewWorkspace) {
-      if (!newWorkspaceProjectId) {
-        return {
-          engineers: [] as EngineerConfig[],
-          defaultEngineerSlug: null as string | null,
-          scopeReady: true,
-        };
-      }
+      if (!newWorkspaceProjectId) return empty(true);
       if (
         projectsQuery.isLoading ||
         !newWorkspaceProjectPath ||
         newWorkspaceTeamQuery.isLoading ||
         engineersQuery.isLoading
       ) {
-        return {
-          engineers: [] as EngineerConfig[],
-          defaultEngineerSlug: null as string | null,
-          scopeReady: false,
-        };
+        return empty(false);
       }
       const config = newWorkspaceTeamQuery.data?.config;
-      const assignedMap = config?.engineers ?? {};
-      const filtered = allEngineers.filter((eng) => Boolean(assignedMap[eng.slug]));
+      const assigned = config?.engineers ?? {};
+      const filtered = allEngineers.filter((eng) => Boolean(assigned[eng.slug]));
       const rawDefault = config ? getDefaultProjectEngineerSlug(config) : null;
-      const resolvedDefault =
-        rawDefault && filtered.some((eng) => eng.slug === rawDefault) ? rawDefault : null;
       return {
         engineers: filtered,
-        defaultEngineerSlug: resolvedDefault,
+        defaultEngineerSlug:
+          rawDefault && filtered.some((eng) => eng.slug === rawDefault) ? rawDefault : null,
         scopeReady: true,
       };
     }
-
-    if (isDraft) {
-      if (draftWorkspaceId) {
-        if (draftWorkspaceTeamQuery.isLoading) {
-          return {
-            engineers: [] as EngineerConfig[],
-            defaultEngineerSlug: null as string | null,
-            scopeReady: false,
-          };
-        }
-        if (draftWorkspaceTeamQuery.data) {
-          return {
-            engineers: draftWorkspaceTeamQuery.data.assigned.map((entry) => entry.engineer),
-            defaultEngineerSlug: null as string | null,
-            scopeReady: true,
-          };
-        }
+    if (isDraft && draftWorkspaceId) {
+      if (draftWorkspaceTeamQuery.isLoading) return empty(false);
+      if (draftWorkspaceTeamQuery.data) {
+        return {
+          engineers: draftWorkspaceTeamQuery.data.assigned.map((entry) => entry.engineer),
+          defaultEngineerSlug: null as string | null,
+          scopeReady: true,
+        };
       }
-      return {
-        engineers: [] as EngineerConfig[],
-        defaultEngineerSlug: null as string | null,
-        scopeReady: true,
-      };
     }
-
-    return {
-      engineers: [] as EngineerConfig[],
-      defaultEngineerSlug: null as string | null,
-      scopeReady: true,
-    };
+    return empty(true);
   }, [
     allEngineers,
     draftWorkspaceId,
@@ -331,8 +368,9 @@ function DraftComposerEngineerPicker({
   ]);
 
   const parsedMeta = useMemo(() => {
-    const raw = composer.agent.metadata?.[ENGINEER_METADATA_KEY];
-    const parsed = EngineerAgentMetadataSchema.safeParse(raw);
+    const parsed = EngineerAgentMetadataSchema.safeParse(
+      composer.agent.metadata?.[ENGINEER_METADATA_KEY],
+    );
     return parsed.success ? parsed.data : null;
   }, [composer.agent.metadata]);
 
@@ -345,9 +383,23 @@ function DraftComposerEngineerPicker({
     [currentSlug, engineers],
   );
 
+  // One ref-counted scope state per host New workspace dialog or workspace draft tab.
+  // Dual-mounted inline + overflow sheet instances share it; closing the last instance resets it.
   const composerScopeKey = isNewWorkspace
-    ? `${hostId}:new-workspace:${trackedNewWs.mountToken}`
+    ? `${hostId}:new-workspace`
     : `${hostId}:draft:${draftWorkspaceId ?? "default"}`;
+
+  useEffect(() => {
+    const scopeState = getComposerScopeState(composerScopeKey);
+    scopeState.mountCount += 1;
+    return () => {
+      scopeState.mountCount = Math.max(0, scopeState.mountCount - 1);
+      if (scopeState.mountCount === 0 && composerScopeStates.get(composerScopeKey) === scopeState) {
+        scopeState.generation += 1;
+        composerScopeStates.delete(composerScopeKey);
+      }
+    };
+  }, [composerScopeKey]);
 
   const activeProjectPath = isNewWorkspace
     ? newWorkspaceProjectPath
@@ -355,13 +407,8 @@ function DraftComposerEngineerPicker({
 
   const effectivePreviewProvider =
     composerProvider.trim() ||
-    (selectedEngineer?.modelConfigMode === "custom"
-      ? selectedEngineer.provider.trim()
-      : "");
+    (selectedEngineer?.modelConfigMode === "custom" ? selectedEngineer.provider.trim() : "");
 
-  // Deduplicate previewRoleContext RPC calls across dual-mounted inline + overflow
-  // sheet instances via TanStack Query; host-data invalidates TEAM_ROLE_PREVIEW_ROOT
-  // on engineers/project/knowledge/dream/sync events.
   const rolePreviewQuery = useQuery({
     queryKey: [
       ...TEAM_ROLE_PREVIEW_ROOT,
@@ -384,8 +431,7 @@ function DraftComposerEngineerPicker({
           ...(activeProjectPath ? { projectPath: activeProjectPath } : {}),
           ...(draftWorkspaceId ? { workspaceId: draftWorkspaceId } : {}),
           ...(effectivePreviewProvider ? { provider: effectivePreviewProvider } : {}),
-          ...(selectedEngineer.modelConfigMode === "profile" &&
-          selectedEngineer.agentProfileId
+          ...(selectedEngineer.modelConfigMode === "profile" && selectedEngineer.agentProfileId
             ? { profileId: selectedEngineer.agentProfileId }
             : {}),
           modelConfigMode: selectedEngineer.modelConfigMode,
@@ -398,292 +444,206 @@ function DraftComposerEngineerPicker({
 
   const rolePreview = rolePreviewQuery.data ?? null;
 
-  const clearAppliedOverrides = useCallback(
-    async (removeOwnedRolePrefix: boolean): Promise<boolean> => {
-      const currentComposer = composerRef.current;
+  const applySelection = useCallback(
+    async (engineer: EngineerConfig | null): Promise<void> => {
+      const initialComposer = composerRef.current;
       const scopeState = getComposerScopeState(composerScopeKey);
       const gen = ++scopeState.generation;
+      scopeState.pendingSlug = engineer ? engineer.slug : null;
 
-      if (removeOwnedRolePrefix && scopeState.ownedPrefix) {
-        const remaining = stripOwnedPrefix(currentComposer.prompt, scopeState.ownedPrefix);
-        if (remaining !== null) {
-          currentComposer.setPrompt(remaining);
-        }
-        scopeState.ownedPrefix = null;
-        scopeState.ownedEngineerSlug = null;
-        scopeState.lastReconciledSignature = null;
-      }
-
-      const hadMode = scopeState.hadMode;
-      const hadThinking = scopeState.hadThinking;
-      const prevOptionKeys = [...scopeState.optionKeys];
-
-      if (hadMode) {
-        try {
-          await currentComposer.setMode("");
-        } catch {
-          // Ignore if provider does not accept empty mode reset.
-        }
-        if (scopeState.generation !== gen) return false;
-      }
-
-      if (hadThinking) {
-        try {
-          await currentComposer.setThinking("");
-        } catch {
-          // Ignore if provider does not accept empty thinking reset.
-        }
-        if (scopeState.generation !== gen) return false;
-      }
-
-      if (prevOptionKeys.length > 0) {
-        const clearPatch: Record<string, null> = {};
-        for (const key of prevOptionKeys) {
-          clearPatch[key] = null;
-        }
-        try {
-          await currentComposer.setOptions(clearPatch);
-        } catch {
-          // Ignore unsupported option resets.
-        }
-        if (scopeState.generation !== gen) return false;
-      }
-
-      scopeState.optionKeys = [];
-      scopeState.hadMode = false;
-      scopeState.hadThinking = false;
-      return true;
-    },
-    [composerScopeKey],
-  );
-
-  const applyEngineer = useCallback(
-    async (engineer: EngineerConfig) => {
-      const currentComposer = composerRef.current;
-      const scopeState = getComposerScopeState(composerScopeKey);
-      const gen = ++scopeState.generation;
-
-      // Immediately strip a previous engineer's exact owned prefix (if still intact)
-      // so switching to a native or different engineer never leaks the prior role block.
-      const prevMeta = EngineerAgentMetadataSchema.safeParse(
-        currentComposer.agent.metadata?.[ENGINEER_METADATA_KEY],
-      );
-      const prevEngineerSlug = prevMeta.success ? prevMeta.data.engineerSlug : "";
-      const isSameEngineer = prevEngineerSlug === engineer.slug;
-      let promptAfterSwitch = currentComposer.prompt;
-      const switchingOwnedEngineer =
-        scopeState.ownedEngineerSlug !== null &&
-        scopeState.ownedEngineerSlug !== engineer.slug;
-      if (switchingOwnedEngineer && scopeState.ownedPrefix) {
-        const remaining = stripOwnedPrefix(promptAfterSwitch, scopeState.ownedPrefix);
-        if (remaining !== null) {
-          currentComposer.setPrompt(remaining);
-          promptAfterSwitch = remaining;
-        }
-        scopeState.ownedPrefix = null;
-        scopeState.ownedEngineerSlug = null;
-        scopeState.lastReconciledSignature = null;
-      }
-
-      let provider = engineer.provider.trim();
-      let model = engineer.model.trim();
-      let modeId = engineer.modeId.trim();
-      let thinkingOptionId = engineer.thinkingOptionId.trim();
-      let providerOptions: Record<string, unknown> = engineer.providerOptions;
-
-      if (engineer.modelConfigMode === "profile" && engineer.agentProfileId) {
-        const profile = (profilesQuery.data ?? []).find(
-          (entry) => entry.id === engineer.agentProfileId,
+      try {
+        const prevMeta = EngineerAgentMetadataSchema.safeParse(
+          initialComposer.agent.metadata?.[ENGINEER_METADATA_KEY],
         );
-        if (profile) {
-          provider = profile.provider.trim();
-          model = (profile.model ?? "").trim();
-          modeId = (profile.modeId ?? "").trim();
-          thinkingOptionId = (profile.thinkingOptionId ?? "").trim();
-          providerOptions = {
-            ...(profile.featureValues ?? {}),
-            ...(profile.options ?? {}),
-          };
-        }
-      }
+        const prevSlug = prevMeta.success ? prevMeta.data.engineerSlug : "";
+        let promptAfterSwitch = initialComposer.prompt;
 
-      const previousProvider = currentComposer.agent.provider ?? "";
-      const providerChanged = Boolean(provider) && provider !== previousProvider;
-      const prevHadMode = scopeState.hadMode;
-      const prevHadThinking = scopeState.hadThinking;
-      const prevOptionKeys = [...scopeState.optionKeys];
-
-      if (provider) {
-        try {
-          await currentComposer.setProvider(provider);
-        } catch {
-          // Ignore if provider cannot be switched in this state.
+        if (
+          scopeState.ownedPrefix &&
+          (!engineer ||
+            (scopeState.ownedEngineerSlug !== null &&
+              scopeState.ownedEngineerSlug !== engineer.slug))
+        ) {
+          const remaining = stripOwnedPrefix(promptAfterSwitch, scopeState.ownedPrefix);
+          if (remaining !== null) {
+            initialComposer.setPrompt(remaining);
+            promptAfterSwitch = remaining;
+          }
+          clearOwnedPrefix(scopeState);
         }
+
+        if (engineer && !scopeState.baseline && !prevSlug) {
+          scopeState.baseline = snapshotComposerAgent(initialComposer);
+          scopeState.baselineTouchedOptionKeys.clear();
+        }
+
+        const baseline = scopeState.baseline;
+        const previousProvider = initialComposer.agent.provider ?? "";
+        const resolved = engineer ? resolveEngineerSettings(engineer, profilesQuery.data) : null;
+        const effectiveProvider =
+          (resolved ? resolved.provider || baseline?.provider || previousProvider : baseline?.provider) ?? "";
+        const matchesBaseline = Boolean(baseline?.provider && baseline.provider === effectiveProvider);
+        const providerChanged =
+          Boolean(effectiveProvider) &&
+          (effectiveProvider !== previousProvider ||
+            (scopeState.lastRequestedProvider !== null &&
+              effectiveProvider !== scopeState.lastRequestedProvider));
+
+        if (baseline?.provider && previousProvider === baseline.provider && providerChanged) {
+          recordBaselineOptionDiffs(
+            scopeState.baselineTouchedOptionKeys,
+            initialComposer.agent.options ?? {},
+            baseline.options,
+          );
+        }
+
+        const targetModel = resolved?.model || (matchesBaseline ? (baseline?.model ?? "") : "");
+        const needsProviderReset =
+          Boolean(effectiveProvider) &&
+          (providerChanged ||
+            (!targetModel && (engineer ? scopeState.hadModel : Boolean(baseline && !baseline.model))));
+
+        if (needsProviderReset) {
+          scopeState.lastRequestedProvider = effectiveProvider;
+          if (!(await runComposerStep(scopeState, gen, () => composerRef.current.setProvider(effectiveProvider)))) {
+            return;
+          }
+        }
+
+        const effectiveModel =
+          targetModel || (needsProviderReset ? "" : (composerRef.current.agent.model ?? ""));
+        const matchesBaselineModel =
+          matchesBaseline && (!baseline?.model || effectiveModel === baseline.model);
+        const targetMode = resolved?.modeId || (matchesBaseline ? (baseline?.mode ?? "") : "");
+        const targetThinking =
+          resolved?.thinkingOptionId || (matchesBaselineModel ? (baseline?.thinking ?? "") : "");
+
+        if (resolved?.model) scopeState.hadModel = true;
+        for (const [field, value, explicit, apply] of [
+          ["model", targetModel, Boolean(resolved?.model), (v: string) => composerRef.current.setModel(v)],
+          ["mode", targetMode, Boolean(resolved?.modeId), (v: string) => composerRef.current.setMode(v)],
+          ["thinking", targetThinking, Boolean(resolved?.thinkingOptionId), (v: string) => composerRef.current.setThinking(v)],
+        ] as const) {
+          if (value && (needsProviderReset || !engineer || explicit || composerRef.current.agent[field] !== value)) {
+            if (!(await runComposerStep(scopeState, gen, () => apply(value)))) return;
+          }
+        }
+
+        const cleanOptions = resolved?.options ?? {};
+        const latestComposer = composerRef.current;
+        const optionsPatch = buildOptionsPatch(
+          cleanOptions,
+          baseline,
+          matchesBaseline,
+          needsProviderReset,
+          scopeState,
+          latestComposer,
+        );
+        const optionKeys = Object.keys(cleanOptions);
+
+        if (Object.keys(optionsPatch).length > 0) {
+          scopeState.optionKeys = optionKeys;
+          if (matchesBaseline) {
+            for (const key of Object.keys(optionsPatch)) {
+              scopeState.baselineTouchedOptionKeys.add(key);
+            }
+          }
+          if (!(await runComposerStep(scopeState, gen, () => latestComposer.setOptions(optionsPatch)))) {
+            return;
+          }
+        }
+
         if (scopeState.generation !== gen) return;
-      }
-      if (model) {
-        try {
-          await currentComposer.setModel(model);
-        } catch {
-          // Ignore if model is unavailable for the selected provider.
-        }
-        if (scopeState.generation !== gen) return;
-      }
 
-      if (modeId) {
-        try {
-          await currentComposer.setMode(modeId);
-        } catch {
-          // Ignore unsupported mode.
+        if (engineer) {
+          scopeState.optionKeys = optionKeys;
+          scopeState.hadModel = Boolean(resolved?.model);
+          const hasContext = prevSlug === engineer.slug && hasInlineContextBlock(promptAfterSwitch);
+          await composerRef.current.setMetadata(
+            buildEngineerMetadataPayload(
+              engineer,
+              hasContext,
+              hasContext && prevMeta.success ? prevMeta.data.contextFingerprint : undefined,
+            ),
+          );
+        } else {
+          scopeState.baseline = null;
+          scopeState.lastRequestedProvider = null;
+          scopeState.baselineTouchedOptionKeys.clear();
+          scopeState.optionKeys = [];
+          scopeState.hadModel = false;
+          await composerRef.current.setMetadata({ [ENGINEER_METADATA_KEY]: null });
         }
-        if (scopeState.generation !== gen) return;
-      } else if (!providerChanged && (prevHadMode || currentComposer.agent.mode)) {
-        try {
-          await currentComposer.setMode("");
-        } catch {
-          // Ignore if provider does not accept empty mode reset.
-        }
-        if (scopeState.generation !== gen) return;
+      } finally {
+        if (scopeState.generation === gen) scopeState.pendingSlug = undefined;
       }
-
-      if (thinkingOptionId) {
-        try {
-          await currentComposer.setThinking(thinkingOptionId);
-        } catch {
-          // Ignore unsupported thinking level.
-        }
-        if (scopeState.generation !== gen) return;
-      } else if (
-        !providerChanged &&
-        (prevHadThinking || currentComposer.agent.thinking)
-      ) {
-        try {
-          await currentComposer.setThinking("");
-        } catch {
-          // Ignore if provider does not accept empty thinking reset.
-        }
-        if (scopeState.generation !== gen) return;
-      }
-
-      const cleanOptions = toJsonOptions(providerOptions);
-      const optionsPatch: Record<string, string | number | boolean | null> = {};
-      for (const prevKey of prevOptionKeys) {
-        if (!(prevKey in cleanOptions)) {
-          optionsPatch[prevKey] = null;
-        }
-      }
-      for (const [key, value] of Object.entries(cleanOptions)) {
-        optionsPatch[key] = value;
-      }
-
-      if (Object.keys(optionsPatch).length > 0) {
-        try {
-          await currentComposer.setOptions(optionsPatch);
-        } catch {
-          // Ignore unsupported provider options.
-        }
-        if (scopeState.generation !== gen) return;
-      }
-
-      if (scopeState.generation !== gen) return;
-      scopeState.optionKeys = Object.keys(cleanOptions);
-      scopeState.hadMode = Boolean(modeId);
-      scopeState.hadThinking = Boolean(thinkingOptionId);
-
-      const hasContextInPrompt =
-        isSameEngineer && hasInlineContextBlock(promptAfterSwitch);
-      const preservedFingerprint =
-        hasContextInPrompt && prevMeta.success
-          ? prevMeta.data.contextFingerprint
-          : undefined;
-
-      await currentComposer.setMetadata(
-        buildEngineerMetadataPayload(
-          engineer,
-          hasContextInPrompt,
-          preservedFingerprint,
-        ),
-      );
     },
     [composerScopeKey, profilesQuery.data],
   );
 
-  // Auto-select the project's default Engineer in the New workspace dialog,
-  // and clear stale metadata if the user switches to a project where the current Engineer isn't assigned.
+  // Auto-select the project's default Engineer in New workspace,
+  // and restore defaults if the user switches to a project where the active Engineer isn't assigned.
   useEffect(() => {
     if (!scopeReady) return;
+    const scopeState = getComposerScopeState(composerScopeKey);
 
-    if (isNewWorkspace && newWorkspaceProjectId) {
-      const projectKey = `${trackedNewWs.mountToken}:${hostId}:${newWorkspaceProjectId}`;
-      if (lastAutoAppliedProjectKey !== projectKey) {
-        if (defaultEngineerSlug) {
-          const target = engineers.find((eng) => eng.slug === defaultEngineerSlug);
-          if (target) {
-            if (target.modelConfigMode === "profile" && profilesQuery.isLoading) {
-              return;
-            }
-            lastAutoAppliedProjectKey = projectKey;
-            if (currentSlug !== target.slug) {
-              void applyEngineer(target).catch(() => {});
-            }
-            return;
-          }
+    if (
+      isNewWorkspace &&
+      newWorkspaceProjectId &&
+      scopeState.lastAutoAppliedProjectId !== newWorkspaceProjectId
+    ) {
+      const target = defaultEngineerSlug
+        ? engineers.find((eng) => eng.slug === defaultEngineerSlug)
+        : undefined;
+      if (target) {
+        if (!composerProvider || (target.modelConfigMode === "profile" && profilesQuery.isLoading)) {
+          return;
         }
-        lastAutoAppliedProjectKey = projectKey;
+        scopeState.lastAutoAppliedProjectId = newWorkspaceProjectId;
+        if (currentSlug !== target.slug) {
+          void applySelection(target).catch(() => {});
+        }
+        return;
       }
+      scopeState.lastAutoAppliedProjectId = newWorkspaceProjectId;
     }
 
-    if (currentSlug) {
-      const stillAssigned = engineers.some((eng) => eng.slug === currentSlug);
-      if (!stillAssigned) {
-        void (async () => {
-          const stillCurrent = await clearAppliedOverrides(true);
-          if (!stillCurrent) return;
-          await composerRef.current.setMetadata({ [ENGINEER_METADATA_KEY]: null });
-        })().catch(() => {});
-      }
+    const effectiveSlug =
+      scopeState.pendingSlug !== undefined ? (scopeState.pendingSlug ?? "") : currentSlug;
+    if (effectiveSlug && !engineers.some((eng) => eng.slug === effectiveSlug)) {
+      void applySelection(null).catch(() => {});
     }
   }, [
-    applyEngineer,
-    clearAppliedOverrides,
+    applySelection,
+    composerProvider,
+    composerScopeKey,
     currentSlug,
     defaultEngineerSlug,
     engineers,
-    hostId,
     isNewWorkspace,
     newWorkspaceProjectId,
     profilesQuery.isLoading,
     scopeReady,
-    trackedNewWs.mountToken,
   ]);
 
-  // Synchronize an already-inserted exact owned prefix when provider, project, or
-  // role content changes for the same engineer. Deduplicated across dual-mounted
-  // inline + overflow sheet instances via `scopeState.lastReconciledSignature`.
+  // Synchronize an already-inserted owned prefix when provider, project, or role content changes.
   useEffect(() => {
-    if (!selectedEngineer || !rolePreview) return;
-    if (rolePreview.engineerSlug !== selectedEngineer.slug) return;
-
+    if (!selectedEngineer || !rolePreview || rolePreview.engineerSlug !== selectedEngineer.slug) {
+      return;
+    }
     const scopeState = getComposerScopeState(composerScopeKey);
     if (!scopeState.ownedPrefix) return;
 
     const nextPrefix = rolePreview.needsInlineContext
       ? buildOwnedPrefix(rolePreview.contextBlock)
       : "";
-    const nextFingerprint = rolePreview.contextFingerprint;
-    const signature = buildReconcileSignature(
-      selectedEngineer.slug,
-      rolePreview.needsInlineContext,
-      nextFingerprint,
-      nextPrefix,
-    );
+    const signature = `${selectedEngineer.slug}:${rolePreview.needsInlineContext}:${rolePreview.contextFingerprint}:${nextPrefix}`;
     if (scopeState.lastReconciledSignature === signature) return;
     scopeState.lastReconciledSignature = signature;
 
     const currentComposer = composerRef.current;
     const userText = stripOwnedPrefix(currentComposer.prompt, scopeState.ownedPrefix);
     if (userText === null) {
-      // User manually edited the inserted block; stop auto-replacing/stripping it.
       scopeState.ownedPrefix = null;
       scopeState.ownedEngineerSlug = null;
       return;
@@ -695,10 +655,10 @@ function DraftComposerEngineerPicker({
         scopeState.ownedPrefix = nextPrefix;
         scopeState.ownedEngineerSlug = selectedEngineer.slug;
       }
-      if (!inlineInjectedInMeta || parsedMeta?.contextFingerprint !== nextFingerprint) {
+      if (!inlineInjectedInMeta || parsedMeta?.contextFingerprint !== rolePreview.contextFingerprint) {
         void currentComposer
           .setMetadata(
-            buildEngineerMetadataPayload(selectedEngineer, true, nextFingerprint),
+            buildEngineerMetadataPayload(selectedEngineer, true, rolePreview.contextFingerprint),
           )
           .catch(() => {});
       }
@@ -707,12 +667,7 @@ function DraftComposerEngineerPicker({
       scopeState.ownedPrefix = null;
       scopeState.ownedEngineerSlug = null;
       void currentComposer
-        .setMetadata(
-          buildEngineerMetadataPayload(
-            selectedEngineer,
-            hasInlineContextBlock(userText),
-          ),
-        )
+        .setMetadata(buildEngineerMetadataPayload(selectedEngineer, hasInlineContextBlock(userText)))
         .catch(() => {});
     }
   }, [
@@ -723,26 +678,19 @@ function DraftComposerEngineerPicker({
     selectedEngineer,
   ]);
 
-  // Keep `inlineContextInjected` accurate based on marker presence (not fragile
-  // whitespace matching) so trimming blank lines or reopening a persisted draft
-  // never falsely clears `inlineContextInjected` while the context block remains.
+  // Keep inlineContextInjected accurate based on marker presence and drop ownership on manual edit.
   useEffect(() => {
     if (!selectedEngineer) return;
     const scopeState = getComposerScopeState(composerScopeKey);
-    const tracksInline =
-      inlineInjectedInMeta || Boolean(parsedMeta?.contextFingerprint);
+    const tracksInline = inlineInjectedInMeta || Boolean(parsedMeta?.contextFingerprint);
     if (!scopeState.ownedPrefix && !tracksInline) return;
 
     if (
       scopeState.ownedPrefix &&
       stripOwnedPrefix(composer.prompt, scopeState.ownedPrefix) === null
     ) {
-      // Stop claiming ownership for auto-removal once the user edits the block.
-      scopeState.ownedPrefix = null;
-      scopeState.ownedEngineerSlug = null;
-      scopeState.lastReconciledSignature = null;
+      clearOwnedPrefix(scopeState);
     }
-
     if (tracksInline && !hasInlineContextBlock(composer.prompt)) {
       void composerRef.current
         .setMetadata(buildEngineerMetadataPayload(selectedEngineer, false))
@@ -756,58 +704,33 @@ function DraftComposerEngineerPicker({
     selectedEngineer,
   ]);
 
-  const options = useMemo(() => {
-    const list: { value: string; label: string; description?: string }[] = [
-      {
-        value: EMPTY_SELECT_VALUE,
-        label: t("common.noneStandardSession"),
-      },
-    ];
-    for (const engineer of engineers) {
-      const modelSummary = resolveEngineerModelSummary(
-        engineer,
-        profilesQuery.data,
-        t,
-      );
-      const descParts: string[] = [`@${engineer.slug}`];
-      if (defaultEngineerSlug === engineer.slug) {
-        descParts.push(t("common.default"));
-      }
-      if (engineer.guilds.length > 0) {
-        descParts.push(engineer.guilds.join(", "));
-      }
-      if (modelSummary.label) {
-        descParts.push(modelSummary.label);
-      }
-      list.push({
-        value: engineer.slug,
-        label: engineer.name,
-        description: descParts.join(" · "),
-      });
-    }
-    return list;
-  }, [defaultEngineerSlug, engineers, profilesQuery.data, t]);
+  const options = useMemo(
+    () => [
+      { value: EMPTY_SELECT_VALUE, label: t("common.noneStandardSession") },
+      ...engineers.map((engineer) => {
+        const modelSummary = resolveEngineerModelSummary(engineer, profilesQuery.data, t);
+        const descParts = [`@${engineer.slug}`];
+        if (defaultEngineerSlug === engineer.slug) descParts.push(t("common.default"));
+        if (engineer.guilds.length > 0) descParts.push(engineer.guilds.join(", "));
+        if (modelSummary.label) descParts.push(modelSummary.label);
+        return { value: engineer.slug, label: engineer.name, description: descParts.join(" · ") };
+      }),
+    ],
+    [defaultEngineerSlug, engineers, profilesQuery.data, t],
+  );
 
-  if (!scopeReady || engineers.length === 0) {
-    return null;
-  }
+  if (!scopeReady || engineers.length === 0) return null;
 
-  async function handleSelect(event: { value: string }) {
-    const nextValue = event.value;
+  async function handleSelect({ value }: { value: string }) {
     if (isNewWorkspace && newWorkspaceProjectId) {
-      lastAutoAppliedProjectKey = `${trackedNewWs.mountToken}:${hostId}:${newWorkspaceProjectId}`;
+      getComposerScopeState(composerScopeKey).lastAutoAppliedProjectId = newWorkspaceProjectId;
     }
-    if (nextValue === EMPTY_SELECT_VALUE) {
-      const stillCurrent = await clearAppliedOverrides(true);
-      if (!stillCurrent) return;
-      await composerRef.current.setMetadata({ [ENGINEER_METADATA_KEY]: null });
+    if (value === EMPTY_SELECT_VALUE) {
+      await applySelection(null);
       return;
     }
-
-    const engineer = engineers.find((entry) => entry.slug === nextValue);
-    if (!engineer) return;
-
-    await applyEngineer(engineer);
+    const engineer = engineers.find((entry) => entry.slug === value);
+    if (engineer) await applySelection(engineer);
   }
 
   async function handleInsertRole() {
@@ -817,61 +740,38 @@ function DraftComposerEngineerPicker({
 
     const currentComposer = composerRef.current;
     const scopeState = getComposerScopeState(composerScopeKey);
-    const existingRemainder = stripOwnedPrefix(
-      currentComposer.prompt,
-      scopeState.ownedPrefix,
-    );
+    const userText = stripOwnedPrefix(currentComposer.prompt, scopeState.ownedPrefix) ?? currentComposer.prompt;
 
-    const userText =
-      existingRemainder !== null ? existingRemainder : currentComposer.prompt;
-    const nextPrompt = userText.length > 0 ? `${nextPrefix}${userText}` : nextPrefix;
-
-    currentComposer.setPrompt(nextPrompt);
+    currentComposer.setPrompt(userText.length > 0 ? `${nextPrefix}${userText}` : nextPrefix);
     scopeState.ownedPrefix = nextPrefix;
     scopeState.ownedEngineerSlug = selectedEngineer.slug;
-    scopeState.lastReconciledSignature = buildReconcileSignature(
-      selectedEngineer.slug,
-      true,
-      rolePreview.contextFingerprint,
-      nextPrefix,
-    );
+    scopeState.lastReconciledSignature = `${selectedEngineer.slug}:true:${rolePreview.contextFingerprint}:${nextPrefix}`;
 
     await currentComposer.setMetadata(
-      buildEngineerMetadataPayload(
-        selectedEngineer,
-        true,
-        rolePreview.contextFingerprint,
-      ),
+      buildEngineerMetadataPayload(selectedEngineer, true, rolePreview.contextFingerprint),
     );
   }
 
-  const activeValue = selectedEngineer ? selectedEngineer.slug : EMPTY_SELECT_VALUE;
   const canShowInsertRole = Boolean(
     selectedEngineer &&
-      rolePreview &&
-      rolePreview.engineerSlug === selectedEngineer.slug &&
+      rolePreview?.engineerSlug === selectedEngineer.slug &&
       rolePreview.needsInlineContext &&
       rolePreview.contextBlock.trim().length > 0,
   );
-  const isRoleContextPresent =
-    inlineInjectedInMeta && hasInlineContextBlock(composer.prompt);
+  const isRoleContextPresent = inlineInjectedInMeta && hasInlineContextBlock(composer.prompt);
 
   return (
     <>
       <Select
         title={t("common.engineer")}
         icon="Users"
-        value={activeValue}
+        value={selectedEngineer ? selectedEngineer.slug : EMPTY_SELECT_VALUE}
         options={options}
         onValueChange={handleSelect}
       />
       {canShowInsertRole ? (
         <Action
-          title={
-            isRoleContextPresent
-              ? t("composer.roleInserted")
-              : t("composer.insertRole")
-          }
+          title={isRoleContextPresent ? t("composer.roleInserted") : t("composer.insertRole")}
           icon={isRoleContextPresent ? "Check" : "FileText"}
           disabled={isRoleContextPresent}
           onPress={handleInsertRole}
@@ -887,12 +787,6 @@ export function createComposerEngineerPicker(client: PluginClientContext) {
     if (composer.context !== "draft" && (composer.context !== "new-workspace" || layout.compact)) {
       return null;
     }
-    return (
-      <DraftComposerEngineerPicker
-        client={client}
-        hostId={host.id}
-        composer={composer}
-      />
-    );
+    return <DraftComposerEngineerPicker client={client} hostId={host.id} composer={composer} />;
   };
 }

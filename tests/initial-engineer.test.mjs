@@ -21,7 +21,7 @@ async function setup(t) {
   const cwd = env.projectDir;
   await saveEngineer(makeEngineer({
     slug: "review", name: "Reviewer", provider: "codex", model: "gpt-5.4",
-    modeId: "read-only", providerOptions: { fast_mode: true },
+    modeId: "read-only", thinkingOptionId: "high", providerOptions: { fast_mode: true },
   }));
   await saveEngineer(makeEngineer({ slug: "design", name: "Designer" }));
   await writeProjectTeam(cwd, {
@@ -32,13 +32,22 @@ async function setup(t) {
   const { paseo } = createMockPaseo({ workspaces: [ws], projects: [ws] });
   const invoke = (name, payload) => server.invokeHook(name, payload, { paseo, signal: t.signal });
   const initialAgent = {
-    config: { cwd, provider: "claude", model: "old-model" },
+    config: {
+      cwd,
+      provider: "claude",
+      model: "old-model",
+      modeId: "plan",
+      thinkingOptionId: "medium",
+      providerOptions: { effort: "high" },
+    },
     metadata: { other: "keep" }, labels: {}, initialPrompt: "Review this draft",
   };
   async function createWorkspace(value, agent = initialAgent) {
+    const requestMetadata = { other: "keep" };
+    if (value !== undefined) requestMetadata[INITIAL_ENGINEER_METADATA_KEY] = value;
     const request = {
       source: { kind: "directory", projectId: ws.projectId, path: cwd },
-      metadata: { [INITIAL_ENGINEER_METADATA_KEY]: value, other: "keep" },
+      metadata: requestMetadata,
       ...(agent ? { agent } : {}),
     };
     const result = await invoke("workspace.create.before", { request });
@@ -71,6 +80,7 @@ test("New workspace applies the selected Engineer to the first chat only", async
   assert.equal(config.provider, "codex");
   assert.equal(config.model, "gpt-5.4");
   assert.equal(config.modeId, "read-only");
+  assert.equal(config.thinkingOptionId, "high");
   assert.deepEqual(config.providerOptions, { fast_mode: true });
   assert.equal(metadata.other, "keep");
   assert.equal(metadata[ENGINEER_METADATA_KEY].projectId, selection.projectId);
@@ -110,10 +120,20 @@ test("An explicit agent selection wins and consumes the workspace selection", as
 test("None and terminal-only workspaces leave future chats unchanged", async (t) => {
   const { createWorkspace, createAgent, initialAgent } = await setup(t);
   await createWorkspace(null);
-  assert.deepEqual((await createAgent()).metadata, initialAgent.metadata);
+  const afterNull = await createAgent();
+  assert.deepEqual(afterNull.config, initialAgent.config);
+  assert.deepEqual(afterNull.metadata, initialAgent.metadata);
+
+  await createWorkspace(undefined);
+  const afterOmitted = await createAgent();
+  assert.deepEqual(afterOmitted.config, initialAgent.config);
+  assert.deepEqual(afterOmitted.metadata, initialAgent.metadata);
+
   const metadata = await createWorkspace(selection, null);
   assert.equal(metadata[INITIAL_ENGINEER_METADATA_KEY], undefined);
-  assert.deepEqual((await createAgent()).metadata, initialAgent.metadata);
+  const afterTerminalOnly = await createAgent();
+  assert.deepEqual(afterTerminalOnly.config, initialAgent.config);
+  assert.deepEqual(afterTerminalOnly.metadata, initialAgent.metadata);
 });
 
 test("Invalid, stale and newly unassigned workspace selections cannot launch", async (t) => {

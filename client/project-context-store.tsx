@@ -8,16 +8,13 @@ import { useTeamTranslation } from "./i18n";
 export interface NewWorkspaceProjectState {
   hostId: string | null;
   projectId: string | null;
-  mountToken: number;
 }
 
 let currentState: NewWorkspaceProjectState = {
   hostId: null,
   projectId: null,
-  mountToken: 0,
 };
 let activeMountCount = 0;
-let sessionMountToken = 0;
 const listeners = new Set<() => void>();
 
 function notify() {
@@ -53,35 +50,19 @@ export function NewWorkspaceProjectTracker({ layout }: PluginNewWorkspaceItemPro
   const projectId = newWorkspace.project?.id ?? null;
 
   useEffect(() => {
-    if (activeMountCount === 0) {
-      sessionMountToken += 1;
-    }
     activeMountCount += 1;
-
     return () => {
       activeMountCount = Math.max(0, activeMountCount - 1);
       if (activeMountCount === 0) {
-        currentState = {
-          hostId: null,
-          projectId: null,
-          mountToken: sessionMountToken,
-        };
+        currentState = { hostId: null, projectId: null };
         notify();
       }
     };
   }, []);
 
   useEffect(() => {
-    if (
-      currentState.hostId !== hostId ||
-      currentState.projectId !== projectId ||
-      currentState.mountToken !== sessionMountToken
-    ) {
-      currentState = {
-        hostId,
-        projectId,
-        mountToken: sessionMountToken,
-      };
+    if (currentState.hostId !== hostId || currentState.projectId !== projectId) {
+      currentState = { hostId, projectId };
       notify();
     }
   }, [hostId, projectId]);

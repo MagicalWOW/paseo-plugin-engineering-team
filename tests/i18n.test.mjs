@@ -1,7 +1,4 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { createRequire } from "node:module";
-import path from "node:path";
 import test from "node:test";
 import { defaultEnglishT, messages } from "../client/i18n.ts";
 import { en } from "../client/locales/en.ts";
@@ -31,10 +28,8 @@ import {
   slugify,
 } from "../shared/types.ts";
 import { makeEngineer } from "./helpers/mock-paseo.mjs";
+import { transpileAndLoad } from "./helpers/react-harness.mjs";
 
-const require = createRequire(import.meta.url);
-const ts = require("typescript");
-const PLUGIN_ROOT = path.resolve(import.meta.dirname, "..");
 const CJK_RE = /[\u4e00-\u9fff]/;
 
 // Only syntax-literal CLI keyword hints may intentionally omit CJK in zh-CN.
@@ -110,29 +105,6 @@ function createLocaleRuntime(initialLocale = "en") {
 
 function hostTag(name) {
   return { __tag: name };
-}
-
-function transpileAndLoad(relPath, stubs) {
-  const fullPath = path.join(PLUGIN_ROOT, relPath);
-  const source = readFileSync(fullPath, "utf8");
-  const { outputText } = ts.transpileModule(source, {
-    compilerOptions: {
-      module: ts.ModuleKind.CommonJS,
-      jsx: ts.JsxEmit.ReactJSX,
-      target: ts.ScriptTarget.ES2022,
-      esModuleInterop: true,
-    },
-  });
-  const mod = { exports: {} };
-  new Function("require", "exports", "module", outputText)(
-    (spec) => {
-      if (spec in stubs) return stubs[spec];
-      throw new Error(`Unexpected import in ${relPath}: ${spec}`);
-    },
-    mod.exports,
-    mod,
-  );
-  return mod.exports;
 }
 
 function renderStaticTree(node) {

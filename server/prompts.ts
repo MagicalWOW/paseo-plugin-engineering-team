@@ -8,16 +8,53 @@ import {
 export const ATTRIBUTED_MESSAGE_PREFIX = "[Message from ";
 export const INLINE_CONTEXT_PREFIX = "[Engineering Team Context]";
 export const INLINE_CONTEXT_SUFFIX = "[/Engineering Team Context]";
+const SYSTEM_INSTRUCTIONS_OPEN_PREFIX = "<system_instructions";
+const SYSTEM_INSTRUCTIONS_CLOSE_PREFIX = "</system_instructions";
+const CONTEXT_OPEN_REGEX = /\[Engineering Team Context\]|<system_instructions(?:\s[^>]*)?>/g;
 
-const INLINE_CONTEXT_BLOCK_REGEX =
-  /\[Engineering Team Context\][\s\S]*?(?:\[\/Engineering Team Context\]|$)/g;
+function findCloseEnd(text: string, fromIndex: number, isInline: boolean): number {
+  if (isInline) {
+    const close = text.indexOf(INLINE_CONTEXT_SUFFIX, fromIndex);
+    return close === -1 ? -1 : close + INLINE_CONTEXT_SUFFIX.length;
+  }
+  let close = text.indexOf(SYSTEM_INSTRUCTIONS_CLOSE_PREFIX, fromIndex);
+  while (close !== -1) {
+    let end = close + SYSTEM_INSTRUCTIONS_CLOSE_PREFIX.length;
+    while (end < text.length && /\s/.test(text[end]!)) end += 1;
+    if (text[end] === ">") return end + 1;
+    close = text.indexOf(SYSTEM_INSTRUCTIONS_CLOSE_PREFIX, end);
+  }
+  return -1;
+}
 
-/** Remove all embedded `[Engineering Team Context]...[/Engineering Team Context]` blocks. */
+/**
+ * Remove all embedded `[Engineering Team Context]...[/Engineering Team Context]`
+ * and `<system_instructions>...</system_instructions>` blocks.
+ */
 export function stripInlineContextBlocks(text: string): string {
-  if (!text.includes(INLINE_CONTEXT_PREFIX)) {
+  if (!text.includes(INLINE_CONTEXT_PREFIX) && !text.includes(SYSTEM_INSTRUCTIONS_OPEN_PREFIX)) {
     return text.trim();
   }
-  return text.replace(INLINE_CONTEXT_BLOCK_REGEX, "").trim();
+
+  let out = "";
+  let pos = 0;
+  CONTEXT_OPEN_REGEX.lastIndex = 0;
+  for (let match: RegExpExecArray | null; (match = CONTEXT_OPEN_REGEX.exec(text)) !== null; ) {
+    out += text.slice(pos, match.index);
+    const closeEnd = findCloseEnd(
+      text,
+      match.index + match[0].length,
+      match[0] === INLINE_CONTEXT_PREFIX,
+    );
+    if (closeEnd === -1) return out.trim();
+    pos = closeEnd;
+    CONTEXT_OPEN_REGEX.lastIndex = pos;
+  }
+  return (pos === 0 ? text : out + text.slice(pos)).trim();
+}
+
+function formatGuildLabels(guilds: readonly string[]): string {
+  return guilds.map((guild) => `${guild} (\`@${slugify(guild)}\`)`).join(", ");
 }
 
 /** Aggregate guilds and active-agent counts across assigned workspace Engineers. */
@@ -30,11 +67,9 @@ export function aggregateAssignedGuilds(
   >();
 
   for (const entry of assigned) {
-    const seenGuilds = new Set<string>();
     for (const guildName of entry.engineer.guilds) {
       const guildSlug = slugify(guildName);
-      if (!guildSlug || seenGuilds.has(guildSlug)) continue;
-      seenGuilds.add(guildSlug);
+      if (!guildSlug) continue;
       let bucket = guildBuckets.get(guildSlug);
       if (!bucket) {
         bucket = {
@@ -44,6 +79,8 @@ export function aggregateAssignedGuilds(
           activeAgentIds: new Set<string>(),
         };
         guildBuckets.set(guildSlug, bucket);
+      } else if (bucket.engineerSlugs[bucket.engineerSlugs.length - 1] === entry.engineer.slug) {
+        continue;
       }
       bucket.engineerSlugs.push(entry.engineer.slug);
       for (const instance of entry.activeInstances) {
@@ -52,14 +89,12 @@ export function aggregateAssignedGuilds(
     }
   }
 
-  return Array.from(guildBuckets.values())
-    .map((bucket) => ({
-      name: bucket.name,
-      slug: bucket.slug,
-      engineerSlugs: bucket.engineerSlugs,
-      activeCount: bucket.activeAgentIds.size,
-    }))
-    .sort((a, b) => a.name.localeCompare(b.name));
+  return Array.from(guildBuckets.values(), (bucket) => ({
+    name: bucket.name,
+    slug: bucket.slug,
+    engineerSlugs: bucket.engineerSlugs,
+    activeCount: bucket.activeAgentIds.size,
+  })).sort((a, b) => a.name.localeCompare(b.name));
 }
 
 export function buildEngineerRolePrompt(
@@ -78,32 +113,22 @@ export function buildEngineerRolePrompt(
   ];
 
   if (engineer.guilds.length > 0) {
-    const guildLabels = engineer.guilds.map((guild) => `${guild} (\`@${slugify(guild)}\`)`);
-    lines.push(`- **Guilds**: ${guildLabels.join(", ")}`);
+    lines.push(`- **Guilds**: ${formatGuildLabels(engineer.guilds)}`);
   }
 
-  if (engineer.goal.trim()) {
-    lines.push("", "### Goal", "", engineer.goal.trim());
-  }
-
-  if (engineer.jobDescription.trim()) {
-    lines.push("", "### Job Description", "", engineer.jobDescription.trim());
-  }
-
-  if (engineer.successCriteria?.trim()) {
-    lines.push("", "### Success Criteria", "", engineer.successCriteria.trim());
-  }
-
-  if (engineer.whenToCall.trim()) {
-    lines.push("", "### When to Call", "", engineer.whenToCall.trim());
-  }
-
-  if (engineer.whatNotToDo.trim()) {
-    lines.push("", "### What Not to Do", "", engineer.whatNotToDo.trim());
-  }
-
-  if (projectInstructions.trim()) {
-    lines.push("", "### Project-Specific Instructions", "", projectInstructions.trim());
+  const sections: ReadonlyArray<readonly [string, string | undefined]> = [
+    ["Goal", engineer.goal],
+    ["Job Description", engineer.jobDescription],
+    ["Success Criteria", engineer.successCriteria],
+    ["When to Call", engineer.whenToCall],
+    ["What Not to Do", engineer.whatNotToDo],
+    ["Project-Specific Instructions", projectInstructions],
+  ];
+  for (const [heading, content] of sections) {
+    const trimmed = content?.trim();
+    if (trimmed) {
+      lines.push("", `### ${heading}`, "", trimmed);
+    }
   }
 
   return lines.join("\n");
@@ -123,19 +148,13 @@ export function buildTeamRosterPrompt(
   const projectLabel = projectName?.trim() ? ` "${projectName.trim()}"` : "";
 
   if (assigned.length === 0) {
-    if (!selfSlug) {
-      return "";
-    }
+    if (!selfSlug) return "";
     return [
       "## Project Engineering Team Roster",
       "",
       `No Engineers are assigned to project${projectLabel}. Do not call or delegate to other Engineers; handle tasks directly or ask the user.`,
     ].join("\n");
   }
-
-  const teammates = selfSlug
-    ? assigned.filter((entry) => entry.engineer.slug !== selfSlug)
-    : assigned;
 
   const lines: string[] = [
     "## Project Engineering Team Roster",
@@ -145,37 +164,33 @@ export function buildTeamRosterPrompt(
     "### Assigned Engineers",
   ];
 
-  for (const entry of assigned) {
-    const { engineer } = entry;
-    const isSelf = Boolean(selfSlug && engineer.slug === selfSlug);
-    const selfMarker = isSelf ? " **(you)**" : "";
-    const guildsText =
-      engineer.guilds.length > 0
-        ? engineer.guilds.map((g) => `${g} (\`@${slugify(g)}\`)`).join(", ")
-        : "none";
-
-    const details: string[] = [
+  for (const { engineer } of assigned) {
+    const selfMarker = selfSlug && engineer.slug === selfSlug ? " **(you)**" : "";
+    const guildsText = engineer.guilds.length > 0 ? formatGuildLabels(engineer.guilds) : "none";
+    lines.push(
       `- **${engineer.name}** (\`@${engineer.slug}\`)${selfMarker} - Guilds: ${guildsText}`,
-    ];
+    );
     if (engineer.goal.trim()) {
-      details.push(`  - Goal: ${summarizeInline(engineer.goal)}`);
+      lines.push(`  - Goal: ${summarizeInline(engineer.goal)}`);
     }
     if (engineer.whenToCall.trim()) {
-      details.push(`  - When to call: ${summarizeInline(engineer.whenToCall)}`);
+      lines.push(`  - When to call: ${summarizeInline(engineer.whenToCall)}`);
     }
-    lines.push(details.join("\n"));
   }
 
   const guilds = aggregateAssignedGuilds(assigned);
   if (guilds.length > 0) {
     lines.push("", "### Guilds");
     for (const guild of guilds) {
-      const handles = guild.engineerSlugs.map((slug) => `@${slug}`).join(", ");
-      lines.push(`- **${guild.name}** (\`@${guild.slug}\`): ${handles}`);
+      lines.push(
+        `- **${guild.name}** (\`@${guild.slug}\`): ${guild.engineerSlugs.map((slug) => `@${slug}`).join(", ")}`,
+      );
     }
   }
 
-  if (selfSlug && teammates.length === 0) {
+  const isSoloAssigned =
+    Boolean(selfSlug) && assigned.every((entry) => entry.engineer.slug === selfSlug);
+  if (isSoloAssigned) {
     lines.push(
       "",
       `You are the only Engineer assigned to project${projectLabel}. Do not try to call other Engineers; handle tasks directly or ask the user.`,
@@ -205,12 +220,8 @@ export function formatAttributedMessage(input: {
   guildTarget?: string | null;
 }): string {
   const metaParts: string[] = [];
-  if (input.fromWorkspaceName) {
-    metaParts.push(`workspace: ${input.fromWorkspaceName}`);
-  }
-  if (input.fromAgentId) {
-    metaParts.push(`agentId: ${input.fromAgentId}`);
-  }
+  if (input.fromWorkspaceName) metaParts.push(`workspace: ${input.fromWorkspaceName}`);
+  if (input.fromAgentId) metaParts.push(`agentId: ${input.fromAgentId}`);
 
   const headerSuffix = metaParts.length > 0 ? ` (${metaParts.join(", ")})` : "";
   const lines: string[] = [`${ATTRIBUTED_MESSAGE_PREFIX}${input.fromLabel}${headerSuffix}]`];
@@ -240,10 +251,7 @@ export function buildAdditiveInitialPrompt(input: {
     (section): section is string => Boolean(section),
   );
   const message = input.message?.trim() ?? "";
-
-  if (contextSections.length === 0) {
-    return message;
-  }
+  if (contextSections.length === 0) return message;
 
   const headerBlock = [
     INLINE_CONTEXT_PREFIX,
@@ -253,34 +261,5 @@ export function buildAdditiveInitialPrompt(input: {
     INLINE_CONTEXT_SUFFIX,
   ].join("\n");
 
-  if (!message) {
-    return headerBlock;
-  }
-
-  return `${headerBlock}\n\n${message}`;
-}
-
-/**
- * Build the inline Engineering Team context block (with optional message appended)
- * using the canonical role and roster prompt builders. Shared by orchestrator
- * session creation and `previewRoleContextRpc`.
- */
-export function buildInlineEngineerContextBlock(input: {
-  engineer: EngineerConfig;
-  projectInstructions: string;
-  assigned: WorkspaceEngineerEntry[];
-  projectName?: string | null;
-  message?: string;
-}): string {
-  const rolePrompt = buildEngineerRolePrompt(input.engineer, input.projectInstructions);
-  const rosterPrompt = buildTeamRosterPrompt(
-    input.assigned,
-    input.engineer.slug,
-    input.projectName,
-  );
-  return buildAdditiveInitialPrompt({
-    rolePrompt,
-    rosterPrompt,
-    message: input.message,
-  });
+  return message ? `${headerBlock}\n\n${message}` : headerBlock;
 }

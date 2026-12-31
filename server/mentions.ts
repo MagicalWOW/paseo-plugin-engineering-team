@@ -1,13 +1,10 @@
 import type { PluginHandlerContext, PluginHookAgent } from "@getpaseo/plugin/server";
-
-type PaseoApi = PluginHandlerContext["paseo"];
-type JsonValue = PluginHookAgent["metadata"][string];
 import {
   ROUTING_TIMELINE_KIND,
   ROUTING_TIMELINE_VERSION,
   extractMentions,
+  stripCodeBlocks,
   type RoutingDelivery,
-  type RoutingTimelineData,
 } from "../shared/types";
 import { isDreamAgent } from "./knowledge";
 import {
@@ -19,35 +16,40 @@ import {
 } from "./orchestrator";
 import { ATTRIBUTED_MESSAGE_PREFIX, stripInlineContextBlocks } from "./prompts";
 
+type PaseoApi = PluginHandlerContext["paseo"];
+
 const MAX_PROCESSED_TURNS = 500;
 const processedTurnIds = new Set<string>();
 const inFlightTurnIds = new Set<string>();
 
+const PASEO_MESSAGE_TAG = "<paseo-message";
+const AGENT_MESSAGE_KIND_REGEX = /(?:^|\s)kind\s*=\s*["']agent-message["']/;
+
+/**
+ * Detect Paseo agent-to-agent message turns (`<paseo-message kind="agent-message" .../>`).
+ * Scans from the end of code-stripped text so user turns that quote an agent-message tag
+ * still route when trailed by `kind="user-message"`.
+ */
+function isAgentMessageTurn(withoutCode: string): boolean {
+  let pos = withoutCode.length;
+  while (pos > 0 && (pos = withoutCode.lastIndexOf(PASEO_MESSAGE_TAG, pos - 1)) !== -1) {
+    const afterTag = pos + PASEO_MESSAGE_TAG.length;
+    const ch = withoutCode[afterTag];
+    if (ch !== ">" && (!ch || !/\s/.test(ch))) continue;
+    const end = withoutCode.indexOf(">", afterTag);
+    if (end !== -1) {
+      return AGENT_MESSAGE_KIND_REGEX.test(withoutCode.slice(afterTag, end));
+    }
+  }
+  return false;
+}
+
 function markTurnProcessed(turnKey: string): void {
   if (processedTurnIds.has(turnKey)) return;
   if (processedTurnIds.size >= MAX_PROCESSED_TURNS) {
-    const oldest = processedTurnIds.values().next().value;
-    if (oldest !== undefined) {
-      processedTurnIds.delete(oldest);
-    }
+    processedTurnIds.delete(processedTurnIds.values().next().value!);
   }
   processedTurnIds.add(turnKey);
-}
-
-function toRoutingTimelineJson(data: RoutingTimelineData): JsonValue {
-  return {
-    source: data.source,
-    summary: data.summary,
-    deliveries: data.deliveries.map((delivery) => ({
-      targetType: delivery.targetType,
-      targetHandle: delivery.targetHandle,
-      engineerSlug: delivery.engineerSlug,
-      engineerName: delivery.engineerName,
-      agentId: delivery.agentId,
-      action: delivery.action,
-    })),
-    warnings: [...data.warnings],
-  };
 }
 
 function buildMentionSummary(deliveries: RoutingDelivery[], warnings: string[]): string {
@@ -55,20 +57,16 @@ function buildMentionSummary(deliveries: RoutingDelivery[], warnings: string[]):
     return warnings[0] ?? "No Engineers notified.";
   }
 
-  const started = deliveries.filter((d) => d.action === "started");
-  const messaged = deliveries.filter((d) => d.action === "messaged");
-  const parts: string[] = [];
+  const formatGroup = (action: RoutingDelivery["action"], verb: string): string => {
+    const list = deliveries
+      .filter((d) => d.action === action)
+      .map((d) => `${d.engineerName} (@${d.engineerSlug})`);
+    return list.length > 0 ? `${verb} ${list.join(", ")}` : "";
+  };
 
-  if (started.length > 0) {
-    parts.push(`Started ${started.map((d) => `${d.engineerName} (@${d.engineerSlug})`).join(", ")}`);
-  }
-  if (messaged.length > 0) {
-    parts.push(
-      `Notified ${messaged.map((d) => `${d.engineerName} (@${d.engineerSlug})`).join(", ")}`,
-    );
-  }
-
-  return parts.join(" · ");
+  return [formatGroup("started", "Started"), formatGroup("messaged", "Notified")]
+    .filter(Boolean)
+    .join(" · ");
 }
 
 export async function handleTurnMentions(
@@ -100,103 +98,65 @@ export async function handleTurnMentions(
       return;
     }
 
-    const rawUserText = userEntry.item.text.trim();
-    if (!rawUserText || rawUserText.startsWith(ATTRIBUTED_MESSAGE_PREFIX)) {
-      markTurnProcessed(turnKey);
-      return;
-    }
-
-    const userText = stripInlineContextBlocks(rawUserText);
-    if (!userText || userText.startsWith(ATTRIBUTED_MESSAGE_PREFIX)) {
-      markTurnProcessed(turnKey);
-      return;
-    }
-
-    const handles = extractMentions(userText);
+    const userText = stripInlineContextBlocks(userEntry.item.text);
+    const sanitized =
+      userText && !userText.startsWith(ATTRIBUTED_MESSAGE_PREFIX) && userText.includes("@")
+        ? stripCodeBlocks(userText)
+        : "";
+    const handles =
+      sanitized.includes("@") && !isAgentMessageTurn(sanitized)
+        ? extractMentions(sanitized, { codeStripped: true })
+        : [];
     if (handles.length === 0) {
       markTurnProcessed(turnKey);
       return;
     }
 
     const team = await listWorkspaceTeam(paseo, agent.workspaceId, agent.cwd);
-    if (team.assigned.length === 0) {
-      markTurnProcessed(turnKey);
-      return;
-    }
-
-    const matchedTargets: Array<
-      | { kind: "engineer"; handle: string; slug: string }
-      | { kind: "guild"; handle: string; guildSlug: string }
-    > = [];
-    const seenEngineerSlugs = new Set<string>();
-    const seenGuildSlugs = new Set<string>();
-
-    for (const handle of handles) {
-      const engineerMatch = findEngineerByHandle(team.assigned, handle);
-      if (engineerMatch) {
-        if (!seenEngineerSlugs.has(engineerMatch.engineer.slug)) {
-          seenEngineerSlugs.add(engineerMatch.engineer.slug);
-          matchedTargets.push({
-            kind: "engineer",
-            handle,
-            slug: engineerMatch.engineer.slug,
-          });
-        }
-        continue;
-      }
-
-      const guildMatch = findGuildByHandle(team.assigned, handle);
-      if (guildMatch && !seenGuildSlugs.has(guildMatch.guildSlug)) {
-        seenGuildSlugs.add(guildMatch.guildSlug);
-        matchedTargets.push({
-          kind: "guild",
-          handle,
-          guildSlug: guildMatch.guildSlug,
-        });
-      }
-    }
-
     // Mark processed before dispatching so concurrent turn.before / turn.after cannot double-dispatch.
     markTurnProcessed(turnKey);
-
-    if (matchedTargets.length === 0) {
+    if (team.assigned.length === 0) {
       return;
     }
 
-    const senderLabel = `User (from ${agent.title?.trim() || "current tab"})`;
+    const commonDispatch = {
+      workspaceId: agent.workspaceId,
+      message: userText,
+      fromAgentId: agent.id,
+      fromLabel: `User (from ${agent.title?.trim() || "current tab"})`,
+      fromWorkspaceName: team.workspaceName,
+      source: "mention" as const,
+      team,
+    };
+    const seenEngineerSlugs = new Set<string>();
+    const seenGuildSlugs = new Set<string>();
     const notifiedAgentIds = new Set<string>([agent.id]);
     const deliveries: RoutingDelivery[] = [];
     const warnings: string[] = [];
 
-    for (const target of matchedTargets) {
-      if (target.kind === "engineer") {
-        const entry = findEngineerByHandle(team.assigned, target.slug);
-        if (!entry) continue;
+    for (const handle of handles) {
+      const entry = findEngineerByHandle(team.assigned, handle);
+      if (entry) {
+        const slug = entry.engineer.slug;
+        if (seenEngineerSlugs.has(slug)) continue;
+        seenEngineerSlugs.add(slug);
 
-        // If this engineer is already active in another tab that we notified in this same message,
-        // or if the only active tab is the current tab itself, avoid duplicate/self notifications.
-        const activeNonSelf = entry.activeInstances.filter((inst) => inst.agentId !== agent.id);
-        const isCurrentTabThisEngineer = entry.activeInstances.some(
-          (inst) => inst.agentId === agent.id,
-        );
-        if (isCurrentTabThisEngineer && activeNonSelf.length === 0) {
-          continue;
-        }
-        if (activeNonSelf.some((inst) => notifiedAgentIds.has(inst.agentId))) {
+        // Skip sole self-mentions and engineers already notified via another target in this message.
+        if (
+          entry.activeInstances.length > 0 &&
+          (entry.activeInstances.every((inst) => inst.agentId === agent.id) ||
+            entry.activeInstances.some(
+              (inst) => inst.agentId !== agent.id && notifiedAgentIds.has(inst.agentId),
+            ))
+        ) {
           continue;
         }
 
         try {
           const result = await startOrMessageEngineer(paseo, {
-            workspaceId: agent.workspaceId,
-            engineerSlug: target.slug,
-            message: userText,
-            fromAgentId: agent.id,
-            fromLabel: senderLabel,
-            fromWorkspaceName: team.workspaceName,
-            source: "mention",
+            ...commonDispatch,
+            engineerSlug: slug,
             skipAgentId: agent.id,
-            team,
           });
           notifiedAgentIds.add(result.agentId);
           deliveries.push({
@@ -208,31 +168,32 @@ export async function handleTurnMentions(
             action: result.action,
           });
         } catch (error) {
-          const message = error instanceof Error ? error.message : String(error);
-          warnings.push(`Failed to reach @${target.slug}: ${message}`);
+          warnings.push(
+            `Failed to reach @${slug}: ${error instanceof Error ? error.message : String(error)}`,
+          );
         }
-      } else {
-        try {
-          const result = await messageGuild(paseo, {
-            workspaceId: agent.workspaceId,
-            guild: target.guildSlug,
-            message: userText,
-            fromAgentId: agent.id,
-            fromLabel: senderLabel,
-            fromWorkspaceName: team.workspaceName,
-            source: "mention",
-            alreadyNotifiedAgentIds: notifiedAgentIds,
-            team,
-          });
-          for (const delivery of result.deliveries) {
-            notifiedAgentIds.add(delivery.agentId);
-            deliveries.push(delivery);
-          }
-          warnings.push(...result.warnings);
-        } catch (error) {
-          const message = error instanceof Error ? error.message : String(error);
-          warnings.push(`Failed to notify guild @${target.guildSlug}: ${message}`);
+        continue;
+      }
+
+      const guildMatch = findGuildByHandle(team.assigned, handle);
+      if (!guildMatch || seenGuildSlugs.has(guildMatch.guildSlug)) continue;
+      seenGuildSlugs.add(guildMatch.guildSlug);
+
+      try {
+        const result = await messageGuild(paseo, {
+          ...commonDispatch,
+          guild: guildMatch.guildSlug,
+          alreadyNotifiedAgentIds: notifiedAgentIds,
+        });
+        for (const delivery of result.deliveries) {
+          notifiedAgentIds.add(delivery.agentId);
+          deliveries.push(delivery);
         }
+        warnings.push(...result.warnings);
+      } catch (error) {
+        warnings.push(
+          `Failed to notify guild @${guildMatch.guildSlug}: ${error instanceof Error ? error.message : String(error)}`,
+        );
       }
     }
 
@@ -240,19 +201,17 @@ export async function handleTurnMentions(
       return;
     }
 
-    const timelineData: RoutingTimelineData = {
-      source: "mention",
-      summary: buildMentionSummary(deliveries, warnings),
-      deliveries,
-      warnings,
-    };
-
     await paseo.agents.ref(agent.id).timeline.append({
       type: "plugin",
       id: `${ROUTING_TIMELINE_KIND}:${turnId}`,
       kind: ROUTING_TIMELINE_KIND,
       version: ROUTING_TIMELINE_VERSION,
-      data: toRoutingTimelineJson(timelineData),
+      data: {
+        source: "mention",
+        summary: buildMentionSummary(deliveries, warnings),
+        deliveries: deliveries.map((d) => ({ ...d })),
+        warnings,
+      },
     });
   } finally {
     inFlightTurnIds.delete(turnKey);

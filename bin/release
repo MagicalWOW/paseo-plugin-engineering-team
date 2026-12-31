@@ -82,4 +82,4 @@ if ! git push --atomic origin main "refs/tags/$tag"; then
 fi
 
 echo "Pushed main and $tag. GitHub Actions will publish to npm, then create the GitHub Release."
-echo "https://github.com/MagicalWOW/paseo-plugin-engineering-team/actions/workflows/release.yml"
+echo "https://github.com/PressWOW/paseo-plugin-engineering-team/actions/workflows/release.yml"

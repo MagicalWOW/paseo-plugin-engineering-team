@@ -8,8 +8,8 @@ import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
 const REPO_ROOT = path.resolve(import.meta.dirname, "..");
-const REPO_SLUG = "MagicalWOW/paseo-plugin-engineering-team";
-const PACKAGE_NAME = "@magicalwow/paseo-engineers";
+const REPO_SLUG = "PressWOW/paseo-plugin-engineering-team";
+const PACKAGE_NAME = "@presswow/paseo-engineers";
 
 function scanUnquoted(s, onChar) {
   let q = null;
@@ -191,6 +191,7 @@ describe("GitHub Actions automated release workflow", { concurrency: true }, () 
       [REPO_ROOT, undefined, false, "unset GITHUB_REF"],
       [fx("no-name", { version }), `refs/tags/v${version}`, false, "missing package name"],
       [fx("wrong-name", { name: "@other/paseo-engineers", version }), `refs/tags/v${version}`, false, "wrong package name"],
+      [fx("wrong-pkg-in-scope", { name: "@presswow/other-package", version }), `refs/tags/v${version}`, false, "wrong package under presswow scope"],
       [fx("unscoped", { name: "paseo-engineers", version }), `refs/tags/v${version}`, false, "unscoped package name"],
       [fx("no-ver", { name: PACKAGE_NAME }), "refs/tags/vundefined", false, "missing version"],
       ...["1.0.0-alpha.1", "1.0.0+build.1", "01.0.0", "1.00.0", "1.0.01"].map((v, i) => [

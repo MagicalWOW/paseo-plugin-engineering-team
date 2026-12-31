@@ -379,23 +379,33 @@ export function buildDuplicateEngineer(
   };
 }
 
+const CODE_BLOCK_REGEX = /```[\s\S]*?```|`[^`\n]+`/g;
+const MENTION_REGEX =
+  /(?:^|[\s([{<"'.,;:!?])@([a-zA-Z0-9][a-zA-Z0-9_-]{0,63})(?=$|[\s)\]}>"'.,;:!?/])/g;
+
+/** Strip fenced code blocks and inline code spans in a single pass. */
+export function stripCodeBlocks(text: string): string {
+  return text.includes("`") ? text.replace(CODE_BLOCK_REGEX, " ") : text;
+}
+
 /**
  * Extract unique lowercase `@handle` mentions from anywhere in a message
  * (beginning, middle, or end), ignoring fenced code blocks, inline code,
  * and email addresses like `name@example.com`.
  */
-export function extractMentions(text: string): string[] {
+export function extractMentions(
+  text: string,
+  options?: { codeStripped?: boolean },
+): string[] {
   if (!text || !text.includes("@")) return [];
 
-  // Strip fenced code blocks (```...```) and inline code (`...`).
-  const withoutFences = text.replace(/```[\s\S]*?```/g, " ");
-  const withoutInlineCode = withoutFences.replace(/`[^`\n]+`/g, " ");
+  const sanitized = options?.codeStripped ? text : stripCodeBlocks(text);
+  if (sanitized !== text && !sanitized.includes("@")) return [];
 
-  const regex = /(?:^|[\s([{<"'.,;:!?])@([a-zA-Z0-9][a-zA-Z0-9_-]{0,63})(?=$|[\s)\]}>"'.,;:!?/])/g;
   const seen = new Set<string>();
   const handles: string[] = [];
-  let match: RegExpExecArray | null;
-  while ((match = regex.exec(withoutInlineCode)) !== null) {
+  MENTION_REGEX.lastIndex = 0;
+  for (let match: RegExpExecArray | null; (match = MENTION_REGEX.exec(sanitized)) !== null; ) {
     const raw = match[1]?.toLowerCase();
     if (raw && !seen.has(raw)) {
       seen.add(raw);

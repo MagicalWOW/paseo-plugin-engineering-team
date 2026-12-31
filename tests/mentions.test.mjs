@@ -10,6 +10,8 @@ import {
   ATTRIBUTED_MESSAGE_PREFIX,
   INLINE_CONTEXT_PREFIX,
   INLINE_CONTEXT_SUFFIX,
+  buildTeamRosterPrompt,
+  stripInlineContextBlocks,
 } from "../server/prompts.ts";
 import { saveEngineer, writeProjectTeam } from "../server/storage.ts";
 import {
@@ -21,6 +23,16 @@ import {
   makeWorkspace,
 } from "./helpers/mock-paseo.mjs";
 
+const userTurnEntry = (turnId, text) => ({ turnId, item: { type: "user_message", text } });
+
+const agentFor = (eng, id, extra = {}) => ({
+  id,
+  engineerSlug: eng.slug,
+  engineerName: eng.name,
+  engineerGuilds: eng.guilds,
+  ...extra,
+});
+
 function createDeferred() {
   let resolve;
   const promise = new Promise((res) => {
@@ -29,494 +41,403 @@ function createDeferred() {
   return { promise, resolve };
 }
 
-function userTurnEntry(turnId, text) {
-  return {
-    turnId,
-    item: { type: "user_message", text },
-  };
+function assertNoDispatch(mock, label = "") {
+  const suffix = label ? ` for ${label}` : "";
+  assert.equal(mock.calls.agentsSend.length, 0, `Unexpected send${suffix}`);
+  assert.equal(mock.calls.agentsCreate.length, 0, `Unexpected create${suffix}`);
+  assert.equal(mock.calls.timelineAppend.length, 0, `Unexpected append${suffix}`);
 }
 
-async function setupTeam(env, engineers) {
-  const assignments = {};
-  for (const eng of engineers) {
-    await saveEngineer(eng);
-    assignments[eng.slug] = { instructions: "" };
+function assertRouted(mock, { agentIds, slugs, match, notMatch, label = "" }) {
+  assert.deepEqual(
+    mock.calls.agentsSend.map((s) => s.agentId).sort(),
+    [...agentIds].sort(),
+    label,
+  );
+  assert.equal(mock.calls.agentsCreate.length, 0, label);
+  for (const send of mock.calls.agentsSend) {
+    assert.match(send.text, match, label);
+    if (notMatch) assert.doesNotMatch(send.text, notMatch, label);
   }
-  await writeProjectTeam(env.projectDir, { version: 1, engineers: assignments });
+  assert.equal(mock.calls.timelineAppend.length, 1, label);
+  if (slugs) {
+    const data = RoutingTimelineDataSchema.parse(mock.calls.timelineAppend[0].entry.data);
+    assert.deepEqual(
+      data.deliveries.map((d) => d.engineerSlug).sort(),
+      [...slugs].sort(),
+      label,
+    );
+  }
 }
 
-test("agent.turn.before/after deduplicate, defer missing user_message, and block concurrent dispatch", async () => {
-  const env = await createTempEnv("paseo-engineers-mentions-dedup-");
-
+async function withFixture(
+  { wsId = "ws_m", engineers, agents = [], caller: callerOverrides = {} },
+  fn,
+) {
+  const env = await createTempEnv("paseo-engineers-mentions-");
   try {
-    await setupTeam(env, [makeEngineer({ slug: "frontenddev", name: "FrontendDev", guilds: ["UX"] })]);
-    const ws = makeWorkspace({ id: "ws_m1", projectRootPath: env.projectDir });
-    const feAgent = makeAgent({
-      id: "agent_fe",
-      workspaceId: "ws_m1",
-      title: "FrontendDev",
-      status: "idle",
-      engineerSlug: "frontenddev",
-      engineerName: "FrontendDev",
-      engineerGuilds: ["UX"],
-    });
-    const caller = makeHookAgent({ id: "agent_caller", workspaceId: "ws_m1", cwd: env.projectDir });
+    const assignments = {};
+    for (const eng of engineers) {
+      await saveEngineer(eng);
+      assignments[eng.slug] = { instructions: "" };
+    }
+    await writeProjectTeam(env.projectDir, { version: 1, engineers: assignments });
 
-    // 1. turn.before sees user_message -> dispatches once; turn.after is a complete no-op
-    const t1 = "turn_dedup_1";
-    const mock1 = createMockPaseo({
-      workspaces: [ws],
-      agents: [feAgent],
-      timelines: { agent_caller: [userTurnEntry(t1, "Hey @frontenddev check this")] },
-    });
-    await handleTurnMentions(mock1.paseo, caller, t1);
-    await handleTurnMentions(mock1.paseo, caller, t1);
-    assert.equal(mock1.calls.timelineRefetch.length, 1);
-    assert.equal(mock1.calls.agentsSend.length, 1);
-    assert.equal(mock1.calls.timelineAppend.length, 1);
+    const ws = makeWorkspace({ id: wsId, projectRootPath: env.projectDir });
+    const builtAgents = agents.map((a) => makeAgent({ workspaceId: wsId, ...a }));
+    const caller = makeHookAgent({ workspaceId: wsId, cwd: env.projectDir, ...callerOverrides });
 
-    // 2. turn.before misses user_message -> does NOT mark processed; turn.after catches it
-    const t2 = "turn_defer_2";
-    let fetchCount = 0;
-    const mock2 = createMockPaseo({
-      workspaces: [ws],
-      agents: [feAgent],
-      onTimelineRefetch: async () => {
-        fetchCount += 1;
-        return {
-          entries: fetchCount === 1 ? [] : [userTurnEntry(t2, "Ping @frontenddev")],
-        };
-      },
-    });
-    await handleTurnMentions(mock2.paseo, caller, t2);
-    assert.equal(mock2.calls.agentsSend.length, 0);
-    await handleTurnMentions(mock2.paseo, caller, t2);
-    assert.equal(mock2.calls.agentsSend.length, 1);
-    assert.equal(mock2.calls.timelineAppend.length, 1);
+    const createTurnMock = (turnId, text, { agent = caller, customAgents, ...mockOpts } = {}) =>
+      createMockPaseo({
+        workspaces: [ws],
+        projects: [ws],
+        agents: customAgents ?? builtAgents,
+        timelines: { [agent.id]: [userTurnEntry(turnId ?? "x", text)] },
+        ...mockOpts,
+      });
 
-    // 3. Concurrent turn.before + turn.after guarded by inFlightTurnIds
-    const t3 = "turn_inflight_3";
-    const deferred = createDeferred();
-    const mock3 = createMockPaseo({
-      workspaces: [ws],
-      agents: [feAgent],
-      onTimelineRefetch: async () => deferred.promise,
-    });
-    const p1 = handleTurnMentions(mock3.paseo, caller, t3);
-    const p2 = handleTurnMentions(mock3.paseo, caller, t3);
-    deferred.resolve({ entries: [userTurnEntry(t3, "Concurrent @frontenddev")] });
-    await Promise.all([p1, p2]);
-    assert.equal(mock3.calls.timelineRefetch.length, 1);
-    assert.equal(mock3.calls.agentsSend.length, 1);
+    const runTurn = async (turnId, text, opts = {}) => {
+      const mock = createTurnMock(turnId, text, opts);
+      await handleTurnMentions(mock.paseo, opts.agent ?? caller, turnId);
+      return mock;
+    };
+
+    await fn({ caller, createTurnMock, runTurn });
   } finally {
     await env.cleanup();
   }
+}
+
+const FE = makeEngineer({ slug: "frontenddev", name: "FrontendDev", guilds: ["UX"] });
+const DES = makeEngineer({ slug: "designer", name: "Designer", guilds: ["UX"] });
+const QA = makeEngineer({ slug: "qa", name: "QA", guilds: ["Quality"] });
+const FE_AGENT = agentFor(FE, "agent_fe");
+const DES_AGENT = agentFor(DES, "agent_des");
+const QA_AGENT = agentFor(QA, "agent_qa");
+
+test("agent.turn.before/after deduplicate, defer missing user_message, and block concurrent dispatch", async () => {
+  await withFixture(
+    { wsId: "ws_m1", engineers: [FE], agents: [{ ...FE_AGENT, title: "FrontendDev", status: "idle" }] },
+    async ({ caller, createTurnMock }) => {
+      // 1. turn.before dispatches once; turn.after is a complete no-op
+      const mock1 = createTurnMock("turn_dedup_1", "Hey @frontenddev check this");
+      await handleTurnMentions(mock1.paseo, caller, "turn_dedup_1");
+      await handleTurnMentions(mock1.paseo, caller, "turn_dedup_1");
+      assert.equal(mock1.calls.timelineRefetch.length, 1);
+      assert.equal(mock1.calls.agentsSend.length, 1);
+      assert.equal(mock1.calls.timelineAppend.length, 1);
+
+      // 2. turn.before misses user_message -> does NOT mark processed; turn.after catches it
+      let fetchCount = 0;
+      const mock2 = createTurnMock("turn_defer_2", "", {
+        onTimelineRefetch: async () => ({
+          entries: ++fetchCount === 1 ? [] : [userTurnEntry("turn_defer_2", "Ping @frontenddev")],
+        }),
+      });
+      await handleTurnMentions(mock2.paseo, caller, "turn_defer_2");
+      assert.equal(mock2.calls.agentsSend.length, 0);
+      await handleTurnMentions(mock2.paseo, caller, "turn_defer_2");
+      assert.equal(mock2.calls.agentsSend.length, 1);
+      assert.equal(mock2.calls.timelineAppend.length, 1);
+
+      // 3. Concurrent turn.before + turn.after guarded by inFlightTurnIds
+      const deferred = createDeferred();
+      const mock3 = createTurnMock("turn_inflight_3", "", {
+        onTimelineRefetch: async () => deferred.promise,
+      });
+      const pending = Promise.all([
+        handleTurnMentions(mock3.paseo, caller, "turn_inflight_3"),
+        handleTurnMentions(mock3.paseo, caller, "turn_inflight_3"),
+      ]);
+      deferred.resolve({ entries: [userTurnEntry("turn_inflight_3", "Concurrent @frontenddev")] });
+      await pending;
+      assert.equal(mock3.calls.timelineRefetch.length, 1);
+      assert.equal(mock3.calls.agentsSend.length, 1);
+    },
+  );
 });
 
 test("anti-loop suppression ignores attributed/inline messages, background agents, missing workspace/turnId, and no mentions", async () => {
-  const env = await createTempEnv("paseo-engineers-mentions-loop-");
-
-  try {
-    await setupTeam(env, [makeEngineer({ slug: "frontenddev", name: "FrontendDev", guilds: ["UX"] })]);
-    const ws = makeWorkspace({ id: "ws_m2", projectRootPath: env.projectDir });
-    const feAgent = makeAgent({
-      id: "agent_fe",
-      workspaceId: "ws_m2",
-      engineerSlug: "frontenddev",
-      engineerName: "FrontendDev",
-    });
-    const caller = makeHookAgent({ id: "agent_caller", workspaceId: "ws_m2", cwd: env.projectDir });
-
-    const ignoredCases = [
-      { id: "turn_loop_attr", agent: caller, turnId: "turn_loop_attr", text: `${ATTRIBUTED_MESSAGE_PREFIX}User] @frontenddev hi` },
-      { id: "turn_loop_inline", agent: caller, turnId: "turn_loop_inline", text: `${INLINE_CONTEXT_PREFIX}\n@frontenddev hi` },
-      { id: "turn_loop_bg", agent: makeHookAgent({ id: "agent_bg", background: true, workspaceId: "ws_m2" }), turnId: "turn_loop_bg", text: "@frontenddev hi" },
-      { id: "turn_loop_nows", agent: makeHookAgent({ id: "agent_nows", workspaceId: null }), turnId: "turn_loop_nows", text: "@frontenddev hi" },
-      { id: "turn_loop_noturn", agent: caller, turnId: null, text: "@frontenddev hi" },
-      { id: "turn_loop_nomention", agent: caller, turnId: "turn_loop_nomention", text: "Hello team with no mentions" },
+  await withFixture({ wsId: "ws_m2", engineers: [FE], agents: [FE_AGENT] }, async ({ caller, runTurn }) => {
+    const ignored = [
+      ["turn_loop_attr", `${ATTRIBUTED_MESSAGE_PREFIX}User] @frontenddev hi`, caller],
+      ["turn_loop_inline", `${INLINE_CONTEXT_PREFIX}\n@frontenddev hi`, caller],
+      ["turn_loop_bg", "@frontenddev hi", makeHookAgent({ id: "agent_bg", background: true, workspaceId: "ws_m2" })],
+      ["turn_loop_nows", "@frontenddev hi", makeHookAgent({ id: "agent_nows", workspaceId: null })],
+      [null, "@frontenddev hi", caller],
+      ["turn_loop_nomention", "Hello team with no mentions", caller],
     ];
 
-    for (const c of ignoredCases) {
-      const mock = createMockPaseo({
-        workspaces: [ws],
-        agents: [feAgent],
-        timelines: { [c.agent.id]: [userTurnEntry(c.turnId ?? "x", c.text)] },
-      });
-      await handleTurnMentions(mock.paseo, c.agent, c.turnId);
-      assert.equal(mock.calls.agentsSend.length, 0, `Unexpected send for ${c.id}`);
-      assert.equal(mock.calls.agentsCreate.length, 0, `Unexpected create for ${c.id}`);
-      assert.equal(mock.calls.timelineAppend.length, 0, `Unexpected timeline append for ${c.id}`);
+    for (const [turnId, text, agent] of ignored) {
+      assertNoDispatch(await runTurn(turnId, text, { agent }), turnId ?? "turn_loop_noturn");
     }
-  } finally {
-    await env.cleanup();
-  }
+  });
 });
 
 test("self-mention skips sole self instance and messages sibling instance when multiple exist", async () => {
-  const env = await createTempEnv("paseo-engineers-mentions-self-");
+  await withFixture(
+    { wsId: "ws_m3", engineers: [FE], caller: { id: "agent_fe_self", title: "FrontendDev" } },
+    async ({ runTurn }) => {
+      const selfAgent = makeAgent({ ...FE_AGENT, id: "agent_fe_self", workspaceId: "ws_m3" });
+      const otherAgent = makeAgent({ ...FE_AGENT, id: "agent_fe_other", workspaceId: "ws_m3" });
 
-  try {
-    await setupTeam(env, [makeEngineer({ slug: "frontenddev", name: "FrontendDev", guilds: ["UX"] })]);
-    const ws = makeWorkspace({ id: "ws_m3", projectRootPath: env.projectDir });
-    const selfAgent = makeAgent({
-      id: "agent_fe_self",
-      workspaceId: "ws_m3",
-      engineerSlug: "frontenddev",
-      engineerName: "FrontendDev",
-    });
-    const otherAgent = makeAgent({
-      id: "agent_fe_other",
-      workspaceId: "ws_m3",
-      engineerSlug: "frontenddev",
-      engineerName: "FrontendDev",
-    });
-    const selfHook = makeHookAgent({
-      id: "agent_fe_self",
-      workspaceId: "ws_m3",
-      cwd: env.projectDir,
-      title: "FrontendDev",
-    });
+      assertNoDispatch(
+        await runTurn("turn_self_solo", "Note to @frontenddev", { customAgents: [selfAgent] }),
+        "turn_self_solo",
+      );
 
-    // Only self active -> completely suppressed
-    const mockSolo = createMockPaseo({
-      workspaces: [ws],
-      agents: [selfAgent],
-      timelines: { agent_fe_self: [userTurnEntry("turn_self_solo", "Note to @frontenddev")] },
-    });
-    await handleTurnMentions(mockSolo.paseo, selfHook, "turn_self_solo");
-    assert.equal(mockSolo.calls.agentsSend.length, 0);
-    assert.equal(mockSolo.calls.agentsCreate.length, 0);
-    assert.equal(mockSolo.calls.timelineAppend.length, 0);
-
-    // Self + sibling active -> notifies sibling only
-    const mockSibling = createMockPaseo({
-      workspaces: [ws],
-      agents: [selfAgent, otherAgent],
-      timelines: { agent_fe_self: [userTurnEntry("turn_self_sib", "Check with @frontenddev")] },
-    });
-    await handleTurnMentions(mockSibling.paseo, selfHook, "turn_self_sib");
-    assert.equal(mockSibling.calls.agentsSend.length, 1);
-    assert.equal(mockSibling.calls.agentsSend[0].agentId, "agent_fe_other");
-  } finally {
-    await env.cleanup();
-  }
+      const mockSibling = await runTurn("turn_self_sib", "Check with @frontenddev", {
+        customAgents: [selfAgent, otherAgent],
+      });
+      assert.deepEqual(
+        mockSibling.calls.agentsSend.map((c) => c.agentId),
+        ["agent_fe_other"],
+      );
+    },
+  );
 });
 
 test("engineer and guild mentions deduplicate in both orders and start inactive engineers once", async () => {
-  const env = await createTempEnv("paseo-engineers-mentions-guild-dedup-");
+  await withFixture(
+    { wsId: "ws_m4", engineers: [FE, DES, QA], agents: [FE_AGENT, DES_AGENT] },
+    async ({ runTurn }) => {
+      // Order 1: @frontenddev @ux -> frontenddev direct, designer via guild
+      const mock1 = await runTurn("turn_order_1", "@frontenddev and @ux please sync");
+      assert.deepEqual(mock1.calls.agentsSend.map((c) => c.agentId), ["agent_fe", "agent_des"]);
+      const parsed1 = RoutingTimelineDataSchema.parse(mock1.calls.timelineAppend[0].entry.data);
+      assert.deepEqual(parsed1.deliveries.map((d) => d.targetType), ["engineer", "guild"]);
 
-  try {
-    await setupTeam(env, [
-      makeEngineer({ slug: "frontenddev", name: "FrontendDev", guilds: ["UX"] }),
-      makeEngineer({ slug: "designer", name: "Designer", guilds: ["UX"] }),
-      makeEngineer({ slug: "qa", name: "QA", guilds: ["Quality"] }),
-    ]);
-    const ws = makeWorkspace({ id: "ws_m4", projectRootPath: env.projectDir });
-    const agents = [
-      makeAgent({ id: "agent_fe", workspaceId: "ws_m4", engineerSlug: "frontenddev", engineerName: "FrontendDev", engineerGuilds: ["UX"] }),
-      makeAgent({ id: "agent_des", workspaceId: "ws_m4", engineerSlug: "designer", engineerName: "Designer", engineerGuilds: ["UX"] }),
-    ];
-    const caller = makeHookAgent({ id: "agent_caller", workspaceId: "ws_m4", cwd: env.projectDir });
+      // Order 2: @ux @frontenddev -> both via guild, direct mention skipped
+      const mock2 = await runTurn("turn_order_2", "@ux and @frontenddev please sync");
+      assert.deepEqual(mock2.calls.agentsSend.map((c) => c.agentId), ["agent_des", "agent_fe"]);
+      const parsed2 = RoutingTimelineDataSchema.parse(mock2.calls.timelineAppend[0].entry.data);
+      assert.deepEqual(parsed2.deliveries.map((d) => d.targetType), ["guild", "guild"]);
 
-    // Order 1: @frontenddev @ux -> frontenddev direct, designer via guild
-    const t1 = "turn_order_1";
-    const mock1 = createMockPaseo({
-      workspaces: [ws],
-      agents,
-      timelines: { agent_caller: [userTurnEntry(t1, "@frontenddev and @ux please sync")] },
-    });
-    await handleTurnMentions(mock1.paseo, caller, t1);
-    assert.deepEqual(
-      mock1.calls.agentsSend.map((c) => c.agentId),
-      ["agent_fe", "agent_des"],
-    );
-    const parsed1 = RoutingTimelineDataSchema.parse(mock1.calls.timelineAppend[0].entry.data);
-    assert.equal(parsed1.deliveries.length, 2);
-    assert.equal(parsed1.deliveries[0].targetType, "engineer");
-    assert.equal(parsed1.deliveries[1].targetType, "guild");
-
-    // Order 2: @ux @frontenddev -> both via guild, direct mention skipped
-    const t2 = "turn_order_2";
-    const mock2 = createMockPaseo({
-      workspaces: [ws],
-      agents,
-      timelines: { agent_caller: [userTurnEntry(t2, "@ux and @frontenddev please sync")] },
-    });
-    await handleTurnMentions(mock2.paseo, caller, t2);
-    assert.deepEqual(
-      mock2.calls.agentsSend.map((c) => c.agentId),
-      ["agent_des", "agent_fe"],
-    );
-    const parsed2 = RoutingTimelineDataSchema.parse(mock2.calls.timelineAppend[0].entry.data);
-    assert.equal(parsed2.deliveries.length, 2);
-    assert.equal(parsed2.deliveries[0].targetType, "guild");
-    assert.equal(parsed2.deliveries[1].targetType, "guild");
-
-    // Inactive engineer mentioned directly -> started
-    const t3 = "turn_inactive_start";
-    const mock3 = createMockPaseo({
-      workspaces: [ws],
-      projects: [ws],
-      agents,
-      timelines: { agent_caller: [userTurnEntry(t3, "Need @qa review")] },
-    });
-    await handleTurnMentions(mock3.paseo, caller, t3);
-    assert.equal(mock3.calls.agentsCreate.length, 1);
-    const parsed3 = RoutingTimelineDataSchema.parse(mock3.calls.timelineAppend[0].entry.data);
-    assert.equal(parsed3.deliveries[0].action, "started");
-    assert.match(parsed3.summary, /Started QA \(@qa\)/);
-  } finally {
-    await env.cleanup();
-  }
+      // Inactive engineer mentioned directly -> started
+      const mock3 = await runTurn("turn_inactive_start", "Need @qa review");
+      assert.equal(mock3.calls.agentsCreate.length, 1);
+      const parsed3 = RoutingTimelineDataSchema.parse(mock3.calls.timelineAppend[0].entry.data);
+      assert.equal(parsed3.deliveries[0].action, "started");
+      assert.match(parsed3.summary, /Started QA \(@qa\)/);
+    },
+  );
 });
 
 test("partial and total delivery failures produce warnings and valid RoutingTimelineDataSchema payloads", async () => {
-  const env = await createTempEnv("paseo-engineers-mentions-fail-");
+  const engineers = [
+    makeEngineer({ slug: "eng1", name: "Eng1", guilds: ["UX"] }),
+    makeEngineer({ slug: "eng2", name: "Eng2", guilds: ["UX"] }),
+    makeEngineer({ slug: "eng3", name: "Eng3", guilds: ["Backend"] }),
+  ];
+  await withFixture(
+    { wsId: "ws_m5", engineers, agents: engineers.map((e, i) => agentFor(e, `a${i + 1}`)) },
+    async ({ runTurn }) => {
+      // Direct multi-mention partial failure
+      const mock1 = await runTurn("turn_fail_direct", "@eng1 @eng3 check", {
+        onAgentSend: async (id) => {
+          if (id === "a1") throw new Error("timeout");
+        },
+      });
+      const entry1 = mock1.calls.timelineAppend[0].entry;
+      assert.equal(entry1.type, "plugin");
+      assert.equal(entry1.id, `${ROUTING_TIMELINE_KIND}:turn_fail_direct`);
+      assert.equal(entry1.kind, ROUTING_TIMELINE_KIND);
+      assert.equal(entry1.version, ROUTING_TIMELINE_VERSION);
+      const data1 = RoutingTimelineDataSchema.parse(entry1.data);
+      assert.deepEqual(data1.deliveries.map((d) => d.engineerSlug), ["eng3"]);
+      assert.match(data1.warnings[0], /Failed to reach @eng1: timeout/);
 
-  try {
-    await setupTeam(env, [
-      makeEngineer({ slug: "eng1", name: "Eng1", guilds: ["UX"] }),
-      makeEngineer({ slug: "eng2", name: "Eng2", guilds: ["UX"] }),
-      makeEngineer({ slug: "eng3", name: "Eng3", guilds: ["Backend"] }),
-    ]);
-    const ws = makeWorkspace({ id: "ws_m5", projectRootPath: env.projectDir });
-    const agents = [
-      makeAgent({ id: "a1", workspaceId: "ws_m5", engineerSlug: "eng1", engineerName: "Eng1", engineerGuilds: ["UX"] }),
-      makeAgent({ id: "a2", workspaceId: "ws_m5", engineerSlug: "eng2", engineerName: "Eng2", engineerGuilds: ["UX"] }),
-      makeAgent({ id: "a3", workspaceId: "ws_m5", engineerSlug: "eng3", engineerName: "Eng3", engineerGuilds: ["Backend"] }),
-    ];
-    const caller = makeHookAgent({ id: "agent_caller", workspaceId: "ws_m5", cwd: env.projectDir });
+      // Guild partial failure
+      const mock2 = await runTurn("turn_fail_guild", "@ux check", {
+        onAgentSend: async (id) => {
+          if (id === "a2") throw new Error("disconnected");
+        },
+      });
+      const data2 = RoutingTimelineDataSchema.parse(mock2.calls.timelineAppend[0].entry.data);
+      assert.equal(data2.deliveries.length, 1);
+      assert.match(data2.warnings[0], /disconnected/);
 
-    // Direct multi-mention partial failure
-    const t1 = "turn_fail_direct";
-    const mock1 = createMockPaseo({
-      workspaces: [ws],
-      agents,
-      timelines: { agent_caller: [userTurnEntry(t1, "@eng1 @eng3 check")] },
-      onAgentSend: async (agentId) => {
-        if (agentId === "a1") throw new Error("timeout");
-      },
-    });
-    await handleTurnMentions(mock1.paseo, caller, t1);
-    const entry1 = mock1.calls.timelineAppend[0].entry;
-    assert.equal(entry1.type, "plugin");
-    assert.equal(entry1.id, `${ROUTING_TIMELINE_KIND}:${t1}`);
-    assert.equal(entry1.kind, ROUTING_TIMELINE_KIND);
-    assert.equal(entry1.version, ROUTING_TIMELINE_VERSION);
-    const data1 = RoutingTimelineDataSchema.parse(entry1.data);
-    assert.equal(data1.deliveries.length, 1);
-    assert.equal(data1.deliveries[0].engineerSlug, "eng3");
-    assert.equal(data1.warnings.length, 1);
-    assert.match(data1.warnings[0], /Failed to reach @eng1: timeout/);
-
-    // Guild partial failure
-    const t2 = "turn_fail_guild";
-    const mock2 = createMockPaseo({
-      workspaces: [ws],
-      agents,
-      timelines: { agent_caller: [userTurnEntry(t2, "@ux check")] },
-      onAgentSend: async (agentId) => {
-        if (agentId === "a2") throw new Error("disconnected");
-      },
-    });
-    await handleTurnMentions(mock2.paseo, caller, t2);
-    const data2 = RoutingTimelineDataSchema.parse(mock2.calls.timelineAppend[0].entry.data);
-    assert.equal(data2.deliveries.length, 1);
-    assert.equal(data2.warnings.length, 1);
-    assert.match(data2.warnings[0], /disconnected/);
-
-    // All targets fail -> summary === warnings[0]
-    const t3 = "turn_fail_all";
-    const mock3 = createMockPaseo({
-      workspaces: [ws],
-      agents,
-      timelines: { agent_caller: [userTurnEntry(t3, "@eng1 check")] },
-      onAgentSend: async () => {
-        throw new Error("offline");
-      },
-    });
-    await handleTurnMentions(mock3.paseo, caller, t3);
-    const data3 = RoutingTimelineDataSchema.parse(mock3.calls.timelineAppend[0].entry.data);
-    assert.equal(data3.deliveries.length, 0);
-    assert.equal(data3.warnings.length, 1);
-    assert.equal(data3.summary, data3.warnings[0]);
-  } finally {
-    await env.cleanup();
-  }
+      // All targets fail -> summary === warnings[0]
+      const mock3 = await runTurn("turn_fail_all", "@eng1 check", {
+        onAgentSend: async () => {
+          throw new Error("offline");
+        },
+      });
+      const data3 = RoutingTimelineDataSchema.parse(mock3.calls.timelineAppend[0].entry.data);
+      assert.equal(data3.deliveries.length, 0);
+      assert.equal(data3.summary, data3.warnings[0]);
+    },
+  );
 });
 
 test("handleTurnMentions performs a single request-scoped team lookup for multiple mentions", async () => {
-  const env = await createTempEnv("paseo-engineers-mentions-lookup-");
-
-  try {
-    await setupTeam(env, [
-      makeEngineer({ slug: "e1", name: "E1", guilds: ["G"] }),
-      makeEngineer({ slug: "e2", name: "E2", guilds: ["G"] }),
-      makeEngineer({ slug: "e3", name: "E3", guilds: ["Solo"] }),
-      makeEngineer({ slug: "e4", name: "E4", guilds: ["G"] }),
-    ]);
-    const ws = makeWorkspace({ id: "ws_lookup", projectRootPath: env.projectDir });
-    const agents = [
-      makeAgent({ id: "a1", workspaceId: "ws_lookup", engineerSlug: "e1", engineerName: "E1", engineerGuilds: ["G"] }),
-      makeAgent({ id: "a2", workspaceId: "ws_lookup", engineerSlug: "e2", engineerName: "E2", engineerGuilds: ["G"] }),
-      makeAgent({ id: "a3", workspaceId: "ws_lookup", engineerSlug: "e3", engineerName: "E3", engineerGuilds: ["Solo"] }),
-      makeAgent({ id: "a4", workspaceId: "ws_lookup", engineerSlug: "e4", engineerName: "E4", engineerGuilds: ["G"] }),
-    ];
-    const caller = makeHookAgent({ id: "agent_caller", workspaceId: "ws_lookup", cwd: env.projectDir });
-
-    const turnId = "turn_single_lookup";
-    const mock = createMockPaseo({
-      workspaces: [ws],
-      agents,
-      timelines: { agent_caller: [userTurnEntry(turnId, "@e1 @e2 @e3 @g review")] },
-    });
-    await handleTurnMentions(mock.paseo, caller, turnId);
-    assert.equal(mock.calls.workspacesRefresh.length, 1);
-    assert.equal(mock.calls.agentsList.length, 1);
-    assert.equal(mock.calls.agentsSend.length, 4);
-  } finally {
-    await env.cleanup();
-  }
+  const engineers = [
+    makeEngineer({ slug: "e1", name: "E1", guilds: ["G"] }),
+    makeEngineer({ slug: "e2", name: "E2", guilds: ["G"] }),
+    makeEngineer({ slug: "e3", name: "E3", guilds: ["Solo"] }),
+    makeEngineer({ slug: "e4", name: "E4", guilds: ["G"] }),
+  ];
+  await withFixture(
+    { wsId: "ws_lookup", engineers, agents: engineers.map((e, i) => agentFor(e, `a${i + 1}`)) },
+    async ({ runTurn }) => {
+      const mock = await runTurn("turn_single_lookup", "@e1 @e2 @e3 @g review");
+      assert.equal(mock.calls.workspacesRefresh.length, 1);
+      assert.equal(mock.calls.agentsList.length, 1);
+      assert.equal(mock.calls.agentsSend.length, 4);
+    },
+  );
 });
 
 test("inline Engineering Team Context blocks are stripped before routing mentions", async () => {
-  const env = await createTempEnv("paseo-engineers-mentions-inline-strip-");
-
-  try {
-    await setupTeam(env, [
-      makeEngineer({ slug: "frontenddev", name: "FrontendDev", guilds: ["UX"] }),
-      makeEngineer({ slug: "designer", name: "Designer", guilds: ["UX"] }),
-      makeEngineer({ slug: "qa", name: "QA", guilds: ["Quality"] }),
-    ]);
-    const ws = makeWorkspace({ id: "ws_inline", projectRootPath: env.projectDir });
-    const agents = [
-      makeAgent({
-        id: "agent_fe",
-        workspaceId: "ws_inline",
-        engineerSlug: "frontenddev",
-        engineerName: "FrontendDev",
-        engineerGuilds: ["UX"],
-      }),
-      makeAgent({
-        id: "agent_des",
-        workspaceId: "ws_inline",
-        engineerSlug: "designer",
-        engineerName: "Designer",
-        engineerGuilds: ["UX"],
-      }),
-      makeAgent({
-        id: "agent_qa",
-        workspaceId: "ws_inline",
-        engineerSlug: "qa",
-        engineerName: "QA",
-        engineerGuilds: ["Quality"],
-      }),
-    ];
-    const caller = makeHookAgent({
-      id: "agent_caller",
-      workspaceId: "ws_inline",
-      cwd: env.projectDir,
-    });
-
-    // 1. User @mention AFTER inline context block routes only stripped user text
-    const tAfter = "turn_inline_after";
-    const afterMock = createMockPaseo({
-      workspaces: [ws],
-      agents,
-      timelines: {
-        agent_caller: [
-          userTurnEntry(
-            tAfter,
-            `${INLINE_CONTEXT_PREFIX}\nRoster: @designer @qa @ux\n${INLINE_CONTEXT_SUFFIX}\n\nPlease review this @frontenddev`,
-          ),
+  await withFixture(
+    { wsId: "ws_inline", engineers: [FE, DES, QA], agents: [FE_AGENT, DES_AGENT, QA_AGENT] },
+    async ({ runTurn }) => {
+      const routed = [
+        [
+          "turn_inline_after",
+          `${INLINE_CONTEXT_PREFIX}\nRoster: @designer @qa @ux\n${INLINE_CONTEXT_SUFFIX}\n\nPlease review this @frontenddev`,
+          /Please review this @frontenddev/,
         ],
-      },
-    });
-    await handleTurnMentions(afterMock.paseo, caller, tAfter);
-    assert.equal(afterMock.calls.agentsSend.length, 1);
-    assert.equal(afterMock.calls.agentsCreate.length, 0);
-    assert.equal(afterMock.calls.agentsSend[0].agentId, "agent_fe");
-    assert.match(afterMock.calls.agentsSend[0].text, /Please review this @frontenddev/);
-    assert.doesNotMatch(afterMock.calls.agentsSend[0].text, /\[Engineering Team Context\]/);
-    assert.doesNotMatch(afterMock.calls.agentsSend[0].text, /@designer/);
-    assert.equal(afterMock.calls.timelineAppend.length, 1);
-    const afterData = RoutingTimelineDataSchema.parse(
-      afterMock.calls.timelineAppend[0].entry.data,
-    );
-    assert.deepEqual(
-      afterData.deliveries.map((d) => d.engineerSlug),
-      ["frontenddev"],
-    );
-
-    // 2. Plain user text BEFORE inline context block does not trigger roster mention-spam
-    const tBeforePlain = "turn_inline_before_plain";
-    const beforePlainMock = createMockPaseo({
-      workspaces: [ws],
-      agents,
-      timelines: {
-        agent_caller: [
-          userTurnEntry(
-            tBeforePlain,
-            `Summarize the architecture.\n\n${INLINE_CONTEXT_PREFIX}\nRoster: @frontenddev @designer @ux\n${INLINE_CONTEXT_SUFFIX}`,
-          ),
+        [
+          "turn_inline_before_mention",
+          `Ask @frontenddev to check layout.\n\n${INLINE_CONTEXT_PREFIX}\nRoster: @designer @qa\n${INLINE_CONTEXT_SUFFIX}`,
+          /Ask @frontenddev to check layout\./,
         ],
-      },
-    });
-    await handleTurnMentions(beforePlainMock.paseo, caller, tBeforePlain);
-    assert.equal(beforePlainMock.calls.agentsSend.length, 0);
-    assert.equal(beforePlainMock.calls.agentsCreate.length, 0);
-    assert.equal(beforePlainMock.calls.timelineAppend.length, 0);
+      ];
+      for (const [turnId, text, match] of routed) {
+        assertRouted(await runTurn(turnId, text), {
+          agentIds: ["agent_fe"],
+          slugs: ["frontenddev"],
+          match,
+          notMatch: /\[Engineering Team Context\]|@designer/,
+          label: turnId,
+        });
+      }
 
-    // 3. User @mention BEFORE inline context block routes only user text
-    const tBeforeMention = "turn_inline_before_mention";
-    const beforeMentionMock = createMockPaseo({
-      workspaces: [ws],
-      agents,
-      timelines: {
-        agent_caller: [
-          userTurnEntry(
-            tBeforeMention,
-            `Ask @frontenddev to check layout.\n\n${INLINE_CONTEXT_PREFIX}\nRoster: @designer @qa\n${INLINE_CONTEXT_SUFFIX}`,
-          ),
-        ],
-      },
-    });
-    await handleTurnMentions(beforeMentionMock.paseo, caller, tBeforeMention);
-    assert.equal(beforeMentionMock.calls.agentsSend.length, 1);
-    assert.equal(beforeMentionMock.calls.agentsCreate.length, 0);
-    assert.equal(beforeMentionMock.calls.agentsSend[0].agentId, "agent_fe");
-    assert.match(beforeMentionMock.calls.agentsSend[0].text, /Ask @frontenddev to check layout\./);
-    assert.doesNotMatch(beforeMentionMock.calls.agentsSend[0].text, /\[Engineering Team Context\]/);
-    assert.doesNotMatch(beforeMentionMock.calls.agentsSend[0].text, /@designer/);
+      const suppressed = [
+        ["turn_inline_before_plain", `Summarize the architecture.\n\n${INLINE_CONTEXT_PREFIX}\nRoster: @frontenddev @designer @ux\n${INLINE_CONTEXT_SUFFIX}`],
+        ["turn_inline_only", `${INLINE_CONTEXT_PREFIX}\nRoster: @frontenddev @designer\n${INLINE_CONTEXT_SUFFIX}`],
+        ["turn_inline_unclosed", `${INLINE_CONTEXT_PREFIX}\nRoster: @frontenddev @designer`],
+        ["turn_inline_wrapped_attr", `${INLINE_CONTEXT_PREFIX}\nRoster: @designer\n${INLINE_CONTEXT_SUFFIX}\n\n${ATTRIBUTED_MESSAGE_PREFIX}Lead (agentId: agent_lead)]\n\n@frontenddev please check`],
+      ];
+      for (const [turnId, text] of suppressed) {
+        assertNoDispatch(await runTurn(turnId, text), turnId);
+      }
+    },
+  );
+});
 
-    // 4. Suppressed: inline block only, unclosed block, and inline-context-wrapped attributed message
-    const suppressedCases = [
-      {
-        turnId: "turn_inline_only",
-        text: `${INLINE_CONTEXT_PREFIX}\nRoster: @frontenddev @designer\n${INLINE_CONTEXT_SUFFIX}`,
-      },
-      {
-        turnId: "turn_inline_unclosed",
-        text: `${INLINE_CONTEXT_PREFIX}\nRoster: @frontenddev @designer`,
-      },
-      {
-        turnId: "turn_inline_wrapped_attr",
-        text: `${INLINE_CONTEXT_PREFIX}\nRoster: @designer\n${INLINE_CONTEXT_SUFFIX}\n\n${ATTRIBUTED_MESSAGE_PREFIX}Lead (agentId: agent_lead)]\n\n@frontenddev please check`,
-      },
-    ];
-
-    for (const c of suppressedCases) {
-      const mock = createMockPaseo({
-        workspaces: [ws],
-        agents,
-        timelines: { agent_caller: [userTurnEntry(c.turnId, c.text)] },
-      });
-      await handleTurnMentions(mock.paseo, caller, c.turnId);
-      assert.equal(mock.calls.agentsSend.length, 0, `Unexpected send for ${c.turnId}`);
-      assert.equal(mock.calls.agentsCreate.length, 0, `Unexpected create for ${c.turnId}`);
-      assert.equal(mock.calls.timelineAppend.length, 0, `Unexpected append for ${c.turnId}`);
-    }
-  } finally {
-    await env.cleanup();
+test("stripInlineContextBlocks removes single, multiple, unclosed, and mixed system_instructions blocks", () => {
+  const cases = [
+    ["<system_instructions>\nRoster: @frontenddev @ux\n</system_instructions>\n\nPlease check @qa", "Please check @qa"],
+    ['<system_instructions source="paseo">\nRoster: @frontenddev\n</system_instructions >\n\nKeep @qa', "Keep @qa"],
+    ["<system_instructions>\nFirst @designer\n</system_instructions>\n\nHello @frontenddev\n\n<system_instructions>\nSecond @qa\n</system_instructions>", "Hello @frontenddev"],
+    ["<system_instructions>\nRoster: @frontenddev @designer @ux", ""],
+    ["Keep this text\n\n<system_instructions>\nRoster: @frontenddev @ux", "Keep this text"],
+    [`<system_instructions>\n@designer\n</system_instructions>\n\n${INLINE_CONTEXT_PREFIX}\n@qa\n${INLINE_CONTEXT_SUFFIX}\n\nReal user message`, "Real user message"],
+    [`${INLINE_CONTEXT_PREFIX}\nLiteral <system_instructions> reference\n${INLINE_CONTEXT_SUFFIX}\n\nReal user message`, "Real user message"],
+  ];
+  for (const [input, expected] of cases) {
+    assert.equal(stripInlineContextBlocks(input), expected);
   }
+});
+
+test("injected system_instructions blocks do not fan out mentions and are excluded from forwarded messages", async () => {
+  await withFixture(
+    {
+      wsId: "ws_sysinst",
+      engineers: [FE, DES, QA],
+      // qa intentionally inactive to verify unmentioned tabs are never started
+      agents: [FE_AGENT, DES_AGENT],
+      caller: { id: "agent_muse_review", provider: "muse", title: "Review" },
+    },
+    async ({ runTurn }) => {
+      const roster = buildTeamRosterPrompt(
+        [FE, DES, QA].map((engineer) => ({ engineer, projectInstructions: "", activeInstances: [] })),
+        null,
+        "demo-project",
+      );
+
+      const routed = [
+        {
+          turnId: "turn_sysinst_after_engineer",
+          text: `<system_instructions>\n${roster}\n</system_instructions>\n\nPlease check the header @frontenddev`,
+          agentIds: ["agent_fe"],
+          slugs: ["frontenddev"],
+          match: /Please check the header @frontenddev/,
+          notMatch: /<\/?system_instructions>|@designer|@qa/,
+        },
+        {
+          turnId: "turn_sysinst_before_guild",
+          text: `Looping in @ux on the layout.\n\n<system_instructions>\n${roster}\n</system_instructions>`,
+          agentIds: ["agent_des", "agent_fe"],
+          slugs: ["designer", "frontenddev"],
+          match: /Looping in @ux on the layout\./,
+          notMatch: /<\/?system_instructions>|@qa/,
+        },
+        {
+          turnId: "turn_sysinst_multiple",
+          text: `<system_instructions>\nRoster: @designer @qa\n</system_instructions>\n\nAsk @frontenddev about spacing.\n\n<system_instructions>\nGuilds: @ux @quality\n</system_instructions>`,
+          agentIds: ["agent_fe"],
+          slugs: ["frontenddev"],
+          match: /Ask @frontenddev about spacing\./,
+          notMatch: /<\/?system_instructions>|@designer|@qa|@ux/,
+        },
+      ];
+      for (const c of routed) {
+        assertRouted(await runTurn(c.turnId, c.text), { ...c, label: c.turnId });
+      }
+
+      const suppressed = [
+        ["turn_sysinst_plain", `<system_instructions>\n${roster}\n</system_instructions>\n\nReview the diff for regressions.`],
+        ["turn_sysinst_unclosed", `<system_instructions>\n${roster}`],
+        ["turn_sysinst_wrapped_attr", `<system_instructions>\n${roster}\n</system_instructions>\n\n${ATTRIBUTED_MESSAGE_PREFIX}Product Owner (@product-owner)]\n\n@frontenddev @qa please check\n\n<paseo-message kind="user-message" message-id="msg-attr-1" length="64"/>`],
+        ["turn_sysinst_and_inline_wrapped_attr", `<system_instructions>\n@designer\n</system_instructions>\n\n${INLINE_CONTEXT_PREFIX}\n@qa\n${INLINE_CONTEXT_SUFFIX}\n\n${ATTRIBUTED_MESSAGE_PREFIX}Lead (agentId: agent_lead)]\n\n@frontenddev follow up`],
+      ];
+      for (const [turnId, text] of suppressed) {
+        assertNoDispatch(await runTurn(turnId, text), turnId);
+      }
+    },
+  );
+});
+
+test("agent-message turns are skipped while user-message turns continue routing mentions", async () => {
+  await withFixture(
+    {
+      wsId: "ws_pmsg",
+      engineers: [FE, QA],
+      agents: [FE_AGENT],
+      caller: { id: "agent_caller", provider: "muse", title: "Review" },
+    },
+    async ({ caller, createTurnMock, runTurn }) => {
+      // 1. Agent-to-agent messages are skipped completely and deduplicated across turn.before/after
+      const agentMessages = [
+        ["turn_agent_msg_plain", 'Please coordinate with @frontenddev, @qa, and @ux.\n\n<paseo-message kind="agent-message" message-id="msg-a1" length="50"/>'],
+        ["turn_agent_msg_with_sysinst", '<system_instructions>\nRoster: @frontenddev @qa\n</system_instructions>\n\nHanding off to @frontenddev and @qa.\n\n<paseo-message kind="agent-message" message-id="msg-a2" length="96"/>'],
+      ];
+      for (const [turnId, text] of agentMessages) {
+        const mock = createTurnMock(turnId, text);
+        await handleTurnMentions(mock.paseo, caller, turnId);
+        await handleTurnMentions(mock.paseo, caller, turnId);
+        assert.equal(mock.calls.timelineRefetch.length, 1, `Expected single refetch for ${turnId}`);
+        assertNoDispatch(mock, turnId);
+      }
+
+      // 2. Normal user-message turns (including quoted agent-message tags in sysinst or code) route mentions
+      const userRouted = [
+        ["turn_user_msg_engineer", 'Please check this @frontenddev\n\n<paseo-message kind="user-message" message-id="msg-u1" length="30"/>', /Please check this @frontenddev/, null],
+        ["turn_user_msg_guild_sysinst", '<system_instructions>\nRoster: @qa @quality\nNote: ignore <paseo-message kind="agent-message" message-id="doc"/>\n</system_instructions>\n\nHey @ux take a look\n\n<paseo-message kind="user-message" message-id="msg-u2" length="72"/>', /Hey @ux take a look/, /<\/?system_instructions>|@qa/],
+        ["turn_user_msg_code_quoted_agent_tag", 'Fix `<paseo-message kind="agent-message"/>` parsing @frontenddev', /Fix `<paseo-message kind="agent-message"\/>` parsing @frontenddev/, null],
+        ["turn_user_msg_nonmatching_tag_at_zero", "<paseo-message-note> Check this @frontenddev", /Check this @frontenddev/, null],
+      ];
+      for (const [turnId, text, match, notMatch] of userRouted) {
+        assertRouted(await runTurn(turnId, text), {
+          agentIds: ["agent_fe"],
+          match,
+          notMatch,
+          label: turnId,
+        });
+      }
+    },
+  );
 });

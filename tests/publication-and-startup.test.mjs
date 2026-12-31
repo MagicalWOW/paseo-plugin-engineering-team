@@ -407,10 +407,15 @@ test("public scoped npm package identity, manifest directory invariants, media b
   assert.equal((overviewContents.get("OVERVIEW.zh-CN.md").match(/^##\s+/gm) ?? []).length, (overviewContents.get("OVERVIEW.md").match(/^##\s+/gm) ?? []).length);
   assert.ok((overviewContents.get("OVERVIEW.zh-CN.md").match(/[\u4e00-\u9fff]/g) ?? []).length >= 200);
 
-  // 7. README.md coordinates, links, and npm-compatible showcase images.
+  // 7. README.md coordinates, public-content guards, links, and npm-compatible showcase images.
   const readme = readFileSync(path.join(PLUGIN_ROOT, "README.md"), "utf8");
   assert.ok(readme.includes(`npm:${pkg.name}`) && readme.includes(`git:${REPO_SLUG}`));
-  assert.doesNotMatch(readme, /(^|[\s`("'])\/tmp\//i);
+  for (const [re, msg] of [
+    [/(^|[\s`("'])\/tmp\//i, "must not contain /tmp/ paths"],
+    [/^#{1,6}\s+releases?\s*$/im, "must not include a Releases section"],
+    [/(?:^|[\s`("'])(?:\.\/)?bin\/(?:release|deploy|merge|check)\b/, "must not reference internal bin/ workflow scripts"],
+    [/submit-plugin\.yml/i, "must not include Paseo directory submission form instructions"],
+  ]) assert.doesNotMatch(readme, re, `README.md ${msg}`);
   const { images: readmeImages } = extractMarkdownTargets("README.md", readme);
   validateReadmeImagesForNpm(
     readmeImages,

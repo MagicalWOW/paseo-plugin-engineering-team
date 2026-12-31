@@ -314,6 +314,7 @@ test("public scoped npm package identity, manifest directory invariants, media b
     "paseo-plugin.json", "LICENSE", "OVERVIEW.md", "OVERVIEW.zh-CN.md", "index.client.tsx", "index.server.ts",
     "client", "server", "server/engineer-format.mjs", "shared", "shared/slash-commands.mjs", cliRel,
     "skills", "skills/paseo-engineers/SKILL.md", "skills/paseo-engineers/references/cli-reference.md",
+    "skills/paseo-engineer-design/SKILL.md",
   ]) {
     assert.equal(existsSync(path.join(PLUGIN_ROOT, rel)), true, `Missing "${rel}"`);
   }
@@ -616,7 +617,7 @@ test("real npm pack tarball strictly allowlists packaged files, extracts standal
     await execFileAsync("tar", ["-xzf", tarballPath, "-C", extractDir]);
 
     assert.equal(existsSync(path.join(installedDir, "node_modules")), false);
-    for (const rel of ["LICENSE", "paseo-plugin.json", "skills/paseo-engineers/SKILL.md", "skills/paseo-engineers/references/cli-reference.md", ...overviewFiles]) {
+    for (const rel of ["LICENSE", "paseo-plugin.json", "skills/paseo-engineers/SKILL.md", "skills/paseo-engineers/references/cli-reference.md", "skills/paseo-engineer-design/SKILL.md", ...overviewFiles]) {
       assert.equal(existsSync(path.join(installedDir, rel)), true, `Extracted tarball missing "${rel}"`);
     }
     const installedCli = path.join(installedDir, norm(pkg.bin["paseo-engineers"]));

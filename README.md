@@ -104,7 +104,7 @@ Global definitions stay on the daemon host. Sharing project assignments alone do
 
 Review project files before trusting them or sharing them. If these instructions and notes are personal, ignore `.paseo/` in Git. The plugin can read project and session metadata and launch or message agents. Paseo sends prompts and tool results to the configured model provider, including role text, project instructions, team details, enabled memory and decisions, skill metadata, messages, and files that agents read. Keep credentials out of this material.
 
-## Optional CLI and agent skill
+## Optional CLI and agent skills
 
 Installing the Paseo plugin does not add a `paseo-engineers` command to your shell. To use the CLI, run it on the daemon host with Node.js 20 or later and the same environment variables (`PASEO_HOME`, `PASEO_ENGINEERS_DIR`) as the daemon.
 
@@ -129,7 +129,10 @@ node scripts/paseo-engineers.mjs list --json
 node scripts/paseo-engineers.mjs project list --project <project-path> --json
 ```
 
-See the [CLI reference](skills/paseo-engineers/references/cli-reference.md) for all commands, options, and JSON output shapes. For an agent that supports skills, make the entire [paseo-engineers skill folder](skills/paseo-engineers/) available to it, including the references. This skill manages configuration; use the in-session Engineer tools for live collaboration.
+See the [CLI reference](skills/paseo-engineers/references/cli-reference.md) for all commands, options, and JSON output shapes. For an agent that supports skills, make the full skill folders available, including their `references/` directories:
+
+- [paseo-engineers](skills/paseo-engineers/): configures Engineers, guilds, model or profile settings, memory and skills toggles, and `.paseo/engineers.json` assignments through the CLI. Use the in-session Engineer tools for live collaboration.
+- [paseo-engineer-design](skills/paseo-engineer-design/): guides humans through designing a Paseo engineering team, writing sharp Engineer role definitions, and auditing or sharpening existing roles with an independent challenge review.
 
 ## Development
 

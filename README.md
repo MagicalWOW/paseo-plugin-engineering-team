@@ -28,13 +28,13 @@ Confirm that `paseo-engineers` shows `running`. When prompted, allow the plugin 
 
 Before you start, configure an agent provider in Paseo.
 
-To create a Reviewer Engineer and run a code review:
+To create a Reviewer Engineer and run a code review, follow these steps:
 
 1. In the sidebar, select **Engineering Team** > **New Engineer**.
 2. Enter “Reviewer” as the name, and verify that the handle is `@reviewer`.
 3. Select an Agent Profile or a configured provider and model, then enter a goal such as “Find correctness issues and missing tests. Cite the file and line for each finding.” Select **Create**.
 4. In **Projects**, select a project and switch on Reviewer.
-5. Optional: Open the Reviewer row and add local instructions, such as “Check public API changes against the `docs/` examples.”
+5. Optional: Open the Reviewer row and add project instructions, such as “Check public API changes against the `docs/` examples.”
 6. Select **Save changes**.
 7. In a workspace for that project, send `@reviewer Check the staged changes`, then check the timeline for the routing result. The first call opens a tab, and follow-up messages go to the active Reviewer in that workspace.
 
@@ -46,7 +46,7 @@ Build the team from roles you define yourself. For each role, write a goal, resp
 
 Start small: create a developer to reproduce and resolve an issue and a tester to check regressions, then add product or coordination roles for larger features.
 
-Select **Engineering Team** > **Projects** and choose a project. Switch on the Engineers you want, then open an Engineer row to set project instructions and choose which memory and skills that Engineer can use. Star one Engineer to make it the default for new workspaces, then select **Save changes**.
+Select **Engineering Team** > **Projects** and select a project. Switch on the Engineers you want, then open an Engineer row to set project instructions and choose which memory and skills that Engineer can use. Star one Engineer to make it the default for new workspaces, then select **Save changes**.
 
 ![One Reviewer role defined once and assigned to each project, with local instructions and memory and skills switches on the project roster](https://raw.githubusercontent.com/PressWOW/paseo-plugin-engineering-team/main/assets/showcase-assignments-en.png)
 
@@ -133,17 +133,17 @@ See the [CLI reference](skills/paseo-engineers/references/cli-reference.md) for 
 
 ## Development
 
-Use Node.js 24 or 26 for development. In a Git checkout, install dependencies with `npm ci --ignore-scripts` and run `./bin/check` to verify syntax, types, and tests locally. Test plugin changes on a separate daemon with sample data.
+Use Node.js 24 or 26 for development. The test suite uses `node:module` `registerHooks` and TypeScript stripping, which require one of those versions.
 
-## Releases
+In a Git checkout, install dependencies, run the typecheck, and run the tests:
 
-This project publishes to npm as `@presswow/paseo-engineers` and creates a GitHub Release from the same version tag.
+```sh
+npm ci --ignore-scripts
+npm run typecheck
+npm test
+```
 
-On the merged `main` branch, run `./bin/release [--dry-run] {major|minor|patch|security|<version>}`. Replace `<version>` with an explicit `X.Y.Z` version (or the current version to release it as is), and include `--dry-run` to check the release without pushing. The command runs `./bin/check`, commits any version bump in `package.json` and `package-lock.json`, tags `v<version>`, and pushes `main` and the tag together. It does not need `gh` or a browser approval.
-
-The pushed tag runs the release workflow in GitHub Actions. The workflow checks that the tag matches the package name and version, publishes the package to npm with provenance, and then creates the GitHub Release. Run `./bin/deploy --dry-run` to check release readiness and print the next steps, including how to verify a fresh npm install.
-
-For each [directory submission](https://github.com/getpaseo/plugins/issues/new?template=submit-plugin.yml), enter “Paseo Engineers” as the title, `npm:@presswow/paseo-engineers` as the source, and select **Orchestration** and **Workspaces** as categories. Keep the English listing ([OVERVIEW.md](OVERVIEW.md)), the Simplified Chinese listing ([OVERVIEW.zh-CN.md](OVERVIEW.zh-CN.md)), and the media current.
+Test plugin changes on a separate daemon with sample data.
 
 ## License
 

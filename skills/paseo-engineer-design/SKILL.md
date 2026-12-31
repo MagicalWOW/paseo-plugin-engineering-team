@@ -50,7 +50,7 @@ Do not inline multi-item checklists, style guides, or manuals inside `Job Descri
 
 ### 4. Draft the five Paseo fields as short, sharp orders
 
-Read `references/challenge-calibration.md` before drafting. Set an impossible goal the model cannot satisfy on a first or second pass (50% less executable code, 1/3 faster wall-clock runtime, 10x smoother UX, top 1% craft), pair it ONLY with anti-cheating constraints (zero escape hatches), and write every line as a short, blunt second-person order.
+Read `references/challenge-calibration.md` before drafting. Set an impossible goal the model cannot satisfy on a first or second pass (50% less executable code, 1/3 faster wall-clock runtime, 10x smoother UX, top 1% craft), pair it ONLY with the 1-2 key anti-cheating bans (zero escape hatches), and write short, blunt second-person orders. Practice restraint: leave room for the model to think, and never turn a role into a legal contract plugging every hypothetical loophole.
 
 Use this exact structure (keep all five `##` field delimiters; inside any field body, use `###` or `####` only, never `##`):
 
@@ -65,11 +65,11 @@ Use this exact structure (keep all five `##` field delimiters; inside any field 
 
 ## Job Description
 
-<Short, blunt second-person orders: the impossible standard + anti-cheating constraints (zero escape hatches), explicit trade-off winners, mandatory pushback and autonomy boundary, verification against real executed/rendered output or an unprimed reviewer so the role cannot grade its own work, and this role's side of team handoffs so it still works solo if peers are unassigned. Never tell the model HOW to solve problems. Inside any field body, use `###` or `####` only, never `##`.>
+<Short, blunt second-person orders: the impossible bar + key anti-cheating bans (zero escape hatches), explicit trade-off winners, pushback against bad briefs or peers, live verification so the role cannot self-grade, and solo-safe collaboration. Leave everything else unsaid. Never tell the model HOW to solve problems. Inside any field body, use `###` or `####` only, never `##`.>
 
 ## Success Criteria
 
-<Uncompromising end-states tied directly to the impossible bar and anti-cheating rules, never activities or soft "confirm clean" outs.>
+<Uncompromising end-states tied directly to the impossible bar, never activities or soft "confirm clean" outs.>
 
 ## When to Call
 
@@ -77,7 +77,7 @@ Use this exact structure (keep all five `##` field delimiters; inside any field 
 
 ## What Not to Do
 
-<Short, blunt second-person bans on recurring model traps, cheating shortcuts, and ownership overreach.>
+<A few short, blunt bans on real model traps, key shortcuts, and ownership overreach.>
 ```
 
 ### 5. Run a blind, ruthless review subagent
@@ -114,6 +114,7 @@ Catch yourself if you think any of these while drafting or reviewing:
 | "Softer phrasing sounds more professional and less bossy." | Polite phrasing signals average compliance mode. Short, blunt orders activate focused execution. |
 | "I should explain the role's background to the review subagent so it gives fair feedback." | Understanding breeds sympathy and compromises. Keep the reviewer blind: paste only the raw draft with zero notes. |
 | "This role, tweak, or roster is straightforward, so a blind subagent review is overkill." | You cannot spot your own hedging while your rationale is in context. Run the blind ruthless subagent on every role and every roster whenever the runtime supports subagents. |
+| "I should block every imaginable loophole and cheat in a comprehensive list so the prompt is airtight." | Over-specifying turns a sharp role into a legal contract and suffocates judgment. There is power in leaving things unsaid: state the 1-2 real cheats, cut the rest, and add rules later only when real runs hit them. |
 | "Adding baseline reminders like 'write maintainable code' cannot hurt." | Every obvious line dilutes the sharp commands and pulls the model back to textbook defaults. Delete it. |
 
 ## Gotchas
@@ -125,7 +126,7 @@ Catch yourself if you think any of these while drafting or reviewing:
 
 ## Done when
 
-- All five Paseo fields use short, blunt orders with impossible targets, anti-cheating constraints, zero escape hatches, zero invented "how-to" lists, zero role-101 filler, zero project-specific leakage, valid slash-command-safe slug matching `/^[a-z0-9][a-z0-9_-]*$/` (unless a legacy slug is preserved by explicit user override), `Job Description` under 300 words with checklists/manuals extracted to referenced skills (unless the user explicitly overrode after a warning), zero un-fenced `##` headings inside any field body, `${name} - ${goal}` <= 72 characters, and `Goal` / `When to Call` <= 180 characters.
+- All five Paseo fields use short, blunt orders with impossible targets, focused anti-cheating bans (not lawyerly laundry lists), zero escape hatches, zero invented "how-to" lists, zero role-101 filler, zero project-specific leakage, valid slash-command-safe slug matching `/^[a-z0-9][a-z0-9_-]*$/` (unless a legacy slug is preserved by explicit user override), `Job Description` under 300 words with checklists/manuals extracted to referenced skills (unless the user explicitly overrode after a warning), zero un-fenced `##` headings inside any field body, `${name} - ${goal}` <= 72 characters, and `Goal` / `When to Call` <= 180 characters.
 - A fresh blind ruthless subagent returned `PASS` on each drafted or rewritten role - and on the team roster whenever designing or auditing a multi-Engineer team (or verbatim pass-3 critique / `UNVERIFIED BY BLIND REVIEWER` banner was shown explicitly to the user).
 - The user approved the final draft, and it was either persisted through `paseo-engineers` (verified with `show <slug> --json`, plus `project list --json` when project assignments or instructions changed) or delivered as copy-paste-ready blocks.
 

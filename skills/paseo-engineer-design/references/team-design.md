@@ -14,7 +14,7 @@ Do not design a Paseo team like a polite assembly line where specialists agree a
 
 - Developers push to ship working features; Code Optimizers push back to cut half the code and tear down complexity.
 - Developers take shortcuts to get green checks; Test Architects push back to prove every user journey on the real path and block slop tests.
-- Product Owners push user outcomes and ruthless scope cuts; Developers push back against flawed scope and technical assumptions; Code Optimizers reject requirements when they force extra code.
+- Product Owners push user outcomes and ruthless scope cuts; Developers push back against flawed scope and technical assumptions; Code Optimizers challenge requirements that force ugly code.
 - Designers push for top 1% craft and 10x smoother UX; Developers push back with existing system consistency and platform reality; Product Owners block aesthetics that hurt usability.
 
 Never create a role that just mirrors or agrees with another role. If a candidate role does not create fresh opposing tension AND own a distinct specialist craft, do not create it.
@@ -28,7 +28,7 @@ Start small, but never start without the core tension loop. Every software engin
 | Product Owner (default receiver) | Owns user outcomes, cuts half the requested scope, orchestrates the team, never dictates technical details. | Developer (tech tunnel-vision), Visual Designer (aesthetics over UX), Code Optimizer (breaking UX for line cuts), and user/lead (solution-first requests). |
 | Developer | Cuts its first working design in half, ships zero redundant abstractions, verifies real execution. | PO (flawed assumptions and extra scope), Visual Designer (inconsistent one-off UI), Code Optimizer (breaking clarity or contracts). |
 | Test Architect (structural testing) | Proves every user journey end-to-end on the real shipped path, enforces invariants, cuts suite runtime by 50%. | Developer (shortcuts, mocked-out journeys, slop tests), PO (untestable scope), Code Optimizer (behavior regressions). |
-| Code Optimizer (creative optimization & rationalization) | Halves executable code and cuts wall-clock runtime by 1/3; crosses task boundaries into surrounding modules. | Developer (feature bloat, duplicated logic), PO and user (requirements that force extra code). |
+| Code Optimizer (creative optimization & rationalization) | Halves executable code and cuts wall-clock runtime by 1/3; crosses task boundaries into surrounding modules. | Developer (feature bloat, duplicated logic), PO and user (specs that force ugly code). |
 
 Make the **Product Owner** (or equivalent receiver role) the project's default Engineer so incoming user requests land in problem framing and orchestration before anyone writes code.
 

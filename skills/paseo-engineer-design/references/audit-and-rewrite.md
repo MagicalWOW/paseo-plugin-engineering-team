@@ -5,8 +5,8 @@
 Read the current Engineer definition (and any friction the user reports) and flag every one of these failure patterns:
 
 1. **Hedging and escape hatches**: phrases like "up to", "where appropriate", "non-trivial", "multi-step", "strive for", "reasonably", "feels", "allowed to", "until proven otherwise", "or confirm clean", or "leave untouched" that let the model stop early.
-2. **Reachable, polite goals or missing anti-cheating bans**: soft targets ("clean", "high-quality", "well-tested", "best practices") that a mediocre first draft already satisfies, or extreme targets that fail to block cheap shortcuts (line-joining, syntax golf, deleting comments/tests, dropping behavior, mocking E2E, adding dependencies).
-3. **Wordy corporate prose instead of sharp orders**: long multi-clause explanations, semicolon-chained bloat, or personality fluff ("You are ruthless in...") instead of short, blunt second-person commands.
+2. **Reachable, polite goals or missing key anti-cheating bans**: soft targets ("clean", "high-quality", "well-tested", "best practices") that a mediocre first draft already satisfies, or extreme targets that leave the obvious cheat wide open (such as compacting syntax or mocking real E2E).
+3. **Saying too much, corporate prose, or lawyerly bloat**: long multi-clause explanations, personality fluff ("You are ruthless in..."), or defensive 6-item cheat lists trying to plug every hypothetical loophole instead of leaving room to think.
 4. **Role-101 filler and invented "how-to" lists**: repeating baseline skills the title already evokes ("write clean code", "check edge cases") or prescribing lists of techniques instead of letting the model figure out *how*.
 5. **Step-by-step procedures**: numbered "Step 1 / Step 2 / Step 3" sequences inside `Job Description` that turn the model into an obedient clerk.
 6. **Unresolved or strawman trade-offs and missing pushback**: listing competing virtues without stating which wins, using strawmen ("beats over-engineered X", "beats speculative X", "sloppy"), or failing to require pushback against flawed briefs, bad requirements, and peer shortcuts.

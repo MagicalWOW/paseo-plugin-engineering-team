@@ -303,13 +303,23 @@ describe("paseo-engineer-design skill structure and invariants", () => {
     );
     // Verify canonical example preserves all sections and contains zero hedging / escape hatches
     assert.equal(
-      serializeEngineerMarkdown(parsedExample).includes("Run identical before-and-after benchmarks"),
+      serializeEngineerMarkdown(parsedExample).includes("Benchmark runtime before and after"),
       true,
     );
     assert.doesNotMatch(
       exampleBlock,
       /\b(?:up to|until .*proves otherwise|confirm(?:ed)? clean|leave it untouched|where appropriate|strive for|allowed to|feels|non-trivial|speculative)\b/i,
       "Canonical Engineer example must not contain hedging, strawmen, weak permissions, or escape hatches",
+    );
+    assert.doesNotMatch(
+      calMd,
+      /Reject requirements that force extra code/i,
+      "challenge-calibration.md must not contain over-specified requirement-rejection boilerplate",
+    );
+    assert.match(
+      calMd,
+      /Leave things unsaid/i,
+      "challenge-calibration.md must teach the virtue of restraint and leaving things unsaid",
     );
 
     // Core skill principles and reserved slash-command parity codified as invariants

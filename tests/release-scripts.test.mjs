@@ -8,7 +8,8 @@ import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
 const REPO_ROOT = path.resolve(import.meta.dirname, "..");
-const PACKAGE_NAME = "@magicalwow/paseo-engineers";
+const REPO_SLUG = "PressWOW/paseo-plugin-engineering-team";
+const PACKAGE_NAME = "@presswow/paseo-engineers";
 const GIT_ENV = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
 const PATH_DIRS = (process.env.PATH ?? "").split(path.delimiter).filter(Boolean);
 
@@ -75,7 +76,7 @@ else
 fi
 `);
 
-    const pkg = { name: PACKAGE_NAME, version: "1.0.0", license: "MIT", publishConfig: { access: "public" } };
+    const pkg = { name: PACKAGE_NAME, version: "1.0.0", license: "MIT", repository: { type: "git", url: `git+https://github.com/${REPO_SLUG}.git` }, publishConfig: { access: "public" } };
     fs.writeFileSync(path.join(repoDir, "package.json"), `${JSON.stringify(pkg, null, 2)}\n`);
     fs.writeFileSync(
       path.join(repoDir, "package-lock.json"),
@@ -226,6 +227,7 @@ fi
     const headBefore = await sb.git("rev-parse", "HEAD");
     const res = await sb.run("./bin/release", ["1.0.0"]);
     assert.equal(res.status, 0, res.stderr);
+    assert.ok(res.stdout.includes(`https://github.com/${REPO_SLUG}/actions/workflows/release.yml`));
     assert.equal(await sb.git("rev-parse", "HEAD"), headBefore);
     assert.equal(await sb.origin("rev-parse", "refs/tags/v1.0.0^{commit}"), headBefore);
     assert.equal(await sb.origin("cat-file", "-t", "refs/tags/v1.0.0"), "tag");

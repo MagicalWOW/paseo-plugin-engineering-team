@@ -1,6 +1,6 @@
 # Paseo Engineers
 
-Open-source Paseo plugin (`paseo-engineers`) with a companion CLI (`scripts/paseo-engineers.mjs`) and skill (`skills/paseo-engineers/`). Publish `@magicalwow/paseo-engineers` publicly on npm and keep Git installs available. Use `npm:@magicalwow/paseo-engineers` as the Paseo directory source.
+Open-source Paseo plugin (`paseo-engineers`) with a companion CLI (`scripts/paseo-engineers.mjs`) and skill (`skills/paseo-engineers/`). Publish `@presswow/paseo-engineers` publicly on npm and keep Git installs available. Use `npm:@presswow/paseo-engineers` as the Paseo directory source.
 
 ## Layout
 

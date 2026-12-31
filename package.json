@@ -1,5 +1,5 @@
 {
-  "name": "@magicalwow/paseo-engineers",
+  "name": "@presswow/paseo-engineers",
   "version": "1.0.3",
   "description": "Define reusable specialist Engineers with their own models and profiles, assign them to projects with local instructions and persistent memory and skills, and collaborate with them by @mention, guild, or engineers_call across workspaces.",
   "keywords": [
@@ -12,13 +12,13 @@
   "engines": {
     "node": ">=20"
   },
-  "homepage": "https://github.com/MagicalWOW/paseo-plugin-engineering-team#readme",
+  "homepage": "https://github.com/PressWOW/paseo-plugin-engineering-team#readme",
   "bugs": {
-    "url": "https://github.com/MagicalWOW/paseo-plugin-engineering-team/issues"
+    "url": "https://github.com/PressWOW/paseo-plugin-engineering-team/issues"
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/MagicalWOW/paseo-plugin-engineering-team.git"
+    "url": "git+https://github.com/PressWOW/paseo-plugin-engineering-team.git"
   },
   "publishConfig": {
     "access": "public"

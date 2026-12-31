@@ -8,7 +8,7 @@ permissions: {}
 
 jobs:
   publish:
-    if: github.repository == 'MagicalWOW/paseo-plugin-engineering-team' && !github.event.deleted
+    if: github.repository == 'PressWOW/paseo-plugin-engineering-team' && !github.event.deleted
     permissions:
       contents: read
       id-token: write
@@ -27,11 +27,11 @@ jobs:
         run: |
           node <<'NODE'
           const { name, version } = require("./package.json");
-          if (name !== "@magicalwow/paseo-engineers" ||
+          if (name !== "@presswow/paseo-engineers" ||
               typeof version !== "string" ||
               !/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(version) ||
               process.env.GITHUB_REF !== `refs/tags/v${version}`) {
-            throw new Error("Expected a stable tag matching @magicalwow/paseo-engineers and its version");
+            throw new Error("Expected a stable tag matching @presswow/paseo-engineers and its version");
           }
           NODE
       - run: npm publish --access public --provenance --ignore-scripts

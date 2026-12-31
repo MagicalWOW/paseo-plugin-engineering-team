@@ -1,12 +1,11 @@
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { mkdir, mkdtemp, realpath, rm, symlink, unlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import test from "node:test";
+import { describe, test } from "node:test";
 import { promisify } from "node:util";
 import contribute from "../index.server.ts";
 import { getEngineersDir as getCliEngineersDir, runCli } from "../scripts/paseo-engineers.mjs";
@@ -34,6 +33,11 @@ import {
 } from "./helpers/mock-paseo.mjs";
 
 const PLUGIN_ROOT = path.resolve(import.meta.dirname, "..");
+const REPO_SLUG = "PressWOW/paseo-plugin-engineering-team";
+const PACKAGE_NAME = "@presswow/paseo-engineers";
+const FENCED_CODE_RE = /^ {0,3}(`{3,})[^\n]*(?:\r?\n[\s\S]*?(?:^ {0,3}\1`*[ \t]*\r?$|(?![\s\S])))?|^ {0,3}(~{3,})[^\n]*(?:\r?\n[\s\S]*?(?:^ {0,3}\2~*[ \t]*\r?$|(?![\s\S])))?/gm;
+const REPO_README_RE = new RegExp(`^https://github\\.com/${REPO_SLUG}(?:/blob/main/README\\.md)?/?(?:[?#]|$)`);
+const BADGE_PATH_RE = new RegExp(`^/${REPO_SLUG}/actions/workflows/.+/badge\\.svg$`);
 const execFileAsync = promisify(execFile);
 const ENV_KEYS = ["PASEO_HOME", "PASEO_ENGINEERS_DIR", "PASEO_ENGINEERS_DATA_DIR"];
 const CJK_RE = /[\u4e00-\u9fff]/;
@@ -188,35 +192,76 @@ function inspectVideo(buf, absPath) {
   return { format: "mp4", bytes: buf.length, durationSec: durUnits / timescale, width, height, codecs, fastStart: moovIdx < mdatIdx };
 }
 
-function assertMarkdownLocalLinksExist(relPath, content) {
-  const localTargets = [];
-  for (const match of content.matchAll(/!?\[[^\]]*\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g)) {
-    const rawTarget = match[1].replace(/^<|>$/g, "");
-    if (/^(?:https?:|mailto:|#)/i.test(rawTarget)) continue;
-    const withoutFragment = rawTarget.split("#")[0];
-    if (!withoutFragment) continue;
-    localTargets.push(withoutFragment);
-    const resolved = path.resolve(PLUGIN_ROOT, withoutFragment);
-    assert.ok(resolved === PLUGIN_ROOT || resolved.startsWith(PLUGIN_ROOT + path.sep), `${relPath} link "${withoutFragment}" escapes root`);
-    assert.equal(existsSync(resolved), true, `${relPath} references missing local path "${withoutFragment}"`);
+function extractMarkdownTargets(relPath, markdown) {
+  const body = markdown.replace(FENCED_CODE_RE, "");
+  const refs = new Map([...body.matchAll(/^ {0,3}\[([^\]]+)\]:[ \t]*<?([^\s>]+)>?/gm)].map((m) => [m[1].trim().toLowerCase(), m[2]]));
+  const links = [], images = [];
+  for (const m of body.matchAll(/(!?)\[[^\]]*\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g)) {
+    (m[1] ? images : links).push(m[2].replace(/^<|>$/g, ""));
   }
-  return localTargets;
+  for (const m of body.matchAll(/(!?)\[([^\]]*)\]\[([^\]]*)\]/g)) {
+    if (!m[1] && !m[2]) continue;
+    const target = refs.get((m[3] || m[2]).trim().toLowerCase());
+    if (m[1]) assert.ok(target, `${relPath} has unresolved image reference "[${m[3] || m[2]}]"`);
+    if (target) (m[1] ? images : links).push(target);
+  }
+  for (const m of body.matchAll(/<(?:img\b[^>]*\bsrc|source\b[^>]*\bsrcset)\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))/gi)) {
+    const val = m[1] ?? m[2] ?? m[3];
+    for (const part of m[0][1].toLowerCase() === "s" ? val.split(",") : [val]) {
+      const u = part.trim().split(/\s+/)[0];
+      if (u) images.push(u);
+    }
+  }
+  for (const target of [...links, ...images]) {
+    if (/^(?:https?:|mailto:|#)/i.test(target)) continue;
+    const rel = target.split("#")[0];
+    if (!rel) continue;
+    const resolved = path.resolve(PLUGIN_ROOT, rel);
+    assert.ok(resolved === PLUGIN_ROOT || resolved.startsWith(PLUGIN_ROOT + path.sep), `${relPath} link "${rel}" escapes root`);
+    assert.equal(existsSync(resolved), true, `${relPath} references missing local path "${rel}"`);
+  }
+  return { links, images };
 }
 
 function validateOverviewDocument(relPath, content) {
   assert.ok(content.trim().length > 0, `${relPath} must be non-empty`);
   for (const [re, msg] of [
-    [/\b(?:paseo plugin add|npm install|npm i)\b/i, "must not contain installation commands"],
+    [/\b(?:paseo plugin (?:add|install)|npm (?:install|i|add|exec)|pnpm add|yarn add|npx)\b/i, "must not contain installation commands"],
     [/shields\.io|badge\.svg/i, "must not contain badge image links"],
-    [/^##\s+(?:changelog|license|installation|更新日志|许可证|安装)\s*$/im, "must not include Changelog, License, or Installation sections"],
+    [/^#{2,3}\s+(?:changelog|license|install(?:ation)?|更新日志|许可证|安装)\s*$/im, "must not include Changelog, License, or Installation sections"],
     [/(^|[\s`("'])\/tmp\//i, "must not contain /tmp/ paths"],
     [/!\[[^\]]*\]\([^)]+\.svg(?:[?#][^)]*)?\)/i, "must not embed SVG images"],
-  ]) {
-    assert.doesNotMatch(content, re, `${relPath} ${msg}`);
-  }
-  assertMarkdownLocalLinksExist(relPath, content);
+  ]) assert.doesNotMatch(content, re, `${relPath} ${msg}`);
+  const { links } = extractMarkdownTargets(relPath, content);
+  assert.ok(links.some((u) => REPO_README_RE.test(u)), `${relPath} must link to the ${REPO_SLUG} repository README`);
 }
 
+function validateReadmeImagesForNpm(images, requiredAssets, pkgVersion) {
+  assert.ok(images.length > 0, "README.md must embed showcase images");
+  const ver = pkgVersion.replace(/\./g, "\\.");
+  const fullRef = `(?:(?:refs/heads/)?main|(?:refs/tags/)?v${ver})`;
+  const rawRe = new RegExp(`^/${REPO_SLUG}/${fullRef}/(.+)$`);
+  const ghRawRe = new RegExp(`^/${REPO_SLUG}/raw/${fullRef}/(.+)$`);
+  const ghBlobRe = new RegExp(`^/${REPO_SLUG}/blob/(?:main|v${ver})/(.+)$`);
+  const found = new Set();
+  for (const rawUrl of images) {
+    const u = new URL(rawUrl);
+    assert.equal(u.protocol, "https:", `README.md image "${rawUrl}" must use https://`);
+    if (u.hostname !== "raw.githubusercontent.com" && u.hostname !== "github.com") continue;
+    if (u.hostname === "github.com" && BADGE_PATH_RE.test(u.pathname)) continue;
+    const tail = u.hostname === "raw.githubusercontent.com"
+      ? u.pathname.match(rawRe)?.[1]
+      : u.pathname.match(ghRawRe)?.[1] ?? (/^(?:true|1)$/.test(u.searchParams.get("raw") ?? "") ? u.pathname.match(ghBlobRe)?.[1] : null);
+    assert.ok(tail, `README.md image "${rawUrl}" must use a raw GitHub image URL in ${REPO_SLUG} on main or v${pkgVersion}`);
+    const assetRel = assertSafeRelativeAssetPath(decodeURIComponent(tail), `README.md image "${rawUrl}"`);
+    assert.ok(IMAGE_EXTS.has(path.extname(assetRel).toLowerCase()), `README.md image "${rawUrl}" must point to a raster image`);
+    assert.equal(statSync(path.join(PLUGIN_ROOT, assetRel), { throwIfNoEntry: false })?.isFile(), true, `README.md image "${rawUrl}" targets missing asset "${assetRel}"`);
+    found.add(assetRel);
+  }
+  for (const req of requiredAssets) assert.ok(found.has(req), `README.md is missing showcase image "${req}"`);
+}
+
+describe("publication and startup", { concurrency: true }, () => {
 test("public scoped npm package identity, manifest directory invariants, media binary/ratio checks, OVERVIEW*.md validator, and README links", () => {
   const readJson = (rel) => JSON.parse(readFileSync(path.join(PLUGIN_ROOT, rel), "utf8"));
   const pkg = readJson("package.json");
@@ -224,7 +269,7 @@ test("public scoped npm package identity, manifest directory invariants, media b
   const manifest = readJson("paseo-plugin.json");
 
   // 1. Public scoped npm package identity, safety guards, and metadata.
-  assert.equal(pkg.name, "@magicalwow/paseo-engineers");
+  assert.equal(pkg.name, PACKAGE_NAME);
   assert.notEqual(pkg.private, true);
   assert.deepEqual(pkg.publishConfig, { access: "public" });
   assert.match(pkg.version, STABLE_SEMVER_RE);
@@ -243,7 +288,9 @@ test("public scoped npm package identity, manifest directory invariants, media b
   assert.equal(manifest.id, "paseo-engineers");
   assert.ok(manifest.name?.trim() && manifest.description?.trim() && manifest.requirements?.paseo?.trim());
   for (const reqKey of Object.keys(manifest.requirements ?? {})) assert.ok(ALLOWED_REQUIREMENT_KEYS.has(reqKey), `Unknown requirement "${reqKey}"`);
-  assert.deepEqual([pkg.repository?.type, pkg.repository?.url], ["git", "git+https://github.com/MagicalWOW/paseo-plugin-engineering-team.git"]);
+  assert.equal(pkg.homepage, `https://github.com/${REPO_SLUG}#readme`);
+  assert.equal(pkg.bugs?.url, `https://github.com/${REPO_SLUG}/issues`);
+  assert.deepEqual([pkg.repository?.type, pkg.repository?.url], ["git", `git+https://github.com/${REPO_SLUG}.git`]);
   for (const field of ["dependencies", "peerDependencies", "optionalDependencies", "bundledDependencies", "bundleDependencies"]) {
     const val = pkg[field];
     assert.equal(Array.isArray(val) ? val.length : val && typeof val === "object" ? Object.keys(val).length : 0, 0, `Expected zero ${field}`);
@@ -322,7 +369,7 @@ test("public scoped npm package identity, manifest directory invariants, media b
           assert.equal(info.fastStart, true);
         }
       }
-      return { rel, ext, hash: createHash("sha256").update(buf).digest("hex") };
+      return { rel, ext, buf };
     });
     assert.ok(imageCount >= 5 && videoCount >= 1);
     return slotMeta;
@@ -334,7 +381,7 @@ test("public scoped npm package identity, manifest directory invariants, media b
   for (let i = 0; i < enMedia.length; i += 1) {
     assert.equal(zhMedia[i].ext, enMedia[i].ext);
     assert.notEqual(zhMedia[i].rel, enMedia[i].rel);
-    assert.notEqual(zhMedia[i].hash, enMedia[i].hash);
+    assert.equal(zhMedia[i].buf.equals(enMedia[i].buf), false);
   }
   for (const [tag, loc] of Object.entries(manifest.translations)) {
     if (tag !== "zh-CN" && Array.isArray(loc?.media)) validateMediaList(loc.media, `manifest.translations["${tag}"].media`);
@@ -360,13 +407,19 @@ test("public scoped npm package identity, manifest directory invariants, media b
   assert.equal((overviewContents.get("OVERVIEW.zh-CN.md").match(/^##\s+/gm) ?? []).length, (overviewContents.get("OVERVIEW.md").match(/^##\s+/gm) ?? []).length);
   assert.ok((overviewContents.get("OVERVIEW.zh-CN.md").match(/[\u4e00-\u9fff]/g) ?? []).length >= 200);
 
-  // 7. README.md coordinates and links.
+  // 7. README.md coordinates, links, and npm-compatible showcase images.
   const readme = readFileSync(path.join(PLUGIN_ROOT, "README.md"), "utf8");
-  assert.ok(readme.includes(`npm:${pkg.name}`) && readme.includes("git:MagicalWOW/paseo-plugin-engineering-team"));
+  assert.ok(readme.includes(`npm:${pkg.name}`) && readme.includes(`git:${REPO_SLUG}`));
   assert.doesNotMatch(readme, /(^|[\s`("'])\/tmp\//i);
-  assert.ok(assertMarkdownLocalLinksExist("README.md", readme).length > 0);
+  const { images: readmeImages } = extractMarkdownTargets("README.md", readme);
+  validateReadmeImagesForNpm(
+    readmeImages,
+    enMedia.filter((m) => IMAGE_EXTS.has(m.ext)).map((m) => m.rel),
+    pkg.version,
+  );
 });
 
+describe("process env and watcher isolation", { concurrency: 1 }, () => {
 test("CLI and server env path parity across PASEO_HOME, PASEO_ENGINEERS_DIR, and PASEO_ENGINEERS_DATA_DIR", async () => {
   const root = await realpath(await mkdtemp(path.join(os.tmpdir(), "paseo-eng-env-")));
   const prevEnv = snapshotEnv(), prevCwd = process.cwd();
@@ -512,6 +565,7 @@ test("fs.watch EMFILE and watcher errors invalidate cache and bypass stale reads
     await env.cleanup();
   }
 });
+});
 
 test("real npm pack tarball strictly allowlists packaged files, extracts standalone, and executes CLI without node_modules", async () => {
   const root = await realpath(await mkdtemp(path.join(os.tmpdir(), "paseo-eng-pkg-cli-")));
@@ -528,7 +582,11 @@ test("real npm pack tarball strictly allowlists packaged files, extracts standal
     const { stdout: packOut } = await execFileAsync(
       "npm",
       ["pack", "--ignore-scripts", "--pack-destination", packDir, "--json"],
-      { cwd: PLUGIN_ROOT, env: { ...process.env, npm_config_offline: "true" }, encoding: "utf8" },
+      {
+        cwd: PLUGIN_ROOT,
+        env: { ...process.env, npm_config_offline: "true", npm_config_update_notifier: "false", npm_config_audit: "false", npm_config_fund: "false" },
+        encoding: "utf8",
+      },
     );
     const parsedPack = JSON.parse(packOut);
     const packEntry = Array.isArray(parsedPack) ? parsedPack[0] : parsedPack[pkg.name] ?? Object.values(parsedPack)[0];
@@ -562,8 +620,9 @@ test("real npm pack tarball strictly allowlists packaged files, extracts standal
 
     await Promise.all([mkdir(binDir, { recursive: true }), mkdir(path.join(repoDir, ".git"), { recursive: true })]);
     await symlink(installedCli, symlinkBin);
-    const subEnv = { ...process.env, PASEO_HOME: paseoHome, PATH: `${path.dirname(process.execPath)}${path.delimiter}${process.env.PATH ?? ""}` };
-    delete subEnv.PASEO_ENGINEERS_DIR;
+    const subEnv = { ...process.env, PATH: `${path.dirname(process.execPath)}${path.delimiter}${process.env.PATH ?? ""}` };
+    for (const k of ENV_KEYS) delete subEnv[k];
+    subEnv.PASEO_HOME = paseoHome;
 
     const runner = process.platform === "win32" ? process.execPath : symlinkBin;
     const prefix = process.platform === "win32" ? [symlinkBin] : [];
@@ -589,4 +648,5 @@ test("real npm pack tarball strictly allowlists packaged files, extracts standal
   } finally {
     await rm(root, { recursive: true, force: true });
   }
+});
 });

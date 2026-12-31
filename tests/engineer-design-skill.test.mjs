@@ -301,8 +301,53 @@ describe("paseo-engineer-design skill structure and invariants", () => {
       parsedExample.whenToCall.length <= 180,
       `Canonical example When to Call exceeds 180 chars (${parsedExample.whenToCall.length})`,
     );
-    // Verify canonical example preserves all subheadings (no silent ## drops)
-    assert.equal(serializeEngineerMarkdown(parsedExample).includes("### Verification"), true);
+    // Verify canonical example preserves all sections and contains zero hedging / escape hatches
+    assert.equal(
+      serializeEngineerMarkdown(parsedExample).includes("Run identical before-and-after benchmarks"),
+      true,
+    );
+    assert.doesNotMatch(
+      exampleBlock,
+      /\b(?:up to|until .*proves otherwise|confirm(?:ed)? clean|leave it untouched|where appropriate|strive for|allowed to|feels|non-trivial|speculative)\b/i,
+      "Canonical Engineer example must not contain hedging, strawmen, weak permissions, or escape hatches",
+    );
+
+    // Core skill principles and reserved slash-command parity codified as invariants
+    const teamMd = normalizeLf(readFileSync(path.join(REF_DIR, "team-design.md"), "utf8"));
+    assert.ok(
+      /Product Owner/.test(teamMd) &&
+        /Test Architect/.test(teamMd) &&
+        /Code Optimizer/.test(teamMd) &&
+        /Developer/.test(teamMd),
+      "team-design.md must establish the 4-role adversarial core",
+    );
+    assert.match(
+      calMd,
+      /do NOT need to understand/i,
+      "challenge-calibration.md ruthless subagent prompt must forbid context/sympathy",
+    );
+    assert.match(
+      calMd,
+      /Do NOT inspect workspace files/i,
+      "challenge-calibration.md blind reviewer must forbid workspace inspection",
+    );
+    assert.match(
+      teamMd,
+      /Do NOT inspect workspace files/i,
+      "team-design.md blind roster reviewer must forbid workspace inspection",
+    );
+    for (const [label, text] of [
+      ["SKILL.md", skillMd],
+      ["references/challenge-calibration.md", calMd],
+      ["references/team-design.md", teamMd],
+    ]) {
+      for (const reserved of RESERVED_SLASH_COMMANDS) {
+        assert.ok(
+          text.includes(`\`${reserved}\``),
+          `${label} reserved slash command list is missing "${reserved}"`,
+        );
+      }
+    }
 
     // Sibling skill trigger separation and README documentation
     const siblingSkillMd = normalizeLf(readFileSync(SIBLING_SKILL_MD_PATH, "utf8"));

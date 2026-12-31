@@ -2,44 +2,40 @@
 
 ## Diagnostic checklist for weak definitions
 
-Read the current Engineer definition (and any recent friction the user reports) and check for these eight failure patterns:
+Read the current Engineer definition (and any friction the user reports) and flag every one of these failure patterns:
 
-1. **Polite competence**: soft language ("strive for", "high-quality", "where appropriate", "best practices") with no demanding bar or paired guardrail.
-2. **Role-101 filler**: sentences explaining baseline skills the title already evokes ("write clean modular code", "communicate clearly", "check edge cases").
-3. **Step-by-step procedures**: numbered "how to do your job" sequences inside `Job Description` that turn the model into a literal clerk.
-4. **Unresolved trade-offs**: listing competing virtues ("fast, thorough, consistent, and faithful to the spec") without stating which one wins when they collide.
-5. **Passive compliance**: no explicit requirement to challenge flawed briefs, weak assumptions, or bad technical prescriptions, and no clarity on what the Engineer decides autonomously vs. escalates.
-6. **Self-grading blind spots**: a role that reviews code, tests, copy, or visual output without cold inspection (real rendered screens, live behavior) or unprimed subagent verification.
-7. **Layer leakage and bloat**:
-   - Personal names, brand names, repo paths, or project-specific anecdotes hardcoded into a global Engineer.
-   - Multi-page manuals or style guides pasted verbatim inside `Job Description` instead of living in a dedicated skill.
-8. **Paseo format defects**:
-   - Un-fenced `##` headings inside any field body (silently drops following lines until the next recognized `##` heading on parse).
-   - `${name} - ${goal}` overflowing 72 characters or `Goal` / `When to Call` burying the trigger past 180 characters.
-   - `Success Criteria` describing activities ("reviewed the code") instead of verifiable end-states.
+1. **Hedging and escape hatches**: phrases like "up to", "where appropriate", "non-trivial", "multi-step", "strive for", "reasonably", "feels", "allowed to", "until proven otherwise", "or confirm clean", or "leave untouched" that let the model stop early.
+2. **Reachable, polite goals or missing anti-cheating bans**: soft targets ("clean", "high-quality", "well-tested", "best practices") that a mediocre first draft already satisfies, or extreme targets that fail to block cheap shortcuts (line-joining, syntax golf, deleting comments/tests, dropping behavior, mocking E2E, adding dependencies).
+3. **Wordy corporate prose instead of sharp orders**: long multi-clause explanations, semicolon-chained bloat, or personality fluff ("You are ruthless in...") instead of short, blunt second-person commands.
+4. **Role-101 filler and invented "how-to" lists**: repeating baseline skills the title already evokes ("write clean code", "check edge cases") or prescribing lists of techniques instead of letting the model figure out *how*.
+5. **Step-by-step procedures**: numbered "Step 1 / Step 2 / Step 3" sequences inside `Job Description` that turn the model into an obedient clerk.
+6. **Unresolved or strawman trade-offs and missing pushback**: listing competing virtues without stating which wins, using strawmen ("beats over-engineered X", "beats speculative X", "sloppy"), or failing to require pushback against flawed briefs, bad requirements, and peer shortcuts.
+7. **Self-grading blind spots**: any role that declares completion without verifying against real executed/rendered output or an unprimed reviewer.
+8. **Title, slug, layer, trigger, and Paseo format defects**:
+   - Gimmicky or vague role title instead of a recognizable professional title; invalid, digit-leading, or reserved-slash-command slug (flag for explicit user decision; never silently rename).
+   - Personal names, brand names, repo paths, or project anecdotes hardcoded into a global Engineer.
+   - `Job Description` exceeding 300 words or embedding multi-item checklists, style guides, or reference manuals (extract into a referenced skill per Step 3 of `SKILL.md`; keep inline only if the user explicitly overrides after a direct warning).
+   - Vague `When to Call` missing early triggers before work starts, or handoffs that break when a collaborator is unassigned.
+   - Un-fenced `##` headings inside any field body, `${name} - ${goal}` > 72 chars, `Goal` or `When to Call` > 180 chars, or `Success Criteria` listing activities or soft outs.
 
 ## Preserving earned rules and slugs
 
-Existing Engineer definitions often look messy because they grew out of real pain. Do not throw away hard-won rules just to make the text pretty:
+Keep concrete anti-trap bans; delete verbose war stories and messy prose. Never make extreme targets "realistic":
 
-- **Preserve the existing slug**: never rename an Engineer's slug unless the user explicitly asks to rename it (`--new-slug` does not update `.paseo/engineers.json` assignments or move existing memory and skills folders).
-- **Keep short taste red lines**: concrete bans that directly break a recurring model habit (for example "no eyebrow labels above headings", "never test editorial text", "never downgrade real E2E tests to mocks for speed") earn their lines.
-- **Abstract project-specific war stories**: when a definition mentions a past bug from one repo ("Remember when the billing page broke on mobile..."), rewrite it as a general cross-project principle and drop the anecdote. Specific negative anecdotes cause narrow anchoring and leak project details globally.
-- **Promote repeated pain into trade-off rules**: if the old prompt repeats the same warning three ways, collapse it into one crisp hierarchy rule ("X beats Y") plus one line in `What Not to Do`.
-
-## Handling bloated inline manuals
-
-When an existing Engineer definition exceeds roughly 1,500-2,000 words or embeds a full domain manual, apply Step 3 of `SKILL.md`: propose extracting reference checklists and formatting specs into a dedicated skill referenced by name, and keep a non-negotiable rulebook inline only if the user explicitly confirms (still removing step-by-step "how-to" procedures and project-specific leaks).
+- **Preserve the existing slug**: never rename an Engineer's slug unless the user explicitly asks (`--new-slug` does not update `.paseo/engineers.json` assignments or move existing memory and skills folders). If an existing Engineer has a legacy digit-leading or reserved-command slug and the user chooses to keep it, treat that slug as an explicit user override so Step 5 does not deadlock on it.
+- **Keep short taste red lines**: concrete bans that directly break a recurring model habit (for example "no eyebrow labels", "never test editorial text", "never downgrade real E2E tests to mocks") earn their lines.
+- **Abstract project-specific war stories**: rewrite repo-specific anecdotes into blunt cross-project rules and cut the anecdote so it does not leak project details or anchor narrowly.
+- **Collapse repeated warnings into blunt rules**: if an old prompt warns about the same failure three ways, turn it into one crisp trade-off winner plus one ban in `What Not to Do`.
 
 ## Roster-wide audit workflow
 
-When auditing a whole team instead of one Engineer:
+When auditing a whole team instead of one Engineer (also load the team-design reference per `SKILL.md` `Before you start` so the cleaned-up roster goes through the blind ruthless roster review):
 
-1. Collect `Name`, `Slug`, `Guilds`, `Goal`, `When to Call`, and `What Not to Do` for every Engineer in a single comparison table.
+1. Build the 9-column roster table (`Name`, `Slug`, `Default`, `Guilds`, `Owns`, `Plays Against`, `Does Not Own`, `Goal`, `When to Call`) for every Engineer, and inspect each role's `Job Description`, `Success Criteria`, and `What Not to Do`.
 2. Flag:
-   - **Overlapping triggers**: two Engineers whose `When to Call` lines match the same request.
-   - **Orphaned or one-sided handoffs**: Role A hands off to Role B, but Role B's description does not know what it expects from Role A (or assumes Role A is always assigned).
-   - **Missing pushback**: upstream roles that prescribe solutions or downstream roles that never challenge upstream briefs.
-   - **Unprotected self-graders**: creative, testing, or review roles with no independent verification loop.
-   - **Global/project confusion**: project details sitting in global files instead of `.paseo/engineers.json`.
-3. Propose a prioritized cleanup plan: fix purely mechanical format defects (broken `##` headings, truncation overflows) first, then rewrite the highest-friction roles through Steps 2-7 of `SKILL.md`, running an independent subagent challenge review on every rewritten Engineer.
+   - **Missing adversarial tension**: missing any leg of the 4-role core (default receiver/PO, Developer, Test Architect, Code Optimizer), missing or duplicate `Default` receiver, single-member guilds, or roles that politely agree instead of playing against each other.
+   - **Overlapping triggers or ownership**: two Engineers whose `Owns` or `When to Call` lines match the same work, or missing early triggers.
+   - **One-sided or prescriptive handoffs**: upstream roles dictating technical details or wording, downstream roles not told to reject flawed briefs, or solo-unsafe handoffs.
+   - **Unprotected self-graders**: any role that signs off on its own work without live execution/rendered verification or an unprimed reviewer.
+   - **Global/project confusion**: project specifics sitting in global files instead of `.paseo/engineers.json`.
+3. Propose a ruthless cleanup plan: delete redundant or non-adversarial roles, run the blind ruthless roster review on the proposed cleaned-up 9-column roster table, and run an isolated blind ruthless reviewer on EVERY surviving role (zero self-certifying existing roles as "already good"). Rewrite every role that fails through Steps 2-7 of `SKILL.md` until it returns `PASS`.

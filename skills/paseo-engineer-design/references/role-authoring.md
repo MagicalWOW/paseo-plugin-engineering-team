@@ -121,7 +121,7 @@ Spot obvious fluff, sneaky hedging, AND lawyerly over-specification:
 
 - **Title (`Name`)**: use a recognizable professional title (`Developer`, `Test Architect`, `Code Optimizer`, `Visual Designer`, `Product Owner`).
 - **Slug**: match `/^[a-z0-9][a-z0-9_-]*$/`, start with a letter `a-z` (never a digit), and never collide after underscore-to-hyphen normalization (`_` -> `-`) with Paseo's 31 reserved slash commands: `cancel`, `clear`, `compact`, `config`, `cost`, `diff`, `dream`, `engineer`, `engineers`, `exit`, `fork`, `guild`, `help`, `init`, `learn`, `memory`, `mode`, `model`, `new`, `permissions`, `plan`, `quit`, `rename`, `reset`, `resume`, `review`, `settings`, `status`, `stop`, `team`, `usage`.
-- **Exact 5-field draft template** (keep all five `##` delimiters; inside any field body use `###` or `####` only, never `##`):
+- **Exact 5-field draft template** (keep all five `##` delimiters; arbitrary `##` subheadings inside field bodies are preserved by Paseo, while `###` or `####` nest cleanly under the injected `###` field headings):
 
 ```markdown
 - **Name**: <Recognizable professional title>
@@ -134,7 +134,7 @@ Spot obvious fluff, sneaky hedging, AND lawyerly over-specification:
 
 ## Job Description
 
-<Short, blunt second-person orders matching the role's divergent or convergent class: impossible bar + key anti-cheating bans (zero escape hatches), explicit trade-off winners, pushback against flawed inputs or peer bias, live or unprimed verification so it cannot self-grade, and solo-safe collaboration. Leave everything else unsaid. Use `###` or `####` only, never `##`.>
+<Short, blunt second-person orders matching the role's divergent or convergent class: impossible bar + key anti-cheating bans (zero escape hatches), explicit trade-off winners, pushback against flawed inputs or peer bias, live or unprimed verification so it cannot self-grade, and solo-safe collaboration. Leave everything else unsaid.>
 
 ## Success Criteria
 

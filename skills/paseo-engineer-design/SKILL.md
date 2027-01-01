@@ -32,7 +32,7 @@ Design global Paseo engineering teams and author or sharpen global Engineer defi
 
 ### 2. Author or rewrite each global Engineer
 
-- **Single role**: draft the five Paseo fields following `references/role-authoring.md`.
+- **Single role**: draft the five Paseo Engineer fields following `references/role-authoring.md`.
 - **Coming from the team perspective**: delegate every role to its own dedicated authoring subagent following the team-to-role subagent pipeline in `references/team-design.md` (passing each authoring subagent `references/role-authoring.md` rules). Never author or edit multiple roles inside the coordinator context.
 
 ### 3. Run a blind, ruthless review subagent
@@ -50,7 +50,6 @@ Present the blind reviewer verdict (plus any verbatim pass-3 critique), the revi
 
 ## Gotchas
 
-- **Any `##` heading inside a field body corrupts parsing**: Paseo splits fields on every un-fenced `## ` line across all five fields. Always use `###` or `####` inside any field body, never `##`.
 - **Strict truncation**: Slash commands truncate `${name} - ${goal}` at 72 characters; teammate rosters truncate `Goal` and `When to Call` at 180 characters each.
 - **Global files leak across every project**: never put repository paths, personal names, brand names, credentials, or project-specific instructions in a global Engineer.
 - **Fresh tab required after edits**: Paseo reloads saved `.md` files automatically, but open Engineer tabs keep their startup role snapshot until a new tab opens (remind the user after updates).

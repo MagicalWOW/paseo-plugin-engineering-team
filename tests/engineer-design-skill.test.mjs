@@ -248,10 +248,19 @@ describe("paseo-engineer-design skill structure and invariants", () => {
     );
     assert.ok(skillMd.includes("72 characters"), "SKILL.md must document 72-char slash command limit");
     assert.ok(skillMd.includes("180 characters"), "SKILL.md must document 180-char roster limit");
-    assert.ok(skillMd.includes("## "), "SKILL.md must document the '##' heading parser gotcha");
+    assert.doesNotMatch(
+      skillMd,
+      /corrupts parsing/i,
+      "SKILL.md must not document the fixed '##' heading parser bug",
+    );
+    assert.doesNotMatch(
+      blindMd,
+      /any un-fenced `##` appears inside a field body/i,
+      "blind-review.md must not fail drafts for using '##' inside field bodies",
+    );
 
-    // Verify parser actually drops lines after an unrecognized `##` heading
-    const brokenMd = [
+    // Verify parser preserves unrecognized `##` headings and lines beneath them intact
+    const h2SubheadingMd = [
       "---",
       "slug: test-role",
       "name: Test Role",
@@ -265,12 +274,15 @@ describe("paseo-engineer-design skill structure and invariants", () => {
       "",
       "Kept line.",
       "",
-      "## Subheading That Breaks Parsing",
+      "## Subheading Inside Field",
       "",
-      "Dropped line.",
+      "Preserved line.",
     ].join("\n");
-    const parsedBroken = parseEngineerMarkdown(brokenMd, "test-role");
-    assert.equal(parsedBroken.jobDescription, "Kept line.");
+    const parsedWithH2 = parseEngineerMarkdown(h2SubheadingMd, "test-role");
+    assert.equal(
+      parsedWithH2.jobDescription,
+      "Kept line.\n\n## Subheading Inside Field\n\nPreserved line.",
+    );
 
     // Canonical Engineer example in role-authoring.md parses strictly and has zero hedging
     const mdBlocks = extractFencedBlocks(authoringMd, "markdown");

@@ -80,7 +80,7 @@ Add global specialists when real workflows call for a distinct craft:
    - All new slugs are valid and slash-command safe (matching `/^[a-z0-9][a-z0-9_-]*$/`, starting with `a-z`, avoiding Paseo's 31 reserved slash commands after `_` -> `-`, as listed in the blind-review and role-authoring guides loaded via `SKILL.md`).
    - `When to Call` lines distinguish sibling roles clearly and include early triggers before bad work starts.
 3. **Run the blind ruthless roster review**: run Step 3 of `SKILL.md` using the Global Roster blind review prompt on a brand-new isolated subagent.
-4. **Approve with the user**: present the global roster table (plus any pass-3 verbatim critique) and get sign-off. Re-run Step 3 if the user changes the roster table.
+4. **Approve with the user**: present the global roster table (after applying any pass-3 blind-review findings) and get sign-off. Re-run Step 3 if the user changes the roster table.
 5. **Delegate each role to its own authoring subagent**: do NOT author or rewrite multiple roles inside the team coordinator context - facts bleed between roles and weaken every definition. For each role to create or rewrite, spawn a dedicated authoring subagent (in parallel when supported) with ONLY:
    - the role's row from the approved roster,
    - the user's friction points and trade-offs for that role,

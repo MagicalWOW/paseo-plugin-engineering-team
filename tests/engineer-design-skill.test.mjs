@@ -361,6 +361,10 @@ describe("paseo-engineer-design skill structure and invariants", () => {
       />\s*72\s*chars/i,
       "blind-review.md must allow Goal up to 180 chars instead of failing at 72 chars",
     );
+    assert.match(skillMd, /\bBeta\b/);
+    assert.match(skillMd, /human review and editing/i);
+    assert.match(blindMd, /still apply the valid pass-3 findings/i);
+    assert.doesNotMatch(blindMd, /present the reviewer's verbatim, unedited critique/i);
     assert.match(blindMd, /do NOT need to understand/i);
     assert.match(blindMd, /Do NOT inspect workspace files/i);
     assert.match(blindMd, /Subagents are mandatory/i);

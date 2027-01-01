@@ -132,7 +132,7 @@ node scripts/paseo-engineers.mjs project list --project <project-path> --json
 See the [CLI reference](skills/paseo-engineers/references/cli-reference.md) for all commands, options, and JSON output shapes. For an agent that supports skills, make the full skill folders available, including their `references/` directories:
 
 - [paseo-engineers](skills/paseo-engineers/): configures Engineers, guilds, model or profile settings, memory and skills toggles, and `.paseo/engineers.json` assignments through the CLI. Use the in-session Engineer tools for live collaboration.
-- [paseo-engineer-design](skills/paseo-engineer-design/): guides humans through designing a Paseo engineering team, writing sharp Engineer role definitions, and auditing or sharpening existing roles with an independent challenge review.
+- [paseo-engineer-design](skills/paseo-engineer-design/) (Beta): guides humans through designing a global Paseo engineering team, writing sharp Engineer role definitions, and auditing or sharpening existing roles with an independent challenge review. Output requires human review and editing.
 
 ## Development
 

@@ -4,9 +4,11 @@ description: Use when designing a global Paseo engineering team, authoring a new
 compatibility: Requires a runtime that can spawn independent subagents or detached helper agents. Optional: web search for model- or domain-specific failure modes, and the paseo-engineers skill or CLI to save global Engineer definitions directly.
 ---
 
-# Paseo Engineer Design
+# Paseo Engineer Design (Beta)
 
 Design global Paseo engineering teams and author or sharpen global Engineer definitions.
+
+> **Beta:** This skill is in Beta. Its output cannot be trusted completely and always requires human review and editing before saving.
 
 ## Before you start
 
@@ -41,7 +43,7 @@ For every drafted, rewritten, or surviving audited role (and for every global ro
 
 ### 4. Calibrate and approve with the user
 
-Present the blind reviewer verdict (plus any verbatim pass-3 critique), the reviewed draft(s), and any recommended companion skills. When creating a new global Engineer, propose its model or profile tier in the same round. Wait for explicit approval. If the user requests edits to any role field or roster entry, apply multi-role edits through Step 2's per-role authoring subagents and re-run Step 3 on the edited text before saving unless the user explicitly overrides after a warning.
+Present the reviewed draft(s) (or final audit report), any recommended companion skills, and a reminder that this skill is in Beta so the user must review and edit the output before saving. When creating a new global Engineer, propose its model or profile tier in the same round. Wait for explicit approval. If the user requests edits to any role field or roster entry, apply multi-role edits through Step 2's per-role authoring subagents and re-run Step 3 on the edited text before saving unless the user explicitly overrides after a warning.
 
 ### 5. Save or deliver globally
 
@@ -57,7 +59,7 @@ Present the blind reviewer verdict (plus any verbatim pass-3 critique), the revi
 ## Done when
 
 - Every drafted or rewritten global Engineer follows `references/role-authoring.md`.
-- A brand-new blind ruthless subagent returned `PASS` on each role - and on the global roster for team tasks (or verbatim pass-3 critique was presented to the user).
+- Every drafted, rewritten, or surviving audited role - and the global roster for team tasks - completed the blind ruthless review loop in `references/blind-review.md` (either `PASS` or pass-3 findings applied).
 - The user approved the final text, and it was either saved globally through `paseo-engineers` (verified with `show <slug> --json`) or delivered as copy-paste blocks.
 
 ## Files

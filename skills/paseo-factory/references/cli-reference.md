@@ -1,4 +1,4 @@
-# Paseo Engineers CLI reference
+# Paseo Factory CLI reference
 
 ## Contents
 
@@ -14,31 +14,31 @@
 
 | Path or variable | Purpose |
 | --- | --- |
-| `PASEO_ENGINEERS_DIR` | Overrides the global Engineer Markdown directory directly. |
-| `PASEO_HOME` | Overrides Paseo home (default `~/.paseo`), resolving engineers to `<PASEO_HOME>/paseo-engineers/engineers`. |
-| `~/.paseo/paseo-engineers/engineers/<slug>.md` | Global Engineer definition (YAML frontmatter + Markdown sections). |
-| `~/.paseo/paseo-engineers/memory/<slug>/` | Global Engineer memory, decisions, topics, and archive (not managed by CLI). |
-| `~/.paseo/paseo-engineers/skills/<slug>/` | Global Engineer skills (not managed by CLI). |
-| `<project>/.paseo/engineers.json` | Per-project team assignments (format version 1). |
-| `<project>/.paseo/engineers/<slug>/` | Per-project Engineer memory, decisions, and skills (not managed by CLI). |
+| `PASEO_FACTORY_DIR` | Overrides the global Worker Markdown directory directly. |
+| `PASEO_HOME` | Overrides Paseo home (default `~/.paseo`), resolving workers to `<PASEO_HOME>/factory/workers`. |
+| `~/.paseo/factory/workers/<slug>.md` | Global Worker definition (YAML frontmatter + Markdown sections). |
+| `~/.paseo/factory/memory/<slug>/` | Global Worker memory, decisions, topics, and archive (not managed by CLI). |
+| `~/.paseo/factory/skills/<slug>/` | Global Worker skills (not managed by CLI). |
+| `<project>/.paseo-factory/config.json` | Per-project workforce assignments (format version 1). |
+| `<project>/.paseo-factory/workers/<slug>/` | Per-project Worker memory, decisions, and skills (not managed by CLI). |
 
 Valid slugs match `/^[a-z0-9][a-z0-9_-]*$/` (lowercase letters, digits, hyphens, and underscores, starting with a letter or digit).
 
 ## Command and option reference
 
-Every command supports `--json` and `-h` / `--help`. You can also run `paseo-engineers help [command]` or `paseo-engineers project help [subcommand]`.
+Invoke as `factory <command>` (or `npx @presswow/factory <command>` / `node scripts/factory.mjs <command>`). Every command supports `--json` and `-h` / `--help`. You can also run `factory help [command]` or `factory project help [subcommand]`.
 
-### Global Engineer commands
+### Global Worker commands
 
 | Command | Options |
 | --- | --- |
-| `list` | `--guild <guild>` (non-empty; matches by slug, case-insensitive) |
+| `list` | `--team <team>` (non-empty; matches by slug, case-insensitive) |
 | `show <slug>` | `--json` |
-| `create` | `--name <name>` (required, non-empty), `--slug <slug>`, `--guilds <csv>` (repeatable), role section flags, model/profile flags (excluding `--clear-profile` and `--unset-option`), `--global-memory` / `--no-global-memory`, `--global-skills` / `--no-global-skills` |
-| `edit <slug>` | Requires at least one mutation flag. `--new-slug <slug>` (non-empty), `--name <name>` (non-empty), `--guilds <csv>` (`""` clears all), `--add-guild <guild>` (repeatable, non-empty), `--remove-guild <guild>` (repeatable, non-empty), role section flags, model/profile flags, `--clear-profile`, `--unset-option <key>` (repeatable, non-empty), `--global-memory` / `--no-global-memory`, `--global-skills` / `--no-global-skills` |
+| `create` | `--name <name>` (required, non-empty), `--slug <slug>`, `--teams <csv>` (repeatable), role section flags, model/profile flags (excluding `--clear-profile` and `--unset-option`), `--global-memory` / `--no-global-memory`, `--global-skills` / `--no-global-skills` |
+| `edit <slug>` | Requires at least one mutation flag. `--new-slug <slug>` (non-empty), `--name <name>` (non-empty), `--teams <csv>` (`""` clears all), `--add-team <team>` (repeatable, non-empty), `--remove-team <team>` (repeatable, non-empty), role section flags, model/profile flags, `--clear-profile`, `--unset-option <key>` (repeatable, non-empty), `--global-memory` / `--no-global-memory`, `--global-skills` / `--no-global-skills` |
 | `duplicate <source-slug>` | Same mutation flags as `edit`, with `--slug <slug>` instead of `--new-slug` (`--name` and `--slug` cannot be empty if passed). See naming rules below. |
 | `delete <slug>` | `--json` |
-| `guilds` | `--json` |
+| `teams` | `--json` |
 
 `duplicate` naming and slug rules:
 
@@ -65,9 +65,9 @@ Model and profile flags:
 - `--set-option <key=value>` (repeatable): sets one key in `providerOptions`. Custom mode only.
 - `--unset-option <key>` (repeatable, `edit` and `duplicate` only): removes one key from `providerOptions`. Cannot target the same key as `--set-option` in the same command. Custom mode only.
 
-Custom-mode guard on `edit` and `duplicate`: passing `--model`, `--mode`, `--thinking`, `--provider-options`, `--set-option`, or `--unset-option` on a profile-mode Engineer fails unless you also pass `--clear-profile` or `--provider <provider>`.
+Custom-mode guard on `edit` and `duplicate`: passing `--model`, `--mode`, `--thinking`, `--provider-options`, `--set-option`, or `--unset-option` on a profile-mode Worker fails unless you also pass `--clear-profile` or `--provider <provider>`.
 
-### Project team commands
+### Project workforce commands
 
 All `project` subcommands accept `--project <path>` (must be a non-empty existing directory; defaults to the nearest enclosing `.git` root or `cwd`).
 
@@ -76,22 +76,22 @@ All `project` subcommands accept `--project <path>` (must be a non-empty existin
 | `project list` | `--project <path>` |
 | `project assign <slug>` | `--project <path>`, `--default` / `--no-default`, `--project-memory` / `--no-project-memory`, `--mute-global-memory` / `--no-mute-global-memory`, `--project-skills` / `--no-project-skills`, `--allow-missing` |
 | `project unassign <slug>` | `--project <path>` |
-| `project set-default (<slug> \| --none)` | `--project <path>`, `--none` (mutually exclusive with `<slug>`; `<slug>` must already be assigned; `--none` does not create `.paseo/engineers.json` when absent) |
+| `project set-default (<slug> \| --none)` | `--project <path>`, `--none` (mutually exclusive with `<slug>`; `<slug>` must already be assigned; `--none` does not create `.paseo-factory/config.json` when absent) |
 
 ## Flag aliases and option parsing
 
 Accepted flag aliases on `create`, `edit`, and `duplicate`:
 
-- `--guild` -> `--guilds`
+- `--team` -> `--teams`
 - `--mode-id` -> `--mode`
 - `--thinking-option-id` -> `--thinking`
 - `--agent-profile-id` -> `--profile`
 
-Guild parsing:
+Team parsing:
 
-- `--guilds`, `--add-guild`, and `--remove-guild` split on commas and trim whitespace.
-- Guilds deduplicate by `slugify(label)` while preserving first-seen display casing.
-- `--guilds ""` clears all guilds; empty `--add-guild` or `--remove-guild` values fail; passing the same guild (by slug) to both `--add-guild` and `--remove-guild` fails.
+- `--teams`, `--add-team`, and `--remove-team` split on commas and trim whitespace.
+- Teams deduplicate by `slugify(label)` while preserving first-seen display casing.
+- `--teams ""` clears all teams; empty `--add-team` or `--remove-team` values fail; passing the same team (by slug) to both `--add-team` and `--remove-team` fails.
 
 `--set-option key=value` scalar parsing:
 
@@ -109,13 +109,13 @@ Text and `--*-file <path>` parsing:
 
 ## JSON output shapes
 
-Global Engineer object (`show`, `create`, `edit`, `duplicate`; array for `list`):
+Global Worker object (`show`, `create`, `edit`, `duplicate`; array for `list`):
 
 ```json
 {
   "slug": "frontend-dev",
   "name": "Frontend Dev",
-  "guilds": ["UX", "Frontend"],
+  "teams": ["UX", "Frontend"],
   "goal": "Build accessible, fast UI components.",
   "jobDescription": "...",
   "successCriteria": "...",
@@ -135,10 +135,10 @@ Global Engineer object (`show`, `create`, `edit`, `duplicate`; array for `list`)
 
 `globalMemoryEnabled` and `globalSkillsEnabled` are omitted when unset (both default to effective `true`).
 
-`guilds --json` array items:
+`teams --json` array items:
 
 ```json
-{ "name": "Frontend", "slug": "frontend", "engineerSlugs": ["frontend-dev"], "count": 1 }
+{ "name": "Frontend", "slug": "frontend", "workerSlugs": ["frontend-dev"], "count": 1 }
 ```
 
 `project list --json`:
@@ -146,39 +146,39 @@ Global Engineer object (`show`, `create`, `edit`, `duplicate`; array for `list`)
 ```json
 {
   "projectPath": "/path/to/repo",
-  "teamFile": "/path/to/repo/.paseo/engineers.json",
-  "engineers": [
+  "configFile": "/path/to/repo/.paseo-factory/config.json",
+  "workers": [
     {
       "slug": "frontend-dev",
       "exists": true,
       "name": "Frontend Dev",
-      "guilds": ["UX", "Frontend"],
+      "teams": ["UX", "Frontend"],
       "default": true
     }
   ]
 }
 ```
 
-`projectMemoryEnabled`, `muteGlobalMemory`, and `projectSkillsEnabled` appear on assignment objects only when explicitly set. Missing global Engineers appear with `"exists": false`, `"name": null`, and `"guilds": []`.
+`projectMemoryEnabled`, `muteGlobalMemory`, and `projectSkillsEnabled` appear on assignment objects only when explicitly set. Missing global Workers appear with `"exists": false`, `"name": null`, and `"teams": []`.
 
 Other JSON responses:
 
 - `delete`: `{ "deleted": true, "slug": "<slug>" }`
-- `project assign`: `{ "projectPath", "teamFile", "slug", "assigned": true, "default", "exists", ...optional toggles }`
-- `project unassign`: `{ "projectPath", "teamFile", "slug", "unassigned": true }`
-- `project set-default`: `{ "projectPath", "teamFile", "defaultSlug": "<slug>" | null }`
+- `project assign`: `{ "projectPath", "configFile", "slug", "assigned": true, "default", "exists", ...optional toggles }`
+- `project unassign`: `{ "projectPath", "configFile", "slug", "unassigned": true }`
+- `project set-default`: `{ "projectPath", "configFile", "defaultSlug": "<slug>" | null }`
 
 ## On-disk file formats (reference only)
 
-> Reference only for inspection and repairing malformed files. Do not hand-edit these files during normal configuration; always use the `paseo-engineers` CLI.
+> Reference only for inspection and repairing malformed files. Do not hand-edit these files during normal configuration; always use the `factory` CLI.
 
-Global Engineer Markdown (`<slug>.md`):
+Global Worker Markdown (`<slug>.md`):
 
 ```markdown
 ---
 slug: frontend-dev
 name: Frontend Dev
-guilds:
+teams:
   - UX
   - Frontend
 modelConfigMode: custom
@@ -214,12 +214,12 @@ Do not modify backend schemas without coordinating first.
 
 Serialization notes: `globalMemoryEnabled` and `globalSkillsEnabled` are written in frontmatter only when explicitly set. `## Goal`, `## Job Description`, `## When to Call`, and `## What Not to Do` are always written on disk (heading only when empty). Only `## Success Criteria` is omitted from disk when empty. Arbitrary `##` subheadings inside field bodies are preserved verbatim; un-fenced lines matching one of the five reserved `##` section headings are backslash-escaped on disk (for example `\## Goal`) and unescaped on parse. All empty sections are omitted from the injected session prompt.
 
-Project team JSON (`<project>/.paseo/engineers.json`):
+Project workforce JSON (`<project>/.paseo-factory/config.json`):
 
 ```json
 {
   "version": 1,
-  "engineers": {
+  "workers": {
     "frontend-dev": {
       "default": true,
       "projectMemoryEnabled": true,
@@ -230,34 +230,34 @@ Project team JSON (`<project>/.paseo/engineers.json`):
 }
 ```
 
-Keys under `engineers` are sorted lexicographically, at most one entry carries `"default": true`, and optional toggle keys are omitted when unset.
+Keys under `workers` are sorted lexicographically, at most one entry carries `"default": true`, and optional toggle keys are omitted when unset.
 
 ## Slash command eligibility and reserved names
 
-Paseo derives direct `/<command>` shortcuts from Engineer and guild slugs as follows:
+Paseo derives direct `/<command>` shortcuts from Worker and Team slugs as follows:
 
 - Lowercases the slug and replaces `_` with `-`.
 - Requires `/^[a-z][a-z0-9-]*$/` (slugs starting with a digit get no direct `/<slug>` shortcut).
 - Skips reserved command names listed below.
-- Registers Engineer slugs before guild slugs (if a guild maps to the same command name as an Engineer, the Engineer claims `/<command>`).
-- Engineer slash command descriptions use `${name} - ${goal}` truncated to 72 characters (or `Start or message ${name}` if `goal` is empty). Teammate team rosters truncate inline `goal` and `whenToCall` at 180 characters each.
-- Every valid Engineer and guild remains reachable via `@<slug>`, `/engineer <slug>`, and `/guild <guild>` regardless of direct shortcut eligibility.
+- Registers Worker slugs before Team slugs (if a Team maps to the same command name as a Worker, the Worker claims `/<command>`).
+- Worker slash command descriptions use `${name} - ${goal}` truncated to 72 characters (or `Start or message ${name}` if `goal` is empty). Teammate workforce rosters truncate inline `goal` and `whenToCall` at 180 characters each.
+- Every valid Worker and Team remains reachable via `@<slug>`, `/worker <slug>`, and `/team <team>` regardless of direct shortcut eligibility.
 
-Reserved slash command names (31):
+Reserved slash command names (33):
 
-`cancel`, `clear`, `compact`, `config`, `cost`, `diff`, `dream`, `engineer`, `engineers`, `exit`, `fork`, `guild`, `help`, `init`, `learn`, `memory`, `mode`, `model`, `new`, `permissions`, `plan`, `quit`, `rename`, `reset`, `resume`, `review`, `settings`, `status`, `stop`, `team`, `usage`.
+`cancel`, `clear`, `compact`, `config`, `cost`, `diff`, `dream`, `exit`, `factory`, `fork`, `help`, `init`, `learn`, `memory`, `mode`, `model`, `new`, `permissions`, `plan`, `quit`, `rename`, `reset`, `resume`, `review`, `settings`, `status`, `stop`, `team`, `teams`, `usage`, `worker`, `workers`, `workforce`.
 
 ## Warnings, exit codes, and error handling
 
 - Exit code `0`: command succeeded (including `--help` and `help`).
-- Exit code `1`: validation or I/O error, printed to `stderr` prefixed with `Error:`. This includes unknown flags, missing/empty required or identifier flags, no-op `edit`, conflicting boolean/guild/option/model-mode flags, custom model flags on a profile-mode Engineer without switching modes, missing targets, duplicate slugs, missing `--project` directory, symlink refusal, or malformed `.paseo/engineers.json`.
+- Exit code `1`: validation or I/O error, printed to `stderr` prefixed with `Error:`. This includes unknown flags, missing/empty required or identifier flags, no-op `edit`, conflicting boolean/team/option/model-mode flags, custom model flags on a profile-mode Worker without switching modes, missing targets, duplicate slugs, missing `--project` directory, symlink refusal, or malformed `.paseo-factory/config.json`.
 
 Non-fatal `Warning:` messages are written to `stderr` (never to `--json` `stdout`):
 
-- **Unlaunchable Engineer**: created, duplicated, or switched to have no `agentProfileId` (profile mode) or no `provider` (custom mode).
-- **Provider changed with existing model**: `--provider` changed on a custom-mode Engineer without passing `--model <id>` or `--model ""`.
+- **Unlaunchable Worker**: created, duplicated, or switched to have no `agentProfileId` (profile mode) or no `provider` (custom mode).
+- **Provider changed with existing model**: `--provider` changed on a custom-mode Worker without passing `--model <id>` or `--model ""`.
 - **Slash command restriction**: created, duplicated, or renamed slug starts with a digit or matches a reserved slash command name.
-- **Rename leftovers**: `edit --new-slug` reminds that `.paseo/engineers.json` and `.paseo/engineers/<old>/` are not updated, and lists any existing global `memory/<old>/` or `skills/<old>/` directories left behind.
-- **Delete / unassign leftovers**: `delete` lists existing global `memory/<slug>/` or `skills/<slug>/` directories left behind; `project unassign` lists an existing `<project>/.paseo/engineers/<slug>/` directory left behind.
+- **Rename leftovers**: `edit --new-slug` reminds that `.paseo-factory/config.json` and `.paseo-factory/workers/<old>/` are not updated, and lists any existing global `memory/<old>/` or `skills/<old>/` directories left behind.
+- **Delete / unassign leftovers**: `delete` lists existing global `memory/<slug>/` or `skills/<slug>/` directories left behind; `project unassign` lists an existing `<project>/.paseo-factory/workers/<slug>/` directory left behind.
 - **Worktree auto-resolution**: a `project` subcommand run without `--project` inside a linked git worktree warns and prints the main repository root (when detectable).
-- **Malformed global `.md` files**: `list`, `guilds`, and `project list` skip unreadable or malformed `.md` files with a `Warning:` on `stderr` and still exit `0`.
+- **Malformed global `.md` files**: `list`, `teams`, and `project list` skip unreadable or malformed `.md` files with a `Warning:` on `stderr` and still exit `0`.

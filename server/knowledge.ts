@@ -5,23 +5,23 @@ import * as os from "node:os";
 import * as path from "node:path";
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import {
-  ENGINEER_GUILDS_LABEL_KEY,
-  ENGINEER_LABEL_KEY,
-  ENGINEER_METADATA_KEY,
-  ENGINEER_NAME_LABEL_KEY,
-  ENGINEER_SLUG_REGEX,
-  EngineerAgentMetadataSchema,
+  WORKER_LABEL_KEY,
+  WORKER_METADATA_KEY,
+  WORKER_NAME_LABEL_KEY,
+  WORKER_SLUG_REGEX,
+  WORKER_TEAMS_LABEL_KEY,
+  WorkerAgentMetadataSchema,
   isGlobalMemoryEnabled,
   isGlobalMemoryIncluded,
   isGlobalSkillsEnabled,
   isProjectMemoryEnabled,
   isProjectSkillsEnabled,
   slugify,
-  type EngineerConfig,
   type KnowledgeFile,
   type KnowledgeItem,
   type KnowledgeTarget,
-  type ProjectEngineerAssignment,
+  type ProjectWorkerAssignment,
+  type WorkerConfig,
 } from "../shared/types";
 import {
   isEnoent,
@@ -30,9 +30,9 @@ import {
   type BoundProjectTarget,
 } from "./project-binding";
 import {
-  getEngineer,
-  getEngineersDir,
-  readProjectTeam,
+  getWorker,
+  getWorkersDir,
+  readProjectWorkforce,
   writeTextFileAtomic,
 } from "./storage";
 
@@ -43,7 +43,7 @@ export type PaseoAgentProfile = NonNullable<
 
 export { isEnoent };
 
-export const DREAM_METADATA_KEY = "paseo-engineers/dream";
+export const DREAM_METADATA_KEY = "factory/dream";
 const SCOPED_ID_REGEX = /^[a-z0-9][a-z0-9_-]{0,79}$/;
 export const TOPIC_ID_REGEX = SCOPED_ID_REGEX;
 export const SKILL_ID_REGEX = SCOPED_ID_REGEX;
@@ -104,58 +104,58 @@ export function sha256Text(text: string): string {
 }
 
 export function getGlobalKnowledgeRoot(): string {
-  return path.dirname(getEngineersDir());
+  return path.dirname(getWorkersDir());
 }
 
 export function getPluginDataDir(): string {
-  const override = process.env.PASEO_ENGINEERS_DATA_DIR?.trim();
+  const override = process.env.PASEO_FACTORY_DATA_DIR?.trim();
   if (override) return path.resolve(override);
   const paseoHome = process.env.PASEO_HOME?.trim() || path.join(os.homedir(), ".paseo");
-  return path.join(path.resolve(paseoHome), "plugin-data", "paseo-engineers");
+  return path.join(path.resolve(paseoHome), "plugin-data", "factory");
 }
 
 // ============================================================================
 // Canonical agent identity, caller resolution, and Paseo profile helpers
 // ============================================================================
 
-export interface ExtractedAgentEngineerMetadata {
-  engineerSlug: string;
-  engineerName?: string;
-  guilds: string[];
+export interface ExtractedAgentWorkerMetadata {
+  workerSlug: string;
+  workerName?: string;
+  teams: string[];
   projectId?: string | null;
   inlineContextInjected?: boolean;
   pendingInlineContext?: boolean;
   contextFingerprint?: string;
 }
 
-export function extractAgentEngineerMetadata(agent: {
+export function extractAgentWorkerMetadata(agent: {
   labels?: Readonly<Record<string, string>> | null;
   metadata?: Readonly<Record<string, unknown>> | null;
-}): ExtractedAgentEngineerMetadata | null {
-  const rawMeta = agent.metadata?.[ENGINEER_METADATA_KEY];
+}): ExtractedAgentWorkerMetadata | null {
+  const rawMeta = agent.metadata?.[WORKER_METADATA_KEY];
   const parsedMeta =
     rawMeta && typeof rawMeta === "object" && !Array.isArray(rawMeta)
-      ? EngineerAgentMetadataSchema.safeParse(rawMeta)
+      ? WorkerAgentMetadataSchema.safeParse(rawMeta)
       : null;
 
   const slug =
-    (parsedMeta?.success ? slugify(parsedMeta.data.engineerSlug) : "") ||
-    (agent.labels?.[ENGINEER_LABEL_KEY] ? slugify(agent.labels[ENGINEER_LABEL_KEY]) : "");
+    (parsedMeta?.success ? slugify(parsedMeta.data.workerSlug) : "") ||
+    (agent.labels?.[WORKER_LABEL_KEY] ? slugify(agent.labels[WORKER_LABEL_KEY]) : "");
   if (!slug) return null;
 
-  const labelGuilds = agent.labels?.[ENGINEER_GUILDS_LABEL_KEY]
-    ? agent.labels[ENGINEER_GUILDS_LABEL_KEY].split(",")
+  const labelTeams = agent.labels?.[WORKER_TEAMS_LABEL_KEY]
+    ? agent.labels[WORKER_TEAMS_LABEL_KEY].split(",")
         .map((part) => part.trim())
         .filter(Boolean)
     : [];
 
   return {
-    engineerSlug: slug,
-    engineerName:
-      (parsedMeta?.success ? parsedMeta.data.engineerName : undefined) ??
-      agent.labels?.[ENGINEER_NAME_LABEL_KEY] ??
+    workerSlug: slug,
+    workerName:
+      (parsedMeta?.success ? parsedMeta.data.workerName : undefined) ??
+      agent.labels?.[WORKER_NAME_LABEL_KEY] ??
       undefined,
-    guilds: (parsedMeta?.success ? parsedMeta.data.guilds : undefined) ?? labelGuilds,
+    teams: (parsedMeta?.success ? parsedMeta.data.teams : undefined) ?? labelTeams,
     projectId: parsedMeta?.success ? parsedMeta.data.projectId : undefined,
     inlineContextInjected: parsedMeta?.success ? parsedMeta.data.inlineContextInjected : undefined,
     pendingInlineContext: parsedMeta?.success ? parsedMeta.data.pendingInlineContext : undefined,
@@ -163,46 +163,46 @@ export function extractAgentEngineerMetadata(agent: {
   };
 }
 
-export function extractAgentEngineerSlug(agent: {
+export function extractAgentWorkerSlug(agent: {
   labels?: Readonly<Record<string, string>> | null;
   metadata?: Readonly<Record<string, unknown>> | null;
 }): string | null {
-  return extractAgentEngineerMetadata(agent)?.engineerSlug ?? null;
+  return extractAgentWorkerMetadata(agent)?.workerSlug ?? null;
 }
 
 export interface ResolvedAssignedAgent {
-  engineer: EngineerConfig;
-  assignment: ProjectEngineerAssignment;
+  worker: WorkerConfig;
+  assignment: ProjectWorkerAssignment;
   bound: BoundProjectTarget;
 }
 
-async function resolveEngineerAndAssignment(
+async function resolveWorkerAndAssignment(
   bound: BoundProjectTarget,
   slug: string,
 ): Promise<ResolvedAssignedAgent> {
-  const [engineer, teamRead] = await Promise.all([
-    getEngineer(slug).catch(() => null),
-    readProjectTeam(bound.projectPath, bound.projectRootPath),
+  const [worker, workforceRead] = await Promise.all([
+    getWorker(slug).catch(() => null),
+    readProjectWorkforce(bound.projectPath, bound.projectRootPath),
   ]);
-  if (teamRead.parseError) {
+  if (workforceRead.parseError) {
     throw knowledgeError(
       "UNAVAILABLE",
-      `Project team configuration is malformed: ${teamRead.parseError}`,
+      `Project workforce configuration is malformed: ${workforceRead.parseError}`,
     );
   }
-  const assignment = Object.hasOwn(teamRead.config.engineers, slug)
-    ? teamRead.config.engineers[slug]
+  const assignment = Object.hasOwn(workforceRead.config.workers, slug)
+    ? workforceRead.config.workers[slug]
     : undefined;
-  if (!engineer || !assignment) {
+  if (!worker || !assignment) {
     throw knowledgeError(
       "UNASSIGNED",
-      `Engineer "@${slug}" is not assigned to project "${bound.projectName ?? bound.projectPath}".`,
+      `Worker "@${slug}" is not assigned to project "${bound.projectName ?? bound.projectPath}".`,
     );
   }
-  return { engineer, assignment, bound };
+  return { worker, assignment, bound };
 }
 
-/** Resolve and validate an assigned Engineer from an agentId + workspaceId (e.g. /learn, /dream). */
+/** Resolve and validate an assigned Worker from an agentId + workspaceId (e.g. /learn, /dream). */
 export async function resolveAssignedAgentById(
   paseo: PaseoApi,
   workspaceId: string,
@@ -241,18 +241,18 @@ export async function resolveAssignedAgentById(
     );
   }
 
-  const slug = extractAgentEngineerSlug({ labels: agent.labels, metadata: agent.metadata });
+  const slug = extractAgentWorkerSlug({ labels: agent.labels, metadata: agent.metadata });
   if (!slug) {
     throw knowledgeError(
       "UNASSIGNED",
-      `Agent "${agentId}" is not running as an assigned Engineer.`,
+      `Agent "${agentId}" is not running as an assigned Worker.`,
     );
   }
 
-  return resolveEngineerAndAssignment(boundRes.value, slug);
+  return resolveWorkerAndAssignment(boundRes.value, slug);
 }
 
-/** Resolve an assigned Engineer from an active hook or tool agent context. */
+/** Resolve an assigned Worker from an active hook or tool agent context. */
 export async function resolveAssignedAgentFromContext(
   paseo: PaseoApi,
   agent: {
@@ -267,7 +267,7 @@ export async function resolveAssignedAgentFromContext(
     throw knowledgeError("DISABLED", backgroundDisabledMessage);
   }
 
-  let slug = extractAgentEngineerSlug({ metadata: agent.metadata });
+  let slug = extractAgentWorkerSlug({ metadata: agent.metadata });
   let workspaceId = agent.workspaceId;
 
   if (!slug || !workspaceId) {
@@ -278,7 +278,7 @@ export async function resolveAssignedAgentFromContext(
       }
       slug =
         slug ??
-        extractAgentEngineerSlug({
+        extractAgentWorkerSlug({
           labels: refreshed.agent.labels,
           metadata: refreshed.agent.metadata,
         });
@@ -289,7 +289,7 @@ export async function resolveAssignedAgentFromContext(
   if (!slug) {
     throw knowledgeError(
       "UNASSIGNED",
-      "Current session is not running as an Engineer assigned to this project.",
+      "Current session is not running as a Worker assigned to this project.",
     );
   }
   if (!workspaceId) {
@@ -309,7 +309,7 @@ export async function resolveAssignedAgentFromContext(
     );
   }
 
-  return resolveEngineerAndAssignment(bound, slug);
+  return resolveWorkerAndAssignment(bound, slug);
 }
 
 export function mergeProfileOptions(
@@ -384,7 +384,7 @@ export function createCachedJsonStore<T>(
         return structuredClone(data);
       } catch (error) {
         if (!isEnoent(error)) {
-          console.error(`[paseo-engineers] Failed to read "${filePath}":`, error);
+          console.error(`[factory] Failed to read "${filePath}":`, error);
         }
         return empty();
       }
@@ -409,10 +409,10 @@ export function createCachedJsonStore<T>(
 // Validation & Target Resolution
 // ============================================================================
 
-export function validateEngineerSlugStrict(slug: string): string {
+export function validateWorkerSlugStrict(slug: string): string {
   const normalized = slug.trim().toLowerCase();
-  if (!normalized || !ENGINEER_SLUG_REGEX.test(normalized)) {
-    throw knowledgeError("INVALID", `Invalid engineer slug "${slug}".`);
+  if (!normalized || !WORKER_SLUG_REGEX.test(normalized)) {
+    throw knowledgeError("INVALID", `Invalid worker slug "${slug}".`);
   }
   return normalized;
 }
@@ -500,7 +500,7 @@ export function knowledgeFileKey(file: KnowledgeFile): string {
 }
 
 export function canonicalTargetKey(target: KnowledgeTarget): string {
-  const slug = validateEngineerSlugStrict(target.engineerSlug);
+  const slug = validateWorkerSlugStrict(target.workerSlug);
   return target.scope === "project"
     ? `project:${path.resolve(target.projectPath)}:${slug}`
     : `global:${slug}`;
@@ -514,8 +514,8 @@ export interface ResolvedKnowledgeTarget {
   target: KnowledgeTarget;
   targetKey: string;
   rootDir: string;
-  engineer: EngineerConfig | null;
-  assignment: ProjectEngineerAssignment | null;
+  worker: WorkerConfig | null;
+  assignment: ProjectWorkerAssignment | null;
   assigned: boolean;
   memoryEnabled: boolean;
   skillsEnabled: boolean;
@@ -529,47 +529,47 @@ export interface ResolvedKnowledgeTarget {
 export function buildBoundKnowledgeTarget(input: {
   scope: "project";
   projectPath: string;
-  engineerSlug: string;
-  engineer: EngineerConfig | null;
-  assignment: ProjectEngineerAssignment | null;
+  workerSlug: string;
+  worker: WorkerConfig | null;
+  assignment: ProjectWorkerAssignment | null;
   projectRootPath?: string | null;
   projectName?: string | null;
   parseError?: string;
 }): ResolvedKnowledgeTarget;
 export function buildBoundKnowledgeTarget(input: {
   scope: "global";
-  engineerSlug: string;
-  engineer: EngineerConfig | null;
+  workerSlug: string;
+  worker: WorkerConfig | null;
 }): ResolvedKnowledgeTarget;
 export function buildBoundKnowledgeTarget(
   input:
     | {
         scope: "project";
         projectPath: string;
-        engineerSlug: string;
-        engineer: EngineerConfig | null;
-        assignment: ProjectEngineerAssignment | null;
+        workerSlug: string;
+        worker: WorkerConfig | null;
+        assignment: ProjectWorkerAssignment | null;
         projectRootPath?: string | null;
         projectName?: string | null;
         parseError?: string;
       }
     | {
         scope: "global";
-        engineerSlug: string;
-        engineer: EngineerConfig | null;
+        workerSlug: string;
+        worker: WorkerConfig | null;
       },
 ): ResolvedKnowledgeTarget {
-  const slug = validateEngineerSlugStrict(input.engineerSlug);
+  const slug = validateWorkerSlugStrict(input.workerSlug);
   if (input.scope === "global") {
     return {
-      target: { scope: "global", engineerSlug: slug },
+      target: { scope: "global", workerSlug: slug },
       targetKey: `global:${slug}`,
       rootDir: getGlobalKnowledgeRoot(),
-      engineer: input.engineer,
+      worker: input.worker,
       assignment: null,
-      assigned: Boolean(input.engineer),
-      memoryEnabled: Boolean(input.engineer && isGlobalMemoryEnabled(input.engineer)),
-      skillsEnabled: Boolean(input.engineer && isGlobalSkillsEnabled(input.engineer)),
+      assigned: Boolean(input.worker),
+      memoryEnabled: Boolean(input.worker && isGlobalMemoryEnabled(input.worker)),
+      skillsEnabled: Boolean(input.worker && isGlobalSkillsEnabled(input.worker)),
       muteGlobalMemory: false,
       projectRootPath: null,
       projectName: null,
@@ -577,12 +577,12 @@ export function buildBoundKnowledgeTarget(
   }
   const canonicalPath = path.resolve(input.projectPath);
   const assignment = !input.parseError ? input.assignment : null;
-  const assigned = Boolean(input.engineer && assignment && !input.parseError);
+  const assigned = Boolean(input.worker && assignment && !input.parseError);
   return {
-    target: { scope: "project", projectPath: canonicalPath, engineerSlug: slug },
+    target: { scope: "project", projectPath: canonicalPath, workerSlug: slug },
     targetKey: `project:${canonicalPath}:${slug}`,
     rootDir: canonicalPath,
-    engineer: input.engineer,
+    worker: input.worker,
     assignment,
     assigned,
     memoryEnabled: Boolean(assigned && assignment && isProjectMemoryEnabled(assignment)),
@@ -598,11 +598,11 @@ export async function resolveKnowledgeTarget(
   paseo: PaseoApi,
   rawTarget: KnowledgeTarget,
 ): Promise<ResolvedKnowledgeTarget> {
-  const slug = validateEngineerSlugStrict(rawTarget.engineerSlug);
+  const slug = validateWorkerSlugStrict(rawTarget.workerSlug);
 
   if (rawTarget.scope === "global") {
-    const engineer = await getEngineer(slug).catch(() => null);
-    return buildBoundKnowledgeTarget({ scope: "global", engineerSlug: slug, engineer });
+    const worker = await getWorker(slug).catch(() => null);
+    return buildBoundKnowledgeTarget({ scope: "global", workerSlug: slug, worker });
   }
 
   let bound: BoundProjectTarget;
@@ -612,23 +612,23 @@ export async function resolveKnowledgeTarget(
     throw knowledgeError("INVALID", error instanceof Error ? error.message : String(error));
   }
 
-  const [engineer, teamRead] = await Promise.all([
-    getEngineer(slug).catch(() => null),
-    readProjectTeam(bound.projectPath, bound.projectRootPath),
+  const [worker, workforceRead] = await Promise.all([
+    getWorker(slug).catch(() => null),
+    readProjectWorkforce(bound.projectPath, bound.projectRootPath),
   ]);
 
   return buildBoundKnowledgeTarget({
     scope: "project",
     projectPath: bound.projectPath,
-    engineerSlug: slug,
-    engineer,
+    workerSlug: slug,
+    worker,
     assignment:
-      !teamRead.parseError && Object.hasOwn(teamRead.config.engineers, slug)
-        ? teamRead.config.engineers[slug]
+      !workforceRead.parseError && Object.hasOwn(workforceRead.config.workers, slug)
+        ? workforceRead.config.workers[slug]
         : null,
     projectRootPath: bound.projectRootPath,
     projectName: bound.projectName,
-    ...(teamRead.parseError ? { parseError: teamRead.parseError } : {}),
+    ...(workforceRead.parseError ? { parseError: workforceRead.parseError } : {}),
   });
 }
 
@@ -636,11 +636,11 @@ export function getKnowledgeBaseSegments(
   target: KnowledgeTarget,
   category: "memory" | "skills",
 ): string[] {
-  const slug = validateEngineerSlugStrict(target.engineerSlug);
+  const slug = validateWorkerSlugStrict(target.workerSlug);
   if (target.scope === "project") {
     return category === "skills"
-      ? [".paseo", "engineers", slug, "skills"]
-      : [".paseo", "engineers", slug];
+      ? [".paseo-factory", "workers", slug, "skills"]
+      : [".paseo-factory", "workers", slug];
   }
   return category === "skills" ? ["skills", slug] : ["memory", slug];
 }
@@ -1222,7 +1222,7 @@ export async function loadSkillsInScope(
     ids = await listSkillIdsInScope(rootDir, target);
   } catch (error) {
     if (!options?.skipErrors) throw error;
-    console.error(`[paseo-engineers] Failed to list ${options.logLabel ?? target.scope} skills:`, error);
+    console.error(`[factory] Failed to list ${options.logLabel ?? target.scope} skills:`, error);
     return [];
   }
 
@@ -1250,7 +1250,7 @@ export async function loadSkillsInScope(
       } catch (error) {
         if (!options?.skipErrors) throw error;
         console.error(
-          `[paseo-engineers] Skipping unreadable ${options.logLabel ?? target.scope} skill "${id}":`,
+          `[factory] Skipping unreadable ${options.logLabel ?? target.scope} skill "${id}":`,
           error,
         );
         return null;

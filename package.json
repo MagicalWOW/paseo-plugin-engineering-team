@@ -1,30 +1,31 @@
 {
-  "name": "@presswow/paseo-engineers",
-  "version": "1.0.5",
-  "description": "Define reusable specialist Engineers with their own models or Agent Profiles, assign them to projects with persistent memory and skills, and collaborate with them by @mention, guild, or engineers_call across workspaces.",
+  "name": "@presswow/factory",
+  "version": "1.0.0",
+  "description": "Define reusable specialist Workers with their own models or Agent Profiles, assign them to projects with persistent memory and skills, and collaborate with them by @mention, team, or factory_call across workspaces.",
   "keywords": [
     "paseo",
     "paseo-plugin",
     "ai-agents",
-    "engineering-team",
+    "factory",
+    "workforce",
     "agentic-workflows"
   ],
   "engines": {
     "node": ">=20"
   },
-  "homepage": "https://github.com/PressWOW/paseo-plugin-engineering-team#readme",
+  "homepage": "https://github.com/PressWOW/paseo-plugin-factory#readme",
   "bugs": {
-    "url": "https://github.com/PressWOW/paseo-plugin-engineering-team/issues"
+    "url": "https://github.com/PressWOW/paseo-plugin-factory/issues"
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/PressWOW/paseo-plugin-engineering-team.git"
+    "url": "git+https://github.com/PressWOW/paseo-plugin-factory.git"
   },
   "publishConfig": {
     "access": "public"
   },
   "bin": {
-    "paseo-engineers": "scripts/paseo-engineers.mjs"
+    "factory": "scripts/factory.mjs"
   },
   "files": [
     "paseo-plugin.json",
@@ -37,7 +38,7 @@
     "client/",
     "server/",
     "shared/",
-    "scripts/paseo-engineers.mjs",
+    "scripts/factory.mjs",
     "skills/"
   ],
   "scripts": {

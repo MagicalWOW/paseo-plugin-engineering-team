@@ -1,21 +1,21 @@
 import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { runCli } from "../../scripts/paseo-engineers.mjs";
+import { runCli } from "../../scripts/factory.mjs";
 import {
-  ENGINEER_GUILDS_LABEL_KEY,
-  ENGINEER_LABEL_KEY,
-  ENGINEER_METADATA_KEY,
-  ENGINEER_NAME_LABEL_KEY,
+  WORKER_LABEL_KEY,
+  WORKER_METADATA_KEY,
+  WORKER_NAME_LABEL_KEY,
+  WORKER_TEAMS_LABEL_KEY,
   slugify,
 } from "../../shared/types.ts";
-import { invalidateEngineersCache } from "../../server/storage.ts";
+import { invalidateWorkersCache } from "../../server/storage.ts";
 
-export function makeEngineer(overrides = {}) {
+export function makeWorker(overrides = {}) {
   return {
     slug: "frontenddev",
     name: "FrontendDev",
-    guilds: ["UX"],
+    teams: ["UX"],
     goal: "Build UI.",
     jobDescription: "Own frontend.",
     successCriteria: "",
@@ -29,7 +29,7 @@ export function makeEngineer(overrides = {}) {
     thinkingOptionId: "",
     providerOptions: {},
     ...overrides,
-    ...(overrides.guilds ? { guilds: [...overrides.guilds] } : {}),
+    ...(overrides.teams ? { teams: [...overrides.teams] } : {}),
     ...(overrides.providerOptions
       ? { providerOptions: { ...overrides.providerOptions } }
       : {}),
@@ -53,9 +53,9 @@ export function makeWorkspace(overrides = {}) {
 
 export function makeAgent(overrides = {}) {
   const {
-    engineerSlug,
-    engineerName,
-    engineerGuilds,
+    workerSlug,
+    workerName,
+    workerTeams,
     inlineContextInjected,
     labels: inputLabels,
     metadata: inputMetadata,
@@ -65,24 +65,24 @@ export function makeAgent(overrides = {}) {
   const labels = { ...(inputLabels ?? {}) };
   const metadata = { ...(inputMetadata ?? {}) };
 
-  if (engineerSlug) {
-    const slug = slugify(engineerSlug);
-    const name = engineerName ?? rest.title ?? engineerSlug;
-    const guilds = engineerGuilds ? [...engineerGuilds] : [];
-    if (!(ENGINEER_LABEL_KEY in labels)) {
-      labels[ENGINEER_LABEL_KEY] = slug;
+  if (workerSlug) {
+    const slug = slugify(workerSlug);
+    const name = workerName ?? rest.title ?? workerSlug;
+    const teams = workerTeams ? [...workerTeams] : [];
+    if (!(WORKER_LABEL_KEY in labels)) {
+      labels[WORKER_LABEL_KEY] = slug;
     }
-    if (!(ENGINEER_NAME_LABEL_KEY in labels)) {
-      labels[ENGINEER_NAME_LABEL_KEY] = name;
+    if (!(WORKER_NAME_LABEL_KEY in labels)) {
+      labels[WORKER_NAME_LABEL_KEY] = name;
     }
-    if (guilds.length > 0 && !(ENGINEER_GUILDS_LABEL_KEY in labels)) {
-      labels[ENGINEER_GUILDS_LABEL_KEY] = guilds.map((g) => slugify(g)).filter(Boolean).join(",");
+    if (teams.length > 0 && !(WORKER_TEAMS_LABEL_KEY in labels)) {
+      labels[WORKER_TEAMS_LABEL_KEY] = teams.map((g) => slugify(g)).filter(Boolean).join(",");
     }
-    if (!(ENGINEER_METADATA_KEY in metadata)) {
-      metadata[ENGINEER_METADATA_KEY] = {
-        engineerSlug: slug,
-        engineerName: name,
-        guilds,
+    if (!(WORKER_METADATA_KEY in metadata)) {
+      metadata[WORKER_METADATA_KEY] = {
+        workerSlug: slug,
+        workerName: name,
+        teams,
         ...(inlineContextInjected !== undefined ? { inlineContextInjected } : {}),
       };
     }
@@ -91,7 +91,7 @@ export function makeAgent(overrides = {}) {
   return {
     id: "agent_1",
     workspaceId: "ws_demo",
-    title: engineerName ?? "FrontendDev",
+    title: workerName ?? "FrontendDev",
     status: "idle",
     provider: "codex",
     model: "gpt-5.4",
@@ -118,39 +118,39 @@ export function makeHookAgent(overrides = {}) {
   };
 }
 
-export async function createTempEnv(prefix = "paseo-engineers-test-") {
+export async function createTempEnv(prefix = "factory-test-") {
   const rawRoot = await mkdtemp(path.join(tmpdir(), prefix));
   const root = await realpath(rawRoot);
-  const engineersDir = path.join(root, "engineers");
+  const workersDir = path.join(root, "workers");
   const projectDir = path.join(root, "project");
-  await mkdir(engineersDir, { recursive: true });
+  await mkdir(workersDir, { recursive: true });
   await mkdir(projectDir, { recursive: true });
 
-  const prevEnv = process.env.PASEO_ENGINEERS_DIR;
-  const prevDataDir = process.env.PASEO_ENGINEERS_DATA_DIR;
+  const prevEnv = process.env.PASEO_FACTORY_DIR;
+  const prevDataDir = process.env.PASEO_FACTORY_DATA_DIR;
   const dataDir = path.join(root, "plugin-data");
   await mkdir(dataDir, { recursive: true });
-  process.env.PASEO_ENGINEERS_DIR = engineersDir;
-  process.env.PASEO_ENGINEERS_DATA_DIR = dataDir;
-  invalidateEngineersCache();
+  process.env.PASEO_FACTORY_DIR = workersDir;
+  process.env.PASEO_FACTORY_DATA_DIR = dataDir;
+  invalidateWorkersCache();
 
   return {
     root,
-    engineersDir,
+    workersDir,
     projectDir,
     dataDir,
     async cleanup() {
       if (prevEnv === undefined) {
-        delete process.env.PASEO_ENGINEERS_DIR;
+        delete process.env.PASEO_FACTORY_DIR;
       } else {
-        process.env.PASEO_ENGINEERS_DIR = prevEnv;
+        process.env.PASEO_FACTORY_DIR = prevEnv;
       }
       if (prevDataDir === undefined) {
-        delete process.env.PASEO_ENGINEERS_DATA_DIR;
+        delete process.env.PASEO_FACTORY_DATA_DIR;
       } else {
-        process.env.PASEO_ENGINEERS_DATA_DIR = prevDataDir;
+        process.env.PASEO_FACTORY_DATA_DIR = prevDataDir;
       }
-      invalidateEngineersCache();
+      invalidateWorkersCache();
       await rm(root, { recursive: true, force: true });
     },
   };
@@ -178,24 +178,24 @@ export function createDeferred() {
 export async function withIsolatedTempDir(prefix, fn) {
   const root = await realpath(await mkdtemp(path.join(tmpdir(), prefix)));
   const paseoHome = path.join(root, "paseo-home");
-  const engineersDir = path.join(paseoHome, "paseo-engineers", "engineers");
+  const workersDir = path.join(paseoHome, "factory", "workers");
   const projectDir = path.join(root, "project");
   await Promise.all([
-    mkdir(engineersDir, { recursive: true }),
+    mkdir(workersDir, { recursive: true }),
     mkdir(projectDir, { recursive: true }),
   ]);
   try {
-    return await fn({ root, paseoHome, engineersDir, projectDir });
+    return await fn({ root, paseoHome, workersDir, projectDir });
   } finally {
     await rm(root, { recursive: true, force: true });
   }
 }
 
-export function invokeCli(argv, { engineersDir, cwd, env } = {}) {
+export function invokeCli(argv, { workersDir, cwd, env } = {}) {
   let stdout = "";
   let stderr = "";
   const code = runCli(argv, {
-    engineersDir,
+    workersDir,
     cwd,
     env: env ?? {},
     stdout: {

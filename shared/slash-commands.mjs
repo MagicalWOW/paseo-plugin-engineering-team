@@ -1,15 +1,17 @@
 /**
  * Canonical slash-command eligibility rules and reserved command names shared
- * between the Paseo Engineers client runtime and the `paseo-engineers` CLI.
+ * between the Factory client runtime and the `factory` CLI.
  */
 
 export const VALID_SLASH_COMMAND_NAME = /^[a-z][a-z0-9-]*$/;
 
 export const RESERVED_SLASH_COMMANDS = new Set([
-  "engineer",
-  "engineers",
-  "guild",
+  "worker",
+  "workers",
+  "factory",
+  "workforce",
   "team",
+  "teams",
   "help",
   "clear",
   "compact",
@@ -39,7 +41,7 @@ export const RESERVED_SLASH_COMMANDS = new Set([
   "learn",
 ]);
 
-/** Convert an Engineer or guild slug into its Paseo slash command name, or null if ineligible. */
+/** Convert a Worker or Team slug into its Paseo slash command name, or null if ineligible. */
 export function toSlashCommandName(raw) {
   const candidate = String(raw ?? "").toLowerCase().replace(/_/g, "-");
   return VALID_SLASH_COMMAND_NAME.test(candidate) ? candidate : null;

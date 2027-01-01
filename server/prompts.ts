@@ -1,16 +1,16 @@
 import {
   slugify,
-  type EngineerConfig,
-  type GuildSummary,
-  type WorkspaceEngineerEntry,
+  type TeamSummary,
+  type WorkerConfig,
+  type WorkspaceWorkerEntry,
 } from "../shared/types";
 
 export const ATTRIBUTED_MESSAGE_PREFIX = "[Message from ";
-export const INLINE_CONTEXT_PREFIX = "[Engineering Team Context]";
-export const INLINE_CONTEXT_SUFFIX = "[/Engineering Team Context]";
+export const INLINE_CONTEXT_PREFIX = "[Factory Workforce Context]";
+export const INLINE_CONTEXT_SUFFIX = "[/Factory Workforce Context]";
 const SYSTEM_INSTRUCTIONS_OPEN_PREFIX = "<system_instructions";
 const SYSTEM_INSTRUCTIONS_CLOSE_PREFIX = "</system_instructions";
-const CONTEXT_OPEN_REGEX = /\[Engineering Team Context\]|<system_instructions(?:\s[^>]*)?>/g;
+const CONTEXT_OPEN_REGEX = /\[Factory Workforce Context\]|<system_instructions(?:\s[^>]*)?>/g;
 
 function findCloseEnd(text: string, fromIndex: number, isInline: boolean): number {
   if (isInline) {
@@ -28,7 +28,7 @@ function findCloseEnd(text: string, fromIndex: number, isInline: boolean): numbe
 }
 
 /**
- * Remove all embedded `[Engineering Team Context]...[/Engineering Team Context]`
+ * Remove all embedded `[Factory Workforce Context]...[/Factory Workforce Context]`
  * and `<system_instructions>...</system_instructions>` blocks.
  */
 export function stripInlineContextBlocks(text: string): string {
@@ -53,72 +53,72 @@ export function stripInlineContextBlocks(text: string): string {
   return (pos === 0 ? text : out + text.slice(pos)).trim();
 }
 
-function formatGuildLabels(guilds: readonly string[]): string {
-  return guilds.map((guild) => `${guild} (\`@${slugify(guild)}\`)`).join(", ");
+function formatTeamLabels(teams: readonly string[]): string {
+  return teams.map((team) => `${team} (\`@${slugify(team)}\`)`).join(", ");
 }
 
-/** Aggregate guilds and active-agent counts across assigned workspace Engineers. */
-export function aggregateAssignedGuilds(
-  assigned: readonly WorkspaceEngineerEntry[],
-): GuildSummary[] {
-  const guildBuckets = new Map<
+/** Aggregate teams and active-agent counts across assigned workspace Workers. */
+export function aggregateAssignedTeams(
+  assigned: readonly WorkspaceWorkerEntry[],
+): TeamSummary[] {
+  const teamBuckets = new Map<
     string,
-    { name: string; slug: string; engineerSlugs: string[]; activeAgentIds: Set<string> }
+    { name: string; slug: string; workerSlugs: string[]; activeAgentIds: Set<string> }
   >();
 
   for (const entry of assigned) {
-    for (const guildName of entry.engineer.guilds) {
-      const guildSlug = slugify(guildName);
-      if (!guildSlug) continue;
-      let bucket = guildBuckets.get(guildSlug);
+    for (const teamName of entry.worker.teams) {
+      const teamSlug = slugify(teamName);
+      if (!teamSlug) continue;
+      let bucket = teamBuckets.get(teamSlug);
       if (!bucket) {
         bucket = {
-          name: guildName,
-          slug: guildSlug,
-          engineerSlugs: [],
+          name: teamName,
+          slug: teamSlug,
+          workerSlugs: [],
           activeAgentIds: new Set<string>(),
         };
-        guildBuckets.set(guildSlug, bucket);
-      } else if (bucket.engineerSlugs[bucket.engineerSlugs.length - 1] === entry.engineer.slug) {
+        teamBuckets.set(teamSlug, bucket);
+      } else if (bucket.workerSlugs[bucket.workerSlugs.length - 1] === entry.worker.slug) {
         continue;
       }
-      bucket.engineerSlugs.push(entry.engineer.slug);
+      bucket.workerSlugs.push(entry.worker.slug);
       for (const instance of entry.activeInstances) {
         bucket.activeAgentIds.add(instance.agentId);
       }
     }
   }
 
-  return Array.from(guildBuckets.values(), (bucket) => ({
+  return Array.from(teamBuckets.values(), (bucket) => ({
     name: bucket.name,
     slug: bucket.slug,
-    engineerSlugs: bucket.engineerSlugs,
+    workerSlugs: bucket.workerSlugs,
     activeCount: bucket.activeAgentIds.size,
   })).sort((a, b) => a.name.localeCompare(b.name));
 }
 
-export function buildEngineerRolePrompt(engineer: EngineerConfig): string {
+export function buildWorkerRolePrompt(worker: WorkerConfig): string {
   const lines: string[] = [
-    `## Engineer Role: ${engineer.name} (@${engineer.slug})`,
+    `## Worker Role: ${worker.name} (@${worker.slug})`,
     "",
-    "The following Engineer role definition is additive guidance for how you operate in this session. Keep following repository and project instructions alongside it.",
+    "The following Worker role definition is additive guidance for how you operate in this session. Keep following repository and project instructions alongside it.",
     "",
-    "**Project team boundary:** Only collaborate with Engineers who are assigned to the current project (listed in the Project Engineering Team Roster below). If your global role description mentions another role or guild that is not assigned to this project, do not call or wait for them; handle the work yourself or ask the user.",
+    "**Project workforce boundary:** Only collaborate with Workers who are assigned to the current project (listed in the Project Workforce Roster below). If your global role description mentions another role or team that is not assigned to this project, do not call or wait for them; handle the work yourself or ask the user.",
     "",
-    `- **Name**: ${engineer.name}`,
-    `- **Handle**: \`@${engineer.slug}\``,
+    `- **Name**: ${worker.name}`,
+    `- **Handle**: \`@${worker.slug}\``,
   ];
 
-  if (engineer.guilds.length > 0) {
-    lines.push(`- **Guilds**: ${formatGuildLabels(engineer.guilds)}`);
+  if (worker.teams.length > 0) {
+    lines.push(`- **Teams**: ${formatTeamLabels(worker.teams)}`);
   }
 
   const sections: ReadonlyArray<readonly [string, string | undefined]> = [
-    ["Goal", engineer.goal],
-    ["Job Description", engineer.jobDescription],
-    ["Success Criteria", engineer.successCriteria],
-    ["When to Call", engineer.whenToCall],
-    ["What Not to Do", engineer.whatNotToDo],
+    ["Goal", worker.goal],
+    ["Job Description", worker.jobDescription],
+    ["Success Criteria", worker.successCriteria],
+    ["When to Call", worker.whenToCall],
+    ["What Not to Do", worker.whatNotToDo],
   ];
   for (const [heading, content] of sections) {
     const trimmed = content?.trim();
@@ -136,8 +136,8 @@ function summarizeInline(text: string, maxLength = 180): string {
   return `${singleLine.slice(0, maxLength - 3).trimEnd()}...`;
 }
 
-export function buildTeamRosterPrompt(
-  assigned: WorkspaceEngineerEntry[],
+export function buildWorkforceRosterPrompt(
+  assigned: WorkspaceWorkerEntry[],
   selfSlug?: string | null,
   projectName?: string | null,
 ): string {
@@ -146,62 +146,62 @@ export function buildTeamRosterPrompt(
   if (assigned.length === 0) {
     if (!selfSlug) return "";
     return [
-      "## Project Engineering Team Roster",
+      "## Project Workforce Roster",
       "",
-      `No Engineers are assigned to project${projectLabel}. Do not call or delegate to other Engineers; handle tasks directly or ask the user.`,
+      `No Workers are assigned to project${projectLabel}. Do not call or delegate to other Workers; handle tasks directly or ask the user.`,
     ].join("\n");
   }
 
   const lines: string[] = [
-    "## Project Engineering Team Roster",
+    "## Project Workforce Roster",
     "",
-    `**Strict project scope:** Only the Engineers listed below are assigned to project${projectLabel}. You may ONLY work with, call, or message Engineers from this list. Do not call unassigned global Engineers or invent roles that are not assigned to this project.`,
+    `**Strict project scope:** Only the Workers listed below are assigned to project${projectLabel}. You may ONLY work with, call, or message Workers from this list. Do not call unassigned global Workers or invent roles that are not assigned to this project.`,
     "",
-    "### Assigned Engineers",
+    "### Assigned Workers",
   ];
 
-  for (const { engineer } of assigned) {
-    const selfMarker = selfSlug && engineer.slug === selfSlug ? " **(you)**" : "";
-    const guildsText = engineer.guilds.length > 0 ? formatGuildLabels(engineer.guilds) : "none";
+  for (const { worker } of assigned) {
+    const selfMarker = selfSlug && worker.slug === selfSlug ? " **(you)**" : "";
+    const teamsText = worker.teams.length > 0 ? formatTeamLabels(worker.teams) : "none";
     lines.push(
-      `- **${engineer.name}** (\`@${engineer.slug}\`)${selfMarker} - Guilds: ${guildsText}`,
+      `- **${worker.name}** (\`@${worker.slug}\`)${selfMarker} - Teams: ${teamsText}`,
     );
-    if (engineer.goal.trim()) {
-      lines.push(`  - Goal: ${summarizeInline(engineer.goal)}`);
+    if (worker.goal.trim()) {
+      lines.push(`  - Goal: ${summarizeInline(worker.goal)}`);
     }
-    if (engineer.whenToCall.trim()) {
-      lines.push(`  - When to call: ${summarizeInline(engineer.whenToCall)}`);
+    if (worker.whenToCall.trim()) {
+      lines.push(`  - When to call: ${summarizeInline(worker.whenToCall)}`);
     }
   }
 
-  const guilds = aggregateAssignedGuilds(assigned);
-  if (guilds.length > 0) {
-    lines.push("", "### Guilds");
-    for (const guild of guilds) {
+  const teams = aggregateAssignedTeams(assigned);
+  if (teams.length > 0) {
+    lines.push("", "### Teams");
+    for (const team of teams) {
       lines.push(
-        `- **${guild.name}** (\`@${guild.slug}\`): ${guild.engineerSlugs.map((slug) => `@${slug}`).join(", ")}`,
+        `- **${team.name}** (\`@${team.slug}\`): ${team.workerSlugs.map((slug) => `@${slug}`).join(", ")}`,
       );
     }
   }
 
   const isSoloAssigned =
-    Boolean(selfSlug) && assigned.every((entry) => entry.engineer.slug === selfSlug);
+    Boolean(selfSlug) && assigned.every((entry) => entry.worker.slug === selfSlug);
   if (isSoloAssigned) {
     lines.push(
       "",
-      `You are the only Engineer assigned to project${projectLabel}. Do not try to call other Engineers; handle tasks directly or ask the user.`,
+      `You are the only Worker assigned to project${projectLabel}. Do not try to call other Workers; handle tasks directly or ask the user.`,
     );
   } else {
     lines.push(
       "",
-      "### Collaborating with Project Engineers",
-      "- Only call or message Engineers assigned to this project (listed above). Calling an Engineer who is not assigned to this project will be rejected.",
-      "- Use `engineers_list` to check live workspace status, active tabs, and agent IDs for assigned Engineers.",
-      '- Use `engineers_call`, `engineers_message`, and `engineers_message_guild` for team messages. Always send steering messages, never queued messages (including if you use Paseo\'s built-in `send_agent_prompt`): omit `activeTurnBehavior` or set it to `"steer"` (Paseo automatically handles providers that cannot steer). Use `"interrupt"` only when explicitly asked to stop a running turn.',
-      "- Use `engineers_call` to reach an assigned Engineer by `@slug` or name. By default it messages an already-active tab instead of spawning a duplicate; only set `forceNew: true` if you genuinely need a separate parallel tab.",
-      "- Use `engineers_message` to message an active assigned Engineer directly by `@slug`, name, or exact `agentId` (pass `workspaceId` only when explicitly messaging across workspaces).",
-      "- Use `engineers_message_guild` to notify every currently active assigned Engineer in a guild listed above.",
-      "- Use `engineers_get_context` to inspect your full Engineer role definition and this project's assigned team roster.",
+      "### Collaborating with Project Workers",
+      "- Only call or message Workers assigned to this project (listed above). Calling a Worker who is not assigned to this project will be rejected.",
+      "- Use `factory_list` to check live workspace status, active tabs, and agent IDs for assigned Workers.",
+      '- Use `factory_call`, `factory_message`, and `factory_message_team` for workforce messages. Always send steering messages, never queued messages (including if you use Paseo\'s built-in `send_agent_prompt`): omit `activeTurnBehavior` or set it to `"steer"` (Paseo automatically handles providers that cannot steer). Use `"interrupt"` only when explicitly asked to stop a running turn.',
+      "- Use `factory_call` to reach an assigned Worker by `@slug` or name. By default it messages an already-active tab instead of spawning a duplicate; only set `forceNew: true` if you genuinely need a separate parallel tab.",
+      "- Use `factory_message` to message an active assigned Worker directly by `@slug`, name, or exact `agentId` (pass `workspaceId` only when explicitly messaging across workspaces).",
+      "- Use `factory_message_team` to notify every currently active assigned Worker in a team listed above.",
+      "- Use `factory_get_context` to inspect your full Worker role definition and this project's assigned workforce roster.",
     );
   }
 
@@ -213,7 +213,7 @@ export function formatAttributedMessage(input: {
   fromLabel: string;
   fromAgentId?: string | null;
   fromWorkspaceName?: string | null;
-  guildTarget?: string | null;
+  teamTarget?: string | null;
 }): string {
   const metaParts: string[] = [];
   if (input.fromWorkspaceName) metaParts.push(`workspace: ${input.fromWorkspaceName}`);
@@ -222,8 +222,8 @@ export function formatAttributedMessage(input: {
   const headerSuffix = metaParts.length > 0 ? ` (${metaParts.join(", ")})` : "";
   const lines: string[] = [`${ATTRIBUTED_MESSAGE_PREFIX}${input.fromLabel}${headerSuffix}]`];
 
-  if (input.guildTarget) {
-    lines.push(`Guild broadcast: @${slugify(input.guildTarget) || input.guildTarget}`);
+  if (input.teamTarget) {
+    lines.push(`Team broadcast: @${slugify(input.teamTarget) || input.teamTarget}`);
   }
 
   lines.push("", input.message.trim());
@@ -231,7 +231,7 @@ export function formatAttributedMessage(input: {
   if (input.fromAgentId) {
     lines.push(
       "",
-      `If you need to reply or ask follow-up questions, message back with \`engineers_message\` using \`agentId: "${input.fromAgentId}"\` (use the default steering mode; do not queue).`,
+      `If you need to reply or ask follow-up questions, message back with \`factory_message\` using \`agentId: "${input.fromAgentId}"\` (use the default steering mode; do not queue).`,
     );
   }
 
@@ -251,7 +251,7 @@ export function buildAdditiveInitialPrompt(input: {
 
   const headerBlock = [
     INLINE_CONTEXT_PREFIX,
-    "The following Engineering Team context is additive guidance for this session.",
+    "The following Factory Workforce context is additive guidance for this session.",
     "",
     contextSections.join("\n\n"),
     INLINE_CONTEXT_SUFFIX,

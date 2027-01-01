@@ -7,10 +7,10 @@ import {
   isGlobalSkillsEnabled,
   isProjectMemoryEnabled,
   isProjectSkillsEnabled,
-  type EngineerConfig,
   type KnowledgeTarget,
-  type ProjectEngineerAssignment,
-  type WorkspaceEngineerEntry,
+  type ProjectWorkerAssignment,
+  type WorkerConfig,
+  type WorkspaceWorkerEntry,
 } from "../shared/types";
 import { withTargetLock } from "./journal";
 import {
@@ -20,7 +20,7 @@ import {
   assertSafeWalk,
   compareCodeUnits,
   createCachedJsonStore,
-  extractAgentEngineerMetadata,
+  extractAgentWorkerMetadata,
   getGlobalKnowledgeRoot,
   getKnowledgeBaseSegments,
   getKnowledgeFilePath,
@@ -38,11 +38,11 @@ import {
 import { resolveBoundWorkspace } from "./project-binding";
 import {
   buildAdditiveInitialPrompt,
-  buildEngineerRolePrompt,
-  buildTeamRosterPrompt,
+  buildWorkerRolePrompt,
+  buildWorkforceRosterPrompt,
 } from "./prompts";
-import { resolveActiveSkillsForEngineer, type ResolvedActiveSkill } from "./skills";
-import { getEngineer, listEngineers, readProjectTeam } from "./storage";
+import { resolveActiveSkillsForWorker, type ResolvedActiveSkill } from "./skills";
+import { getWorker, listWorkers, readProjectWorkforce } from "./storage";
 
 type PaseoApi = PluginHandlerContext["paseo"];
 
@@ -61,10 +61,10 @@ interface ScopeMemorySnapshot {
   topics: Array<{ id: string; path: string }>;
 }
 
-export interface ResolvedEngineerContext {
-  engineer: EngineerConfig | null;
+export interface ResolvedWorkerContext {
+  worker: WorkerConfig | null;
   assigned: boolean;
-  assignment: ProjectEngineerAssignment | null;
+  assignment: ProjectWorkerAssignment | null;
   projectPath: string | null;
   projectName: string | null;
   rolePrompt: string;
@@ -98,7 +98,7 @@ async function readScopeMemorySnapshot(
   try {
     baseWalk = await assertSafeWalk(rootDir, baseSegments, "read", "dir");
   } catch (error) {
-    console.error(`[paseo-engineers] Failed to inspect ${scope} memory dir:`, error);
+    console.error(`[factory] Failed to inspect ${scope} memory dir:`, error);
   }
 
   let memoryRaw: string | null = null;
@@ -110,11 +110,11 @@ async function readScopeMemorySnapshot(
     const dir = baseWalk.fullPath;
     [memoryRaw, decisionsRaw, archiveExists, topicIds] = await Promise.all([
       readVerifiedLeafTextFile(dir, "memory.md", MAX_MEMORY_FILE_BYTES).catch((error) => {
-        console.error(`[paseo-engineers] Failed to read ${scope} memory.md:`, error);
+        console.error(`[factory] Failed to read ${scope} memory.md:`, error);
         return null;
       }),
       readVerifiedLeafTextFile(dir, "decisions.md", MAX_MEMORY_FILE_BYTES).catch((error) => {
-        console.error(`[paseo-engineers] Failed to read ${scope} decisions.md:`, error);
+        console.error(`[factory] Failed to read ${scope} decisions.md:`, error);
         return null;
       }),
       fs
@@ -127,12 +127,12 @@ async function readScopeMemorySnapshot(
         })
         .catch((error) => {
           if (!isEnoent(error)) {
-            console.error(`[paseo-engineers] Failed to inspect ${scope} decisions-archive.md:`, error);
+            console.error(`[factory] Failed to inspect ${scope} decisions-archive.md:`, error);
           }
           return false;
         }),
       listTopicIdsInScope(rootDir, target).catch((error) => {
-        console.error(`[paseo-engineers] Failed to list ${scope} topic files:`, error);
+        console.error(`[factory] Failed to list ${scope} topic files:`, error);
         return [] as string[];
       }),
     ]);
@@ -200,7 +200,7 @@ function buildKnowledgePrompt(input: {
   const { globalSnapshot, projectSnapshot } = input;
   if (!globalSnapshot && !projectSnapshot) return "";
 
-  const lines: string[] = ["## Engineer Memory & Decisions"];
+  const lines: string[] = ["## Worker Memory & Decisions"];
   if (globalSnapshot && projectSnapshot) {
     lines.push(
       "",
@@ -212,7 +212,7 @@ function buildKnowledgePrompt(input: {
 
   const scopeRule =
     projectSnapshot && globalSnapshot
-      ? "- Default ambiguous memory or decision writes to the **Project** files above. Write to Global files only for genuinely cross-project engineering knowledge."
+      ? "- Default ambiguous memory or decision writes to the **Project** files above. Write to Global files only for genuinely cross-project knowledge."
       : projectSnapshot
         ? "- Write durable project knowledge directly to the **Project** `memory.md` and `decisions.md` paths above. Global memory is disabled or muted for this project; do not write to global memory paths."
         : "- Project memory is disabled for this project. Default ambiguous writes would target Project and must NOT silently spill over into Global; only write to the Global paths above when the user explicitly wants cross-project global memory.";
@@ -238,7 +238,7 @@ function buildSkillsPrompt(input: {
   if (activeSkills.length === 0 && !projectSkillsEnabled && !globalSkillsEnabled) return "";
 
   const lines: string[] = [
-    "## Engineer Skills",
+    "## Worker Skills",
     "",
     "Reusable procedural skills are available for this session (precedence: `project` > `global`). Read a skill's `SKILL.md` before applying it.",
   ];
@@ -262,7 +262,7 @@ function buildSkillsPrompt(input: {
   lines.push(
     "",
     "### Managing Skills",
-    "- Use `engineers_skill_manage` (`list`, `read`, `create`, `patch`, `edit`, `delete`, `write_file`, `remove_file`) to manage skills.",
+    "- Use `factory_skill_manage` (`list`, `read`, `create`, `patch`, `edit`, `delete`, `write_file`, `remove_file`) to manage skills.",
     `- Enabled write scopes: ${writableScopes.join(", ")}.`,
     '- Default ambiguous skill operations to `scope: "project"`. Never spill over into `global` if project skills are disabled.',
   );
@@ -280,10 +280,10 @@ function sortRecordKeys(record: Readonly<Record<string, unknown>>): Record<strin
 
 async function resolveEffectiveProfileForFingerprint(
   paseo: PaseoApi | null | undefined,
-  engineer: EngineerConfig,
+  worker: WorkerConfig,
 ): Promise<Record<string, unknown> | null> {
-  if (!paseo || engineer.modelConfigMode !== "profile") return null;
-  const profileId = engineer.agentProfileId.trim();
+  if (!paseo || worker.modelConfigMode !== "profile") return null;
+  const profileId = worker.agentProfileId.trim();
   if (!profileId) return null;
   try {
     const profile = await resolveAgentProfile(paseo, profileId);
@@ -302,25 +302,25 @@ async function resolveEffectiveProfileForFingerprint(
   }
 }
 
-function canonicalEngineerRolePayload(engineer: EngineerConfig): Record<string, unknown> {
+function canonicalWorkerRolePayload(worker: WorkerConfig): Record<string, unknown> {
   return {
-    slug: engineer.slug,
-    name: engineer.name,
-    guilds: [...engineer.guilds],
-    goal: engineer.goal,
-    jobDescription: engineer.jobDescription,
-    successCriteria: engineer.successCriteria ?? "",
-    whenToCall: engineer.whenToCall,
-    whatNotToDo: engineer.whatNotToDo,
-    modelConfigMode: engineer.modelConfigMode,
-    agentProfileId: engineer.agentProfileId,
-    provider: engineer.provider,
-    model: engineer.model,
-    modeId: engineer.modeId,
-    thinkingOptionId: engineer.thinkingOptionId,
-    providerOptions: sortRecordKeys(engineer.providerOptions),
-    globalMemoryEnabled: isGlobalMemoryEnabled(engineer),
-    globalSkillsEnabled: isGlobalSkillsEnabled(engineer),
+    slug: worker.slug,
+    name: worker.name,
+    teams: [...worker.teams],
+    goal: worker.goal,
+    jobDescription: worker.jobDescription,
+    successCriteria: worker.successCriteria ?? "",
+    whenToCall: worker.whenToCall,
+    whatNotToDo: worker.whatNotToDo,
+    modelConfigMode: worker.modelConfigMode,
+    agentProfileId: worker.agentProfileId,
+    provider: worker.provider,
+    model: worker.model,
+    modeId: worker.modeId,
+    thinkingOptionId: worker.thinkingOptionId,
+    providerOptions: sortRecordKeys(worker.providerOptions),
+    globalMemoryEnabled: isGlobalMemoryEnabled(worker),
+    globalSkillsEnabled: isGlobalSkillsEnabled(worker),
   };
 }
 
@@ -337,41 +337,40 @@ function canonicalScopeMemoryFingerprint(
   };
 }
 
-export interface ResolveEngineerContextInput {
+export interface ResolveWorkerContextInput {
   paseo?: PaseoApi | null;
-  engineer: EngineerConfig | null;
-  assigned: WorkspaceEngineerEntry[];
-  assignment: ProjectEngineerAssignment | null;
+  worker: WorkerConfig | null;
+  assigned: WorkspaceWorkerEntry[];
+  assignment: ProjectWorkerAssignment | null;
   /** Canonical project checkout path (only set when project is verified/bound). */
   projectPath: string | null;
   projectName: string | null;
-  /** True only when `engineer` is verified assigned to this bound project. */
-  isAssignedEngineer: boolean;
+  /** True only when `worker` is verified assigned to this bound project. */
+  isAssignedWorker: boolean;
 }
 
 /**
- * Single canonical context resolver used by `agent.open.before`, `startOrMessageEngineer`,
- * `previewRoleContextRpc`, `engineers_get_context`, and `contextDriftRpc`.
+ * Single canonical context resolver used by `agent.open.before`, `startOrMessageWorker`,
+ * `previewRoleContextRpc`, `factory_get_context`, and `contextDriftRpc`.
  */
-export async function resolveEngineerContext(
-  input: ResolveEngineerContextInput,
-): Promise<ResolvedEngineerContext> {
-  const { paseo, engineer, assigned, assignment, projectPath, projectName, isAssignedEngineer } =
-    input;
+export async function resolveWorkerContext(
+  input: ResolveWorkerContextInput,
+): Promise<ResolvedWorkerContext> {
+  const { paseo, worker, assigned, assignment, projectPath, projectName, isAssignedWorker } = input;
 
-  const verifiedAssigned = Boolean(isAssignedEngineer && engineer && assignment && projectPath);
+  const verifiedAssigned = Boolean(isAssignedWorker && worker && assignment && projectPath);
   const globalMemoryEnabled = Boolean(
     verifiedAssigned &&
-      engineer &&
+      worker &&
       assignment &&
-      isGlobalMemoryEnabled(engineer) &&
+      isGlobalMemoryEnabled(worker) &&
       isGlobalMemoryIncluded(assignment),
   );
   const projectMemoryEnabled = Boolean(
     verifiedAssigned && assignment && isProjectMemoryEnabled(assignment) && projectPath,
   );
   const globalSkillsEnabled = Boolean(
-    verifiedAssigned && engineer && isGlobalSkillsEnabled(engineer),
+    verifiedAssigned && worker && isGlobalSkillsEnabled(worker),
   );
   const projectSkillsEnabled = Boolean(
     verifiedAssigned && assignment && isProjectSkillsEnabled(assignment) && projectPath,
@@ -379,26 +378,26 @@ export async function resolveEngineerContext(
 
   const canonicalProject = projectPath ? path.resolve(projectPath) : null;
   const [globalSnapshot, projectSnapshot, activeSkills, effectiveProfile] = await Promise.all([
-    verifiedAssigned && engineer && globalMemoryEnabled
+    verifiedAssigned && worker && globalMemoryEnabled
       ? readScopeMemorySnapshot("global", getGlobalKnowledgeRoot(), {
           scope: "global",
-          engineerSlug: engineer.slug,
+          workerSlug: worker.slug,
         })
       : Promise.resolve(null),
-    verifiedAssigned && engineer && projectMemoryEnabled && canonicalProject
+    verifiedAssigned && worker && projectMemoryEnabled && canonicalProject
       ? readScopeMemorySnapshot("project", canonicalProject, {
           scope: "project",
           projectPath: canonicalProject,
-          engineerSlug: engineer.slug,
+          workerSlug: worker.slug,
         })
       : Promise.resolve(null),
-    verifiedAssigned && engineer && projectPath
-      ? resolveActiveSkillsForEngineer({ engineer, assignment, projectPath })
+    verifiedAssigned && worker && projectPath
+      ? resolveActiveSkillsForWorker({ worker, assignment, projectPath })
       : Promise.resolve([] as ResolvedActiveSkill[]),
-    engineer ? resolveEffectiveProfileForFingerprint(paseo, engineer) : Promise.resolve(null),
+    worker ? resolveEffectiveProfileForFingerprint(paseo, worker) : Promise.resolve(null),
   ]);
 
-  const rolePrompt = engineer ? buildEngineerRolePrompt(engineer) : "";
+  const rolePrompt = worker ? buildWorkerRolePrompt(worker) : "";
   const knowledgePrompt = verifiedAssigned
     ? buildKnowledgePrompt({ globalSnapshot, projectSnapshot })
     : "";
@@ -406,8 +405,8 @@ export async function resolveEngineerContext(
     ? buildSkillsPrompt({ activeSkills, projectSkillsEnabled, globalSkillsEnabled })
     : "";
   const rosterPrompt =
-    assigned.length > 0 || engineer
-      ? buildTeamRosterPrompt(assigned, engineer?.slug ?? null, projectName)
+    assigned.length > 0 || worker
+      ? buildWorkforceRosterPrompt(assigned, worker?.slug ?? null, projectName)
       : "";
 
   const appendPrompts = [rolePrompt, knowledgePrompt, skillsPrompt, rosterPrompt].filter(
@@ -415,13 +414,13 @@ export async function resolveEngineerContext(
   );
 
   const canonicalRoster = [...assigned]
-    .sort((a, b) => compareCodeUnits(a.engineer.slug, b.engineer.slug))
+    .sort((a, b) => compareCodeUnits(a.worker.slug, b.worker.slug))
     .map((entry) => ({
-      slug: entry.engineer.slug,
-      name: entry.engineer.name,
-      guilds: [...entry.engineer.guilds],
-      goal: entry.engineer.goal,
-      whenToCall: entry.engineer.whenToCall,
+      slug: entry.worker.slug,
+      name: entry.worker.name,
+      teams: [...entry.worker.teams],
+      goal: entry.worker.goal,
+      whenToCall: entry.worker.whenToCall,
     }));
 
   const contextFingerprint = sha256Text(
@@ -429,7 +428,7 @@ export async function resolveEngineerContext(
       version: 1,
       verifiedAssigned,
       projectName: projectName?.trim() || null,
-      engineer: engineer ? canonicalEngineerRolePayload(engineer) : null,
+      worker: worker ? canonicalWorkerRolePayload(worker) : null,
       effectiveProfile,
       assignment:
         verifiedAssigned && assignment
@@ -461,7 +460,7 @@ export async function resolveEngineerContext(
     .join("\n\n");
 
   return {
-    engineer,
+    worker,
     assigned: verifiedAssigned,
     assignment: verifiedAssigned ? assignment : null,
     projectPath: verifiedAssigned ? projectPath : null,
@@ -492,7 +491,7 @@ export async function resolveEngineerContext(
 // ============================================================================
 
 interface StoredAgentFingerprintRecord {
-  engineerSlug: string;
+  workerSlug: string;
   fingerprint: string;
   updatedAt: number;
 }
@@ -512,7 +511,7 @@ const agentFingerprintsStore = createCachedJsonStore<AgentFingerprintsFile>(
       for (const [agentId, rec] of Object.entries(parsed.agents)) {
         if (
           rec &&
-          typeof rec.engineerSlug === "string" &&
+          typeof rec.workerSlug === "string" &&
           typeof rec.fingerprint === "string" &&
           typeof rec.updatedAt === "number"
         ) {
@@ -526,17 +525,17 @@ const agentFingerprintsStore = createCachedJsonStore<AgentFingerprintsFile>(
 
 export async function recordAgentContextFingerprint(
   agentId: string,
-  engineerSlug: string,
+  workerSlug: string,
   fingerprint: string,
 ): Promise<void> {
-  if (!agentId || !engineerSlug || !fingerprint) return;
+  if (!agentId || !workerSlug || !fingerprint) return;
   await withTargetLock(FINGERPRINT_LOCK_KEY, async () => {
     const data = await agentFingerprintsStore.read();
     const existing = data.agents[agentId];
-    if (existing?.fingerprint === fingerprint && existing.engineerSlug === engineerSlug) {
+    if (existing?.fingerprint === fingerprint && existing.workerSlug === workerSlug) {
       return;
     }
-    data.agents[agentId] = { engineerSlug, fingerprint, updatedAt: Date.now() };
+    data.agents[agentId] = { workerSlug, fingerprint, updatedAt: Date.now() };
 
     const entries = Object.entries(data.agents);
     if (entries.length > MAX_TRACKED_AGENT_FINGERPRINTS) {
@@ -572,7 +571,7 @@ export async function getRecordedAgentContextFingerprint(
 export async function checkAgentContextDrift(
   paseo: PaseoApi,
   input: { workspaceId: string; agentId: string },
-): Promise<{ engineerSlug: string | null; stale: boolean }> {
+): Promise<{ workerSlug: string | null; stale: boolean }> {
   const refreshed = await paseo.agents.ref(input.agentId).refresh().catch(() => null);
   const agent = refreshed?.agent ?? null;
   if (
@@ -583,52 +582,54 @@ export async function checkAgentContextDrift(
     !agent.workspaceId ||
     agent.workspaceId !== input.workspaceId
   ) {
-    return { engineerSlug: null, stale: false };
+    return { workerSlug: null, stale: false };
   }
 
-  const meta = extractAgentEngineerMetadata({ labels: agent.labels, metadata: agent.metadata });
-  if (!meta) return { engineerSlug: null, stale: false };
+  const meta = extractAgentWorkerMetadata({ labels: agent.labels, metadata: agent.metadata });
+  if (!meta) return { workerSlug: null, stale: false };
 
   const recorded = await getRecordedAgentContextFingerprint(input.agentId);
   const baselineFingerprint = recorded?.fingerprint ?? meta.contextFingerprint ?? null;
   if (!baselineFingerprint) {
-    return { engineerSlug: meta.engineerSlug, stale: false };
+    return { workerSlug: meta.workerSlug, stale: false };
   }
 
-  const [bound, allEngineers] = await Promise.all([
+  const [bound, allWorkers] = await Promise.all([
     resolveBoundWorkspace(paseo, input.workspaceId).catch(() => null),
-    listEngineers(),
+    listWorkers(),
   ]);
-  const teamRead = bound ? await readProjectTeam(bound.projectPath, bound.projectRootPath) : null;
+  const workforceRead = bound
+    ? await readProjectWorkforce(bound.projectPath, bound.projectRootPath)
+    : null;
 
-  const assignedMap = teamRead && !teamRead.parseError ? teamRead.config.engineers : {};
-  const assigned: WorkspaceEngineerEntry[] = [];
-  for (const eng of allEngineers) {
-    if (!Object.hasOwn(assignedMap, eng.slug)) continue;
-    const asgn = assignedMap[eng.slug];
+  const assignedMap = workforceRead && !workforceRead.parseError ? workforceRead.config.workers : {};
+  const assigned: WorkspaceWorkerEntry[] = [];
+  for (const w of allWorkers) {
+    if (!Object.hasOwn(assignedMap, w.slug)) continue;
+    const asgn = assignedMap[w.slug];
     if (!asgn) continue;
-    assigned.push({ engineer: eng, isDefault: asgn.default === true, activeInstances: [] });
+    assigned.push({ worker: w, isDefault: asgn.default === true, activeInstances: [] });
   }
 
-  const assignment = Object.hasOwn(assignedMap, meta.engineerSlug)
-    ? assignedMap[meta.engineerSlug]
+  const assignment = Object.hasOwn(assignedMap, meta.workerSlug)
+    ? assignedMap[meta.workerSlug]
     : null;
-  const engineer =
-    allEngineers.find((e) => e.slug === meta.engineerSlug) ??
-    (await getEngineer(meta.engineerSlug).catch(() => null));
+  const worker =
+    allWorkers.find((w) => w.slug === meta.workerSlug) ??
+    (await getWorker(meta.workerSlug).catch(() => null));
 
-  const live = await resolveEngineerContext({
+  const live = await resolveWorkerContext({
     paseo,
-    engineer,
+    worker,
     assigned,
     assignment,
     projectPath: bound?.projectPath ?? null,
     projectName: bound?.projectName ?? null,
-    isAssignedEngineer: Boolean(bound && engineer && assignment),
+    isAssignedWorker: Boolean(bound && worker && assignment),
   });
 
   return {
-    engineerSlug: meta.engineerSlug,
+    workerSlug: meta.workerSlug,
     stale: baselineFingerprint !== live.contextFingerprint,
   };
 }

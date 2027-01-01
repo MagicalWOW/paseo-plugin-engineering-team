@@ -16,7 +16,7 @@ export const messages = defineTranslations({
   },
 });
 
-export type TeamTranslator = ReturnType<typeof useTranslation<typeof en>>["t"];
+export type FactoryTranslator = ReturnType<typeof useTranslation<typeof en>>["t"];
 
 const zeroArgCacheByLocale = new Map<string, Map<string, string>>();
 
@@ -30,11 +30,11 @@ function getLocaleZeroArgCache(locale: string): Map<string, string> {
   return cache;
 }
 
-export function useTeamTranslation() {
+export function useFactoryTranslation() {
   const { locale, t } = useTranslation(messages);
-  const cachedT = useMemo<TeamTranslator>(() => {
+  const cachedT = useMemo<FactoryTranslator>(() => {
     const cache = getLocaleZeroArgCache(locale);
-    return ((key: Parameters<TeamTranslator>[0], ...args: unknown[]) => {
+    return ((key: Parameters<FactoryTranslator>[0], ...args: unknown[]) => {
       if (args.length === 0) {
         const hit = cache.get(key);
         if (hit !== undefined) return hit;
@@ -43,7 +43,7 @@ export function useTeamTranslation() {
         return value;
       }
       return (t as (k: string, ...a: unknown[]) => string)(key, ...args);
-    }) as TeamTranslator;
+    }) as FactoryTranslator;
   }, [locale, t]);
   return { locale, t: cachedT };
 }
@@ -69,7 +69,7 @@ function getEnglishFlat(): Map<string, string> {
  * Fallback English translator for pure helper functions called outside React
  * (e.g. unit tests) or mock client contexts without `client.i18n`.
  */
-export const defaultEnglishT: TeamTranslator = ((
+export const defaultEnglishT: FactoryTranslator = ((
   key: string,
   options?: Record<string, unknown>,
 ) => {
@@ -88,16 +88,16 @@ export const defaultEnglishT: TeamTranslator = ((
     (_match, name: string) =>
       options[name] === undefined ? "" : String(options[name]),
   );
-}) as TeamTranslator;
+}) as FactoryTranslator;
 
 export function translateWithI18n(
   i18n: PluginI18n | undefined,
-): TeamTranslator {
+): FactoryTranslator {
   if (!i18n) return defaultEnglishT;
-  return ((key: Parameters<TeamTranslator>[0], ...args: unknown[]) =>
+  return ((key: Parameters<FactoryTranslator>[0], ...args: unknown[]) =>
     (i18n.t as (m: typeof messages, k: string, ...a: unknown[]) => string)(
       messages,
       key,
       ...args,
-    )) as TeamTranslator;
+    )) as FactoryTranslator;
 }

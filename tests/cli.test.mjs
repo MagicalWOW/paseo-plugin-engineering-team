@@ -1,29 +1,66 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdir, readFile, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { describe, test } from "node:test";
 import { promisify } from "node:util";
 import {
   RESERVED_SLASH_COMMANDS as CLI_RESERVED_SLASH_COMMANDS,
   detectGitWorktree,
-  parseEngineerMarkdown,
+  getProjectWorkforceFilePath,
+  getWorkersDir,
+  parseWorkerMarkdown,
   resolveProjectRoot,
-  serializeEngineerMarkdown,
-} from "../scripts/paseo-engineers.mjs";
+  runCli,
+  serializeWorkerMarkdown,
+} from "../scripts/factory.mjs";
 import {
-  EngineerConfigSchema,
-  ProjectTeamConfigSchema,
+  ProjectWorkforceConfigSchema,
   RESERVED_SLASH_COMMANDS as SHARED_RESERVED_SLASH_COMMANDS,
+  WorkerConfigSchema,
 } from "../shared/types.ts";
-import { invokeCli, withIsolatedTempDir } from "./helpers/mock-paseo.mjs";
 
 const execFileAsync = promisify(execFile);
-const CLI_PATH = path.resolve(
-  import.meta.dirname,
-  "../scripts/paseo-engineers.mjs",
-);
+const CLI_PATH = path.resolve(import.meta.dirname, "../scripts/factory.mjs");
+
+async function withIsolatedTempDir(prefix, fn) {
+  const root = await realpath(await mkdtemp(path.join(os.tmpdir(), prefix)));
+  const paseoHome = path.join(root, "paseo-home");
+  const workersDir = path.join(paseoHome, "factory", "workers");
+  const projectDir = path.join(root, "project");
+  await Promise.all([
+    mkdir(workersDir, { recursive: true }),
+    mkdir(projectDir, { recursive: true }),
+  ]);
+  try {
+    return await fn({ root, paseoHome, workersDir, projectDir });
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+}
+
+function invokeCli(argv, { workersDir, cwd, env } = {}) {
+  let stdout = "";
+  let stderr = "";
+  const code = runCli(argv, {
+    workersDir,
+    cwd,
+    env: env ?? {},
+    stdout: {
+      write(chunk) {
+        stdout += String(chunk);
+      },
+    },
+    stderr: {
+      write(chunk) {
+        stderr += String(chunk);
+      },
+    },
+  });
+  return { code, stdout, stderr };
+}
 
 function captureSyncConsoleErrors(fn) {
   const errors = [];
@@ -40,7 +77,6 @@ function captureSyncConsoleErrors(fn) {
 
 function runSubprocessWithStdin(args, { input, env, cwd } = {}) {
   const subEnv = { ...process.env, ...env };
-  delete subEnv.PASEO_ENGINEERS_DATA_DIR;
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [CLI_PATH, ...args], {
       cwd,
@@ -66,21 +102,21 @@ function runSubprocessWithStdin(args, { input, env, cwd } = {}) {
   });
 }
 
-describe("paseo-engineers CLI", { concurrency: true }, () => {
-test("paseo-engineers CLI full CRUD, duplicate, guilds, and project lifecycle (in-process)", async () => {
-  await withIsolatedTempDir("paseo-engineers-cli-crud-", async ({ engineersDir, projectDir }) => {
+describe("factory CLI", { concurrency: true }, () => {
+test("factory CLI full CRUD, duplicate, teams, and project lifecycle (in-process)", async () => {
+  await withIsolatedTempDir("paseo-factory-cli-crud-", async ({ workersDir, projectDir }) => {
     // 1. Empty list
-    const empty = invokeCli(["list", "--json"], { engineersDir });
+    const empty = invokeCli(["list", "--json"], { workersDir });
     assert.equal(empty.code, 0);
     assert.deepEqual(JSON.parse(empty.stdout), []);
 
-    // 2. Create engineer
+    // 2. Create worker
     const createdRes = invokeCli(
       [
         "create",
         "--name",
         "FrontendDev",
-        "--guilds",
+        "--teams",
         "UX, FrontendDev, ux",
         "--goal",
         "Build fast, accessible UI: desktop & mobile",
@@ -102,78 +138,78 @@ test("paseo-engineers CLI full CRUD, duplicate, guilds, and project lifecycle (i
         '{"fast_mode":true,"retries":2}',
         "--json",
       ],
-      { engineersDir },
+      { workersDir },
     );
     assert.equal(createdRes.code, 0);
     const created = JSON.parse(createdRes.stdout);
     assert.equal(created.slug, "frontenddev");
-    assert.deepEqual(created.guilds, ["UX", "FrontendDev"]);
+    assert.deepEqual(created.teams, ["UX", "FrontendDev"]);
     assert.deepEqual(created.providerOptions, { fast_mode: true, retries: 2 });
 
-    const mdRaw = await readFile(path.join(engineersDir, "frontenddev.md"), "utf8");
-    assert.equal(parseEngineerMarkdown(mdRaw, "frontenddev").goal, created.goal);
+    const mdRaw = await readFile(path.join(workersDir, "frontenddev.md"), "utf8");
+    assert.equal(parseWorkerMarkdown(mdRaw, "frontenddev").goal, created.goal);
 
-    // 3. Edit engineer profile toggle and guilds
+    // 3. Edit worker profile toggle and teams
     assert.equal(
-      invokeCli(["edit", "frontenddev", "--add-guild", "QA", "--profile", "prof_fast", "--json"], {
-        engineersDir,
+      invokeCli(["edit", "frontenddev", "--add-team", "QA", "--profile", "prof_fast", "--json"], {
+        workersDir,
       }).code,
       0,
     );
-    const afterProfile = JSON.parse(invokeCli(["show", "frontenddev", "--json"], { engineersDir }).stdout);
+    const afterProfile = JSON.parse(invokeCli(["show", "frontenddev", "--json"], { workersDir }).stdout);
     assert.equal(afterProfile.modelConfigMode, "profile");
     assert.equal(afterProfile.agentProfileId, "prof_fast");
-    assert.deepEqual(afterProfile.guilds, ["UX", "FrontendDev", "QA"]);
+    assert.deepEqual(afterProfile.teams, ["UX", "FrontendDev", "QA"]);
 
     assert.equal(
-      invokeCli(["edit", "frontenddev", "--clear-profile", "--remove-guild", "qa", "--json"], {
-        engineersDir,
+      invokeCli(["edit", "frontenddev", "--clear-profile", "--remove-team", "qa", "--json"], {
+        workersDir,
       }).code,
       0,
     );
-    const afterClear = JSON.parse(invokeCli(["show", "frontenddev", "--json"], { engineersDir }).stdout);
+    const afterClear = JSON.parse(invokeCli(["show", "frontenddev", "--json"], { workersDir }).stdout);
     assert.equal(afterClear.modelConfigMode, "custom");
     assert.equal(afterClear.agentProfileId, "");
-    assert.deepEqual(afterClear.guilds, ["UX", "FrontendDev"]);
+    assert.deepEqual(afterClear.teams, ["UX", "FrontendDev"]);
 
     // 4. Duplicate defaults & named override
-    const dup1 = JSON.parse(invokeCli(["duplicate", "frontenddev", "--json"], { engineersDir }).stdout);
+    const dup1 = JSON.parse(invokeCli(["duplicate", "frontenddev", "--json"], { workersDir }).stdout);
     assert.equal(dup1.slug, "frontenddev-copy");
     assert.equal(dup1.name, "FrontendDev Copy");
-    const dup2 = JSON.parse(invokeCli(["duplicate", "frontenddev", "--json"], { engineersDir }).stdout);
+    const dup2 = JSON.parse(invokeCli(["duplicate", "frontenddev", "--json"], { workersDir }).stdout);
     assert.equal(dup2.slug, "frontenddev-copy-2");
     const dup3 = JSON.parse(
       invokeCli(
-        ["duplicate", "frontenddev", "--name", "MobileDev", "--add-guild", "Mobile", "--goal", "Mobile UI.", "--json"],
-        { engineersDir },
+        ["duplicate", "frontenddev", "--name", "MobileDev", "--add-team", "Mobile", "--goal", "Mobile UI.", "--json"],
+        { workersDir },
       ).stdout,
     );
     assert.equal(dup3.slug, "mobiledev");
-    assert.deepEqual(dup3.guilds, ["UX", "FrontendDev", "Mobile"]);
+    assert.deepEqual(dup3.teams, ["UX", "FrontendDev", "Mobile"]);
 
     // 5. Project assign, --default, set-default, unassign
     const a1 = JSON.parse(
       invokeCli(
         ["project", "assign", "frontenddev", "--project", projectDir, "--default", "--json"],
-        { engineersDir },
+        { workersDir },
       ).stdout,
     );
     assert.equal(a1.default, true);
     assert.equal("instructions" in a1, false);
 
     invokeCli(["project", "assign", "mobiledev", "--project", projectDir, "--default", "--json"], {
-      engineersDir,
+      workersDir,
     });
     const projList1 = JSON.parse(
-      invokeCli(["project", "list", "--project", projectDir, "--json"], { engineersDir }).stdout,
+      invokeCli(["project", "list", "--project", projectDir, "--json"], { workersDir }).stdout,
     );
-    assert.equal(projList1.engineers.find((e) => e.slug === "frontenddev").default, false);
-    assert.equal(projList1.engineers.find((e) => e.slug === "mobiledev").default, true);
+    assert.equal(projList1.workers.find((w) => w.slug === "frontenddev").default, false);
+    assert.equal(projList1.workers.find((w) => w.slug === "mobiledev").default, true);
 
     assert.equal(
       JSON.parse(
         invokeCli(["project", "set-default", "frontenddev", "--project", projectDir, "--json"], {
-          engineersDir,
+          workersDir,
         }).stdout,
       ).defaultSlug,
       "frontenddev",
@@ -181,30 +217,30 @@ test("paseo-engineers CLI full CRUD, duplicate, guilds, and project lifecycle (i
     assert.equal(
       JSON.parse(
         invokeCli(["project", "set-default", "--none", "--project", projectDir, "--json"], {
-          engineersDir,
+          workersDir,
         }).stdout,
       ).defaultSlug,
       null,
     );
 
-    const guilds = JSON.parse(invokeCli(["guilds", "--json"], { engineersDir }).stdout);
-    assert.equal(guilds.length, 3);
+    const teams = JSON.parse(invokeCli(["teams", "--json"], { workersDir }).stdout);
+    assert.equal(teams.length, 3);
 
-    invokeCli(["project", "unassign", "frontenddev", "--project", projectDir, "--json"], { engineersDir });
-    invokeCli(["delete", "frontenddev", "--json"], { engineersDir });
-    assert.equal(existsSync(path.join(engineersDir, "frontenddev.md")), false);
+    invokeCli(["project", "unassign", "frontenddev", "--project", projectDir, "--json"], { workersDir });
+    invokeCli(["delete", "frontenddev", "--json"], { workersDir });
+    assert.equal(existsSync(path.join(workersDir, "frontenddev.md")), false);
   });
 });
 
 test("CLI reports exit code 1 on invalid flags, missing targets, and conflicting options", async () => {
-  await withIsolatedTempDir("paseo-engineers-cli-errors-", async ({ engineersDir, projectDir }) => {
-    invokeCli(["create", "--name", "Alpha", "--provider", "codex"], { engineersDir });
+  await withIsolatedTempDir("paseo-factory-cli-errors-", async ({ workersDir, projectDir }) => {
+    invokeCli(["create", "--name", "Alpha", "--provider", "codex"], { workersDir });
 
     const errorCases = [
       [["unknown-cmd"], /Unknown command/],
       [["list", "--bogus"], /Unknown option/],
       [["list", "--json=yes"], /does not accept a value/],
-      [["list", "--guild"], /requires a value/],
+      [["list", "--team"], /requires a value/],
       [["create"], /Missing required option: --name/],
       [["create", "--name", "Alpha"], /already exists/],
       [["create", "--name", "Bad", "--slug", "INVALID SLUG"], /Invalid slug/],
@@ -218,11 +254,11 @@ test("CLI reports exit code 1 on invalid flags, missing targets, and conflicting
       [["project", "unassign", "alpha", "--project", projectDir], /not assigned/],
       [["project", "set-instructions", "alpha", "--project", projectDir], /Unknown project subcommand/],
       [["project", "set-default", "alpha", "--project", projectDir], /not assigned/],
-      [["project", "set-default", "--none", "alpha", "--project", projectDir], /Usage: paseo-engineers project set-default --none/],
+      [["project", "set-default", "--none", "alpha", "--project", projectDir], /Usage: factory project set-default --none/],
     ];
 
     for (const [argv, pattern] of errorCases) {
-      const res = invokeCli(argv, { engineersDir });
+      const res = invokeCli(argv, { workersDir });
       assert.equal(res.code, 1, `Expected exit 1 for ${argv.join(" ")}`);
       assert.match(res.stderr, /^Error:/);
       assert.match(res.stderr, pattern);
@@ -231,38 +267,38 @@ test("CLI reports exit code 1 on invalid flags, missing targets, and conflicting
 });
 
 test("edit --new-slug renames atomically and rejects collisions without clobbering files", async () => {
-  await withIsolatedTempDir("paseo-engineers-cli-rename-", async ({ engineersDir }) => {
-    invokeCli(["create", "--name", "Alpha", "--provider", "codex"], { engineersDir });
-    invokeCli(["create", "--name", "Beta", "--provider", "codex"], { engineersDir });
+  await withIsolatedTempDir("paseo-factory-cli-rename-", async ({ workersDir }) => {
+    invokeCli(["create", "--name", "Alpha", "--provider", "codex"], { workersDir });
+    invokeCli(["create", "--name", "Beta", "--provider", "codex"], { workersDir });
 
-    const collision = invokeCli(["edit", "alpha", "--new-slug", "beta"], { engineersDir });
+    const collision = invokeCli(["edit", "alpha", "--new-slug", "beta"], { workersDir });
     assert.equal(collision.code, 1);
-    assert.match(collision.stderr, /target engineer already exists/);
-    assert.equal(existsSync(path.join(engineersDir, "alpha.md")), true);
-    assert.equal(existsSync(path.join(engineersDir, "beta.md")), true);
+    assert.match(collision.stderr, /target worker already exists/);
+    assert.equal(existsSync(path.join(workersDir, "alpha.md")), true);
+    assert.equal(existsSync(path.join(workersDir, "beta.md")), true);
 
-    const renamed = invokeCli(["edit", "alpha", "--new-slug", "alpha-v2", "--json"], { engineersDir });
+    const renamed = invokeCli(["edit", "alpha", "--new-slug", "alpha-v2", "--json"], { workersDir });
     assert.equal(renamed.code, 0);
     assert.equal(JSON.parse(renamed.stdout).slug, "alpha-v2");
-    assert.equal(existsSync(path.join(engineersDir, "alpha.md")), false);
-    assert.equal(existsSync(path.join(engineersDir, "alpha-v2.md")), true);
-    assert.equal(invokeCli(["show", "alpha-v2", "--json"], { engineersDir }).code, 0);
+    assert.equal(existsSync(path.join(workersDir, "alpha.md")), false);
+    assert.equal(existsSync(path.join(workersDir, "alpha-v2.md")), true);
+    assert.equal(invokeCli(["show", "alpha-v2", "--json"], { workersDir }).code, 0);
   });
 });
 
 test("profile/custom mode switching, validation, and --unset-option across create, edit, and duplicate", async () => {
-  await withIsolatedTempDir("paseo-engineers-cli-dup-mode-", async ({ engineersDir }) => {
-    // Profile engineer cannot combine --profile with custom model options
+  await withIsolatedTempDir("paseo-factory-cli-dup-mode-", async ({ workersDir }) => {
+    // Profile worker cannot combine --profile with custom model options
     const badCreate = invokeCli(
       ["create", "--name", "BadProfile", "--profile", "prof_1", "--set-option", "fast_mode=true"],
-      { engineersDir },
+      { workersDir },
     );
     assert.equal(badCreate.code, 1);
     assert.match(badCreate.stderr, /Cannot combine --profile with custom model options/);
 
     const createdProfile = invokeCli(
-      ["create", "--name", "ProfileEng", "--profile", "prof_1", "--json"],
-      { engineersDir },
+      ["create", "--name", "ProfileWorker", "--profile", "prof_1", "--json"],
+      { workersDir },
     );
     assert.equal(createdProfile.code, 0, createdProfile.stderr);
     assert.equal(createdProfile.stderr, "");
@@ -270,18 +306,18 @@ test("profile/custom mode switching, validation, and --unset-option across creat
     assert.equal(src.modelConfigMode, "profile");
     assert.equal(src.agentProfileId, "prof_1");
 
-    // Passing custom model fields to a profile-mode engineer without switching mode fails on edit & duplicate
+    // Passing custom model fields to a profile-mode worker without switching mode fails on edit & duplicate
     for (const argv of [
-      ["edit", "profileeng", "--model", "gpt-5"],
-      ["edit", "profileeng", "--mode", "full-access"],
-      ["edit", "profileeng", "--thinking", "high"],
-      ["edit", "profileeng", "--provider-options", '{"fast_mode":true}'],
-      ["edit", "profileeng", "--set-option", "fast_mode=true"],
-      ["edit", "profileeng", "--unset-option", "fast_mode"],
-      ["duplicate", "profileeng", "--slug", "dup-custom-only", "--model", "gpt-5"],
-      ["duplicate", "profileeng", "--slug", "dup-opt-only", "--set-option", "fast_mode=true"],
+      ["edit", "profileworker", "--model", "gpt-5"],
+      ["edit", "profileworker", "--mode", "full-access"],
+      ["edit", "profileworker", "--thinking", "high"],
+      ["edit", "profileworker", "--provider-options", '{"fast_mode":true}'],
+      ["edit", "profileworker", "--set-option", "fast_mode=true"],
+      ["edit", "profileworker", "--unset-option", "fast_mode"],
+      ["duplicate", "profileworker", "--slug", "dup-custom-only", "--model", "gpt-5"],
+      ["duplicate", "profileworker", "--slug", "dup-opt-only", "--set-option", "fast_mode=true"],
     ]) {
-      const res = invokeCli(argv, { engineersDir });
+      const res = invokeCli(argv, { workersDir });
       assert.equal(res.code, 1, `Expected exit 1 for ${argv.join(" ")}`);
       assert.match(res.stderr, /uses profile mode.*ignored in profile mode/i);
     }
@@ -289,12 +325,12 @@ test("profile/custom mode switching, validation, and --unset-option across creat
     // Combining --profile with --provider or --clear-profile fails across create, edit, duplicate
     for (const argv of [
       ["create", "--name", "Mix1", "--profile", "prof_1", "--provider", "codex"],
-      ["edit", "profileeng", "--profile", "prof_2", "--provider", "codex"],
-      ["edit", "profileeng", "--profile", "prof_2", "--clear-profile"],
-      ["duplicate", "profileeng", "--slug", "dup-both", "--profile", "prof_2", "--provider", "codex"],
-      ["duplicate", "profileeng", "--slug", "dup-clear-mix", "--profile", "prof_2", "--clear-profile"],
+      ["edit", "profileworker", "--profile", "prof_2", "--provider", "codex"],
+      ["edit", "profileworker", "--profile", "prof_2", "--clear-profile"],
+      ["duplicate", "profileworker", "--slug", "dup-both", "--profile", "prof_2", "--provider", "codex"],
+      ["duplicate", "profileworker", "--slug", "dup-clear-mix", "--profile", "prof_2", "--clear-profile"],
     ]) {
-      const res = invokeCli(argv, { engineersDir });
+      const res = invokeCli(argv, { workersDir });
       assert.equal(res.code, 1, `Expected exit 1 for ${argv.join(" ")}`);
       assert.match(res.stderr, /Cannot (?:combine --profile|pass both --profile and --clear-profile)/);
     }
@@ -303,12 +339,12 @@ test("profile/custom mode switching, validation, and --unset-option across creat
     for (const argv of [
       ["create", "--name", "EmptyProf", "--profile", ""],
       ["create", "--name", "EmptyProv", "--provider", "   "],
-      ["edit", "profileeng", "--profile", ""],
-      ["edit", "profileeng", "--provider", ""],
-      ["duplicate", "profileeng", "--slug", "dup-empty-prof", "--profile", "  "],
-      ["duplicate", "profileeng", "--slug", "dup-empty-prov", "--provider", ""],
+      ["edit", "profileworker", "--profile", ""],
+      ["edit", "profileworker", "--provider", ""],
+      ["duplicate", "profileworker", "--slug", "dup-empty-prof", "--profile", "  "],
+      ["duplicate", "profileworker", "--slug", "dup-empty-prov", "--provider", ""],
     ]) {
-      const res = invokeCli(argv, { engineersDir });
+      const res = invokeCli(argv, { workersDir });
       assert.equal(res.code, 1, `Expected exit 1 for ${argv.join(" ")}`);
       assert.match(res.stderr, /Option --(?:profile|provider) cannot be empty/);
     }
@@ -317,7 +353,7 @@ test("profile/custom mode switching, validation, and --unset-option across creat
     const customOnly = invokeCli(
       [
         "duplicate",
-        "profileeng",
+        "profileworker",
         "--slug",
         "dup-provider",
         "--provider",
@@ -328,7 +364,7 @@ test("profile/custom mode switching, validation, and --unset-option across creat
         "retries=2",
         "--json",
       ],
-      { engineersDir },
+      { workersDir },
     );
     assert.equal(customOnly.code, 0, customOnly.stderr);
     const customOnlyJson = JSON.parse(customOnly.stdout);
@@ -340,7 +376,7 @@ test("profile/custom mode switching, validation, and --unset-option across creat
     // --profile alone on duplicate switches to profile and clears custom fields from a custom source
     const profileFromCustom = JSON.parse(
       invokeCli(["duplicate", "dup-provider", "--slug", "dup-profile", "--profile", "prof_2", "--json"], {
-        engineersDir,
+        workersDir,
       }).stdout,
     );
     assert.equal(profileFromCustom.modelConfigMode, "profile");
@@ -351,8 +387,8 @@ test("profile/custom mode switching, validation, and --unset-option across creat
 
     // --clear-profile alone switches to custom with cleared agentProfileId and warns about missing provider
     const cleared = invokeCli(
-      ["duplicate", "profileeng", "--slug", "dup-clear", "--clear-profile", "--json"],
-      { engineersDir },
+      ["duplicate", "profileworker", "--slug", "dup-clear", "--clear-profile", "--json"],
+      { workersDir },
     );
     assert.equal(cleared.code, 0);
     assert.match(cleared.stderr, /Warning:.*no profile or provider configured/);
@@ -361,36 +397,36 @@ test("profile/custom mode switching, validation, and --unset-option across creat
     assert.equal(clearedJson.agentProfileId, "");
     assert.equal(clearedJson.provider, "");
 
-    // edit --unset-option & invalid --provider-options / --set-option on custom engineer
+    // edit --unset-option & invalid --provider-options / --set-option on custom worker
     const edited = JSON.parse(
       invokeCli(
         ["edit", "dup-provider", "--unset-option", "retries", "--set-option", "tag=@qa", "--json"],
-        { engineersDir },
+        { workersDir },
       ).stdout,
     );
     assert.deepEqual(edited.providerOptions, { fast_mode: true, tag: "@qa" });
 
-    assert.equal(invokeCli(["edit", "dup-provider", "--provider-options", "{bad"], { engineersDir }).code, 1);
-    assert.equal(invokeCli(["edit", "dup-provider", "--provider-options", "[1]"], { engineersDir }).code, 1);
-    assert.equal(invokeCli(["edit", "dup-provider", "--provider-options", '{"nested":{"a":1}}'], { engineersDir }).code, 1);
-    assert.equal(invokeCli(["edit", "dup-provider", "--set-option", "noequals"], { engineersDir }).code, 1);
-    assert.equal(invokeCli(["edit", "dup-provider", "--set-option", "=val"], { engineersDir }).code, 1);
-    assert.equal(invokeCli(["edit", "dup-provider", "--set-option", "__proto__=1"], { engineersDir }).code, 1);
-    assert.equal(invokeCli(["edit", "dup-provider", "--set-option", "constructor=1"], { engineersDir }).code, 1);
-    assert.equal(invokeCli(["edit", "dup-provider", "--unset-option", ""], { engineersDir }).code, 1);
+    assert.equal(invokeCli(["edit", "dup-provider", "--provider-options", "{bad"], { workersDir }).code, 1);
+    assert.equal(invokeCli(["edit", "dup-provider", "--provider-options", "[1]"], { workersDir }).code, 1);
+    assert.equal(invokeCli(["edit", "dup-provider", "--provider-options", '{"nested":{"a":1}}'], { workersDir }).code, 1);
+    assert.equal(invokeCli(["edit", "dup-provider", "--set-option", "noequals"], { workersDir }).code, 1);
+    assert.equal(invokeCli(["edit", "dup-provider", "--set-option", "=val"], { workersDir }).code, 1);
+    assert.equal(invokeCli(["edit", "dup-provider", "--set-option", "__proto__=1"], { workersDir }).code, 1);
+    assert.equal(invokeCli(["edit", "dup-provider", "--set-option", "constructor=1"], { workersDir }).code, 1);
+    assert.equal(invokeCli(["edit", "dup-provider", "--unset-option", ""], { workersDir }).code, 1);
     assert.equal(
-      invokeCli(["edit", "dup-provider", "--set-option", "k=1", "--unset-option", "k"], { engineersDir }).code,
+      invokeCli(["edit", "dup-provider", "--set-option", "k=1", "--unset-option", "k"], { workersDir }).code,
       1,
     );
 
     // Original file remains uncorrupted
-    const stillGood = JSON.parse(invokeCli(["show", "dup-provider", "--json"], { engineersDir }).stdout);
+    const stillGood = JSON.parse(invokeCli(["show", "dup-provider", "--json"], { workersDir }).stdout);
     assert.deepEqual(stillGood.providerOptions, { fast_mode: true, tag: "@qa" });
   });
 });
 
 test("--set-option preserves literal # characters without YAML comment stripping", async () => {
-  await withIsolatedTempDir("paseo-engineers-cli-hash-opt-", async ({ engineersDir }) => {
+  await withIsolatedTempDir("paseo-factory-cli-hash-opt-", async ({ workersDir }) => {
     const createdRes = invokeCli(
       [
         "create",
@@ -404,7 +440,7 @@ test("--set-option preserves literal # characters without YAML comment stripping
         "note=a #b",
         "--json",
       ],
-      { engineersDir },
+      { workersDir },
     );
     assert.equal(createdRes.code, 0, createdRes.stderr);
     assert.deepEqual(JSON.parse(createdRes.stdout).providerOptions, {
@@ -413,7 +449,7 @@ test("--set-option preserves literal # characters without YAML comment stripping
     });
 
     const shownAfterCreate = JSON.parse(
-      invokeCli(["show", "hashopts", "--json"], { engineersDir }).stdout,
+      invokeCli(["show", "hashopts", "--json"], { workersDir }).stdout,
     );
     assert.deepEqual(shownAfterCreate.providerOptions, {
       note: "a #b",
@@ -422,7 +458,7 @@ test("--set-option preserves literal # characters without YAML comment stripping
 
     const editRes = invokeCli(
       ["edit", "hashopts", "--set-option", "extra=c #d", "--json"],
-      { engineersDir },
+      { workersDir },
     );
     assert.equal(editRes.code, 0, editRes.stderr);
     assert.deepEqual(JSON.parse(editRes.stdout).providerOptions, {
@@ -432,7 +468,7 @@ test("--set-option preserves literal # characters without YAML comment stripping
     });
 
     const shownAfterEdit = JSON.parse(
-      invokeCli(["show", "hashopts", "--json"], { engineersDir }).stdout,
+      invokeCli(["show", "hashopts", "--json"], { workersDir }).stdout,
     );
     assert.deepEqual(shownAfterEdit.providerOptions, {
       extra: "c #d",
@@ -443,7 +479,7 @@ test("--set-option preserves literal # characters without YAML comment stripping
 });
 
 test("--*-file flags normalize CRLF, reject conflicts and missing files, and --allow-missing works", async () => {
-  await withIsolatedTempDir("paseo-engineers-cli-files-", async ({ root, engineersDir, projectDir }) => {
+  await withIsolatedTempDir("paseo-factory-cli-files-", async ({ root, workersDir, projectDir }) => {
     const goalFile = path.join(root, "goal.txt");
     const descFile = path.join(root, "desc.txt");
     const callFile = path.join(root, "call.txt");
@@ -458,7 +494,7 @@ test("--*-file flags normalize CRLF, reject conflicts and missing files, and --a
       [
         "create",
         "--name",
-        "FileEng",
+        "FileWorker",
         "--goal-file",
         goalFile,
         "--job-description-file",
@@ -469,7 +505,7 @@ test("--*-file flags normalize CRLF, reject conflicts and missing files, and --a
         avoidFile,
         "--json",
       ],
-      { engineersDir },
+      { workersDir },
     );
     assert.equal(created.code, 0);
     const parsed = JSON.parse(created.stdout);
@@ -480,18 +516,18 @@ test("--*-file flags normalize CRLF, reject conflicts and missing files, and --a
 
     // Conflict between inline and file flag
     assert.match(
-      invokeCli(["edit", "fileeng", "--goal", "A", "--goal-file", goalFile], { engineersDir }).stderr,
+      invokeCli(["edit", "fileworker", "--goal", "A", "--goal-file", goalFile], { workersDir }).stderr,
       /Cannot pass both --goal and --goal-file/,
     );
     // Missing file
     assert.match(
-      invokeCli(["edit", "fileeng", "--goal-file", path.join(root, "missing.txt")], { engineersDir }).stderr,
+      invokeCli(["edit", "fileworker", "--goal-file", path.join(root, "missing.txt")], { workersDir }).stderr,
       /File not found/,
     );
 
     // --allow-missing check
     assert.equal(
-      invokeCli(["project", "assign", "ghost", "--project", projectDir], { engineersDir }).code,
+      invokeCli(["project", "assign", "ghost", "--project", projectDir], { workersDir }).code,
       1,
     );
     const assignedGhost = invokeCli(
@@ -504,21 +540,34 @@ test("--*-file flags normalize CRLF, reject conflicts and missing files, and --a
         "--allow-missing",
         "--json",
       ],
-      { engineersDir },
+      { workersDir },
     );
     assert.equal(assignedGhost.code, 0);
     assert.equal(JSON.parse(assignedGhost.stdout).exists, false);
 
     const listed = JSON.parse(
-      invokeCli(["project", "list", "--project", projectDir, "--json"], { engineersDir }).stdout,
+      invokeCli(["project", "list", "--project", projectDir, "--json"], { workersDir }).stdout,
     );
-    assert.equal(listed.engineers[0].slug, "ghost");
-    assert.equal(listed.engineers[0].exists, false);
+    assert.equal(listed.workers[0].slug, "ghost");
+    assert.equal(listed.workers[0].exists, false);
   });
 });
 
-test("resolveProjectRoot discovers .git dir and .git worktree file, and malformed JSON blocks all project commands", async () => {
-  await withIsolatedTempDir("paseo-engineers-cli-git-", async ({ root, engineersDir }) => {
+test("getWorkersDir, getProjectWorkforceFilePath, resolveProjectRoot, and malformed JSON guards", async () => {
+  assert.equal(
+    getWorkersDir({ PASEO_FACTORY_DIR: "/tmp/custom-factory-workers" }),
+    path.resolve("/tmp/custom-factory-workers"),
+  );
+  assert.equal(
+    getWorkersDir({ PASEO_HOME: "/tmp/custom-paseo-home" }),
+    path.join(path.resolve("/tmp/custom-paseo-home"), "factory", "workers"),
+  );
+  assert.equal(
+    getWorkersDir({}),
+    path.join(path.resolve(path.join(os.homedir(), ".paseo")), "factory", "workers"),
+  );
+
+  await withIsolatedTempDir("paseo-factory-cli-git-", async ({ root, workersDir }) => {
     const repoDir = path.join(root, "repo-dir");
     const nestedDir = path.join(repoDir, "packages", "app");
     const wtDir = path.join(root, "repo-wt");
@@ -535,19 +584,23 @@ test("resolveProjectRoot discovers .git dir and .git worktree file, and malforme
     assert.equal(resolveProjectRoot(undefined, wtNested), wtDir);
     assert.equal(resolveProjectRoot("./sub", plainDir), path.join(plainDir, "sub"));
     assert.equal(resolveProjectRoot(undefined, plainDir), plainDir);
+    assert.equal(
+      getProjectWorkforceFilePath(repoDir),
+      path.join(repoDir, ".paseo-factory", "config.json"),
+    );
 
     // runCli without --project discovers repoDir from nestedDir
-    invokeCli(["create", "--name", "Alpha", "--provider", "codex"], { engineersDir });
+    invokeCli(["create", "--name", "Alpha", "--provider", "codex"], { workersDir });
     const assignRes = invokeCli(["project", "assign", "alpha", "--json"], {
-      engineersDir,
+      workersDir,
       cwd: nestedDir,
     });
     assert.equal(assignRes.code, 0);
     assert.equal(JSON.parse(assignRes.stdout).projectPath, repoDir);
-    assert.equal(existsSync(path.join(repoDir, ".paseo", "engineers.json")), true);
+    assert.equal(existsSync(path.join(repoDir, ".paseo-factory", "config.json")), true);
 
-    // Malformed .paseo/engineers.json fails across all project subcommands without modifying the file
-    const badFile = path.join(repoDir, ".paseo", "engineers.json");
+    // Malformed .paseo-factory/config.json fails across all project subcommands without modifying the file
+    const badFile = path.join(repoDir, ".paseo-factory", "config.json");
     const badContent = "{ not valid json";
     await writeFile(badFile, badContent, "utf8");
 
@@ -557,7 +610,7 @@ test("resolveProjectRoot discovers .git dir and .git worktree file, and malforme
       ["project", "unassign", "alpha", "--project", repoDir],
       ["project", "set-default", "alpha", "--project", repoDir],
     ]) {
-      const res = invokeCli(argv, { engineersDir });
+      const res = invokeCli(argv, { workersDir });
       assert.equal(res.code, 1, `Expected exit 1 for ${argv.join(" ")}`);
       assert.match(res.stderr, /Failed to parse/);
     }
@@ -569,7 +622,7 @@ test("markdown serializer handles special YAML scalars round-trip", () => {
   const input = {
     slug: "qa-lead",
     name: "QA: Lead #1",
-    guilds: ["QA", "Release: Ops"],
+    teams: ["QA", "Release: Ops"],
     goal: "Catch regressions early.",
     jobDescription: "Write tests.\n\nReview PRs.",
     successCriteria: "",
@@ -583,12 +636,12 @@ test("markdown serializer handles special YAML scalars round-trip", () => {
     thinkingOptionId: "high",
     providerOptions: { fast_mode: true, note: "a: b" },
   };
-  assert.deepEqual(parseEngineerMarkdown(serializeEngineerMarkdown(input), "qa-lead"), input);
+  assert.deepEqual(parseWorkerMarkdown(serializeWorkerMarkdown(input), "qa-lead"), input);
 });
 
 test("subprocess smoke: stdin '-' works for create and edit", async () => {
-  await withIsolatedTempDir("paseo-engineers-cli-sub-ok-", async ({ engineersDir }) => {
-    const subEnv = { PASEO_ENGINEERS_DIR: engineersDir };
+  await withIsolatedTempDir("paseo-factory-cli-sub-ok-", async ({ workersDir }) => {
+    const subEnv = { PASEO_FACTORY_DIR: workersDir };
     const createRes = await runSubprocessWithStdin(
       ["create", "--name", "StdinDev", "--goal-file", "-", "--provider", "codex", "--json"],
       { input: "Piped goal line 1\nPiped goal line 2\n", env: subEnv },
@@ -606,10 +659,10 @@ test("subprocess smoke: stdin '-' works for create and edit", async () => {
 });
 
 test("subprocess smoke: double stdin '-' fails cleanly with exit code 1", async () => {
-  await withIsolatedTempDir("paseo-engineers-cli-sub-err-", async ({ engineersDir }) => {
+  await withIsolatedTempDir("paseo-factory-cli-sub-err-", async ({ workersDir }) => {
     const res = await runSubprocessWithStdin(
       ["create", "--name", "DoubleStdin", "--goal-file", "-", "--job-description-file", "-"],
-      { input: "data\n", env: { PASEO_ENGINEERS_DIR: engineersDir } },
+      { input: "data\n", env: { PASEO_FACTORY_DIR: workersDir } },
     );
     assert.equal(res.code, 1);
     assert.match(res.stderr, /Standard input \(-\) can only be used for one file flag/);
@@ -617,7 +670,7 @@ test("subprocess smoke: double stdin '-' fails cleanly with exit code 1", async 
 });
 
 test("CLI --success-criteria and --success-criteria-file lifecycle across create, show, edit, and duplicate", async () => {
-  await withIsolatedTempDir("paseo-engineers-cli-sc-", async ({ root, engineersDir }) => {
+  await withIsolatedTempDir("paseo-factory-cli-sc-", async ({ root, workersDir }) => {
     const scFile = path.join(root, "sc.txt");
     const scUpdatedFile = path.join(root, "sc-updated.txt");
     const scDupFile = path.join(root, "sc-dup.txt");
@@ -630,7 +683,7 @@ test("CLI --success-criteria and --success-criteria-file lifecycle across create
       [
         "create",
         "--name",
-        "CriteriaEng",
+        "CriteriaWorker",
         "--job-description",
         "Own delivery.",
         "--success-criteria",
@@ -641,11 +694,11 @@ test("CLI --success-criteria and --success-criteria-file lifecycle across create
         "codex",
         "--json",
       ],
-      { engineersDir },
+      { workersDir },
     );
     assert.equal(createdInline.code, 0, createdInline.stderr);
     assert.equal(JSON.parse(createdInline.stdout).successCriteria, "Line 1\nLine 2");
-    const mdInline = await readFile(path.join(engineersDir, "criteriaeng.md"), "utf8");
+    const mdInline = await readFile(path.join(workersDir, "criteriaworker.md"), "utf8");
     assert.match(mdInline, /## Success Criteria\n\nLine 1\nLine 2/);
 
     // 2. create with --success-criteria-file (CRLF normalized)
@@ -653,14 +706,14 @@ test("CLI --success-criteria and --success-criteria-file lifecycle across create
       [
         "create",
         "--name",
-        "CriteriaFileEng",
+        "CriteriaFileWorker",
         "--success-criteria-file",
         scFile,
         "--provider",
         "codex",
         "--json",
       ],
-      { engineersDir },
+      { workersDir },
     );
     assert.equal(createdFromFile.code, 0, createdFromFile.stderr);
     assert.equal(
@@ -669,11 +722,11 @@ test("CLI --success-criteria and --success-criteria-file lifecycle across create
     );
 
     // 3. show --json and human output ordering
-    const shownJson = invokeCli(["show", "criteriaeng", "--json"], { engineersDir });
+    const shownJson = invokeCli(["show", "criteriaworker", "--json"], { workersDir });
     assert.equal(shownJson.code, 0, shownJson.stderr);
     assert.equal(JSON.parse(shownJson.stdout).successCriteria, "Line 1\nLine 2");
 
-    const shownHuman = invokeCli(["show", "criteriaeng"], { engineersDir });
+    const shownHuman = invokeCli(["show", "criteriaworker"], { workersDir });
     assert.equal(shownHuman.code, 0, shownHuman.stderr);
     assert.match(shownHuman.stdout, /Success Criteria:\nLine 1\nLine 2/);
     const jobIdx = shownHuman.stdout.indexOf("Job Description:");
@@ -683,16 +736,16 @@ test("CLI --success-criteria and --success-criteria-file lifecycle across create
 
     // 4. edit omitting --success-criteria preserves existing value
     const editPreserved = invokeCli(
-      ["edit", "criteriaeng", "--goal", "New goal.", "--json"],
-      { engineersDir },
+      ["edit", "criteriaworker", "--goal", "New goal.", "--json"],
+      { workersDir },
     );
     assert.equal(editPreserved.code, 0, editPreserved.stderr);
     assert.equal(JSON.parse(editPreserved.stdout).successCriteria, "Line 1\nLine 2");
 
     // 5. edit with --success-criteria-file updates value
     const editFile = invokeCli(
-      ["edit", "criteriaeng", "--success-criteria-file", scUpdatedFile, "--json"],
-      { engineersDir },
+      ["edit", "criteriaworker", "--success-criteria-file", scUpdatedFile, "--json"],
+      { workersDir },
     );
     assert.equal(editFile.code, 0, editFile.stderr);
     assert.equal(
@@ -702,8 +755,8 @@ test("CLI --success-criteria and --success-criteria-file lifecycle across create
 
     // 6. duplicate preserves, overrides (inline & file), and clears without mutating source
     const dupPreserved = invokeCli(
-      ["duplicate", "criteriaeng", "--slug", "dup-keep", "--json"],
-      { engineersDir },
+      ["duplicate", "criteriaworker", "--slug", "dup-keep", "--json"],
+      { workersDir },
     );
     assert.equal(dupPreserved.code, 0, dupPreserved.stderr);
     assert.equal(
@@ -714,14 +767,14 @@ test("CLI --success-criteria and --success-criteria-file lifecycle across create
     const dupInline = invokeCli(
       [
         "duplicate",
-        "criteriaeng",
+        "criteriaworker",
         "--slug",
         "dup-inline",
         "--success-criteria",
         "Custom copy criteria",
         "--json",
       ],
-      { engineersDir },
+      { workersDir },
     );
     assert.equal(dupInline.code, 0, dupInline.stderr);
     assert.equal(JSON.parse(dupInline.stdout).successCriteria, "Custom copy criteria");
@@ -729,57 +782,57 @@ test("CLI --success-criteria and --success-criteria-file lifecycle across create
     const dupFile = invokeCli(
       [
         "duplicate",
-        "criteriaeng",
+        "criteriaworker",
         "--slug",
         "dup-file",
         "--success-criteria-file",
         scDupFile,
         "--json",
       ],
-      { engineersDir },
+      { workersDir },
     );
     assert.equal(dupFile.code, 0, dupFile.stderr);
     assert.equal(JSON.parse(dupFile.stdout).successCriteria, "Dup file criterion");
 
     const dupCleared = invokeCli(
-      ["duplicate", "criteriaeng", "--slug", "dup-clear", "--success-criteria", "", "--json"],
-      { engineersDir },
+      ["duplicate", "criteriaworker", "--slug", "dup-clear", "--success-criteria", "", "--json"],
+      { workersDir },
     );
     assert.equal(dupCleared.code, 0, dupCleared.stderr);
     assert.equal(JSON.parse(dupCleared.stdout).successCriteria, "");
-    const mdDupCleared = await readFile(path.join(engineersDir, "dup-clear.md"), "utf8");
+    const mdDupCleared = await readFile(path.join(workersDir, "dup-clear.md"), "utf8");
     assert.equal(mdDupCleared.includes("## Success Criteria"), false);
 
     // Source remains untouched
     assert.equal(
-      JSON.parse(invokeCli(["show", "criteriaeng", "--json"], { engineersDir }).stdout).successCriteria,
+      JSON.parse(invokeCli(["show", "criteriaworker", "--json"], { workersDir }).stdout).successCriteria,
       "Updated criterion 1\nUpdated criterion 2",
     );
 
     // 7. edit --success-criteria "" clears and omits section from disk
     const cleared = invokeCli(
-      ["edit", "criteriaeng", "--success-criteria", "", "--json"],
-      { engineersDir },
+      ["edit", "criteriaworker", "--success-criteria", "", "--json"],
+      { workersDir },
     );
     assert.equal(cleared.code, 0, cleared.stderr);
     assert.equal(JSON.parse(cleared.stdout).successCriteria, "");
-    const mdCleared = await readFile(path.join(engineersDir, "criteriaeng.md"), "utf8");
+    const mdCleared = await readFile(path.join(workersDir, "criteriaworker.md"), "utf8");
     assert.equal(mdCleared.includes("## Success Criteria"), false);
-    const showEmptyHuman = invokeCli(["show", "criteriaeng"], { engineersDir });
+    const showEmptyHuman = invokeCli(["show", "criteriaworker"], { workersDir });
     assert.equal(showEmptyHuman.code, 0, showEmptyHuman.stderr);
     assert.match(showEmptyHuman.stdout, /Success Criteria:\n\(empty\)/);
 
     // 8. Error cases
     const conflict = invokeCli(
-      ["edit", "criteriaeng", "--success-criteria", "A", "--success-criteria-file", scFile],
-      { engineersDir },
+      ["edit", "criteriaworker", "--success-criteria", "A", "--success-criteria-file", scFile],
+      { workersDir },
     );
     assert.equal(conflict.code, 1);
     assert.match(conflict.stderr, /Cannot pass both --success-criteria and --success-criteria-file/);
 
     const missingFile = invokeCli(
-      ["edit", "criteriaeng", "--success-criteria-file", path.join(root, "nope.txt")],
-      { engineersDir },
+      ["edit", "criteriaworker", "--success-criteria-file", path.join(root, "nope.txt")],
+      { workersDir },
     );
     assert.equal(missingFile.code, 1);
     assert.match(missingFile.stderr, /File not found for --success-criteria-file/);
@@ -787,8 +840,8 @@ test("CLI --success-criteria and --success-criteria-file lifecycle across create
 });
 
 test("subprocess smoke: stdin '-' works for --success-criteria-file across create, edit, and duplicate, and rejects double stdin", async () => {
-  await withIsolatedTempDir("paseo-engineers-cli-sc-stdin-", async ({ engineersDir }) => {
-    const subEnv = { PASEO_ENGINEERS_DIR: engineersDir };
+  await withIsolatedTempDir("paseo-factory-cli-sc-stdin-", async ({ workersDir }) => {
+    const subEnv = { PASEO_FACTORY_DIR: workersDir };
     const [createRes, doubleStdin] = await Promise.all([
       runSubprocessWithStdin(
         ["create", "--name", "StdinCriteria", "--success-criteria-file", "-", "--provider", "codex", "--json"],
@@ -804,7 +857,7 @@ test("subprocess smoke: stdin '-' works for --success-criteria-file across creat
       JSON.parse(createRes.stdout).successCriteria,
       "Piped criterion 1\nPiped criterion 2",
     );
-    const createdMd = await readFile(path.join(engineersDir, "stdincriteria.md"), "utf8");
+    const createdMd = await readFile(path.join(workersDir, "stdincriteria.md"), "utf8");
     assert.match(createdMd, /## Success Criteria\n\nPiped criterion 1\nPiped criterion 2/);
 
     assert.equal(doubleStdin.code, 1);
@@ -827,19 +880,19 @@ test("subprocess smoke: stdin '-' works for --success-criteria-file across creat
 });
 
 test("CLI global memory/skills flags across create, show, edit, duplicate, and _shared slug rejection", async () => {
-  await withIsolatedTempDir("paseo-engineers-cli-global-flags-", async ({ engineersDir }) => {
+  await withIsolatedTempDir("paseo-factory-cli-global-flags-", async ({ workersDir }) => {
     // 1. Create without flags omits both fields in JSON, disk Markdown, and human show output
     const baseRes = invokeCli(
-      ["create", "--name", "BaseEng", "--provider", "codex", "--json"],
-      { engineersDir },
+      ["create", "--name", "BaseWorker", "--provider", "codex", "--json"],
+      { workersDir },
     );
     assert.equal(baseRes.code, 0, baseRes.stderr);
     const baseJson = JSON.parse(baseRes.stdout);
     assert.equal("globalMemoryEnabled" in baseJson, false);
     assert.equal("globalSkillsEnabled" in baseJson, false);
-    const baseMd = await readFile(path.join(engineersDir, "baseeng.md"), "utf8");
+    const baseMd = await readFile(path.join(workersDir, "baseworker.md"), "utf8");
     assert.doesNotMatch(baseMd, /globalMemoryEnabled|globalSkillsEnabled/);
-    const baseShowHuman = invokeCli(["show", "baseeng"], { engineersDir });
+    const baseShowHuman = invokeCli(["show", "baseworker"], { workersDir });
     assert.equal(baseShowHuman.code, 0);
     assert.doesNotMatch(baseShowHuman.stdout, /^Global:/m);
 
@@ -848,37 +901,37 @@ test("CLI global memory/skills flags across create, show, edit, duplicate, and _
       [
         "create",
         "--name",
-        "FlagEng",
+        "FlagWorker",
         "--provider",
         "codex",
         "--global-memory",
         "--no-global-skills",
         "--json",
       ],
-      { engineersDir },
+      { workersDir },
     );
     assert.equal(flaggedRes.code, 0, flaggedRes.stderr);
     const flagged = JSON.parse(flaggedRes.stdout);
     assert.equal(flagged.globalMemoryEnabled, true);
     assert.equal(flagged.globalSkillsEnabled, false);
-    const flaggedMd = await readFile(path.join(engineersDir, "flageng.md"), "utf8");
+    const flaggedMd = await readFile(path.join(workersDir, "flagworker.md"), "utf8");
     assert.match(flaggedMd, /^globalMemoryEnabled: true$/m);
     assert.match(flaggedMd, /^globalSkillsEnabled: false$/m);
-    const flaggedShowHuman = invokeCli(["show", "flageng"], { engineersDir });
+    const flaggedShowHuman = invokeCli(["show", "flagworker"], { workersDir });
     assert.equal(flaggedShowHuman.code, 0);
     assert.match(flaggedShowHuman.stdout, /Global:\s+memory=on, skills=off/);
 
     // 3. Edit without flags preserves both; edit with opposite flags flips both
     const preserved = JSON.parse(
-      invokeCli(["edit", "flageng", "--goal", "Updated goal", "--json"], { engineersDir }).stdout,
+      invokeCli(["edit", "flagworker", "--goal", "Updated goal", "--json"], { workersDir }).stdout,
     );
     assert.equal(preserved.globalMemoryEnabled, true);
     assert.equal(preserved.globalSkillsEnabled, false);
 
     const flipped = JSON.parse(
       invokeCli(
-        ["edit", "flageng", "--no-global-memory", "--global-skills", "--json"],
-        { engineersDir },
+        ["edit", "flagworker", "--no-global-memory", "--global-skills", "--json"],
+        { workersDir },
       ).stdout,
     );
     assert.equal(flipped.globalMemoryEnabled, false);
@@ -886,7 +939,7 @@ test("CLI global memory/skills flags across create, show, edit, duplicate, and _
 
     // 4. Duplicate inherits by default and overrides without mutating source
     const dupInherit = JSON.parse(
-      invokeCli(["duplicate", "flageng", "--slug", "flag-copy", "--json"], { engineersDir }).stdout,
+      invokeCli(["duplicate", "flagworker", "--slug", "flag-copy", "--json"], { workersDir }).stdout,
     );
     assert.equal(dupInherit.globalMemoryEnabled, false);
     assert.equal(dupInherit.globalSkillsEnabled, true);
@@ -895,20 +948,20 @@ test("CLI global memory/skills flags across create, show, edit, duplicate, and _
       invokeCli(
         [
           "duplicate",
-          "flageng",
+          "flagworker",
           "--slug",
           "flag-override",
           "--global-memory",
           "--no-global-skills",
           "--json",
         ],
-        { engineersDir },
+        { workersDir },
       ).stdout,
     );
     assert.equal(dupOverride.globalMemoryEnabled, true);
     assert.equal(dupOverride.globalSkillsEnabled, false);
     const sourceCheck = JSON.parse(
-      invokeCli(["show", "flageng", "--json"], { engineersDir }).stdout,
+      invokeCli(["show", "flagworker", "--json"], { workersDir }).stdout,
     );
     assert.equal(sourceCheck.globalMemoryEnabled, false);
     assert.equal(sourceCheck.globalSkillsEnabled, true);
@@ -917,34 +970,33 @@ test("CLI global memory/skills flags across create, show, edit, duplicate, and _
     for (const argv of [
       ["create", "--name", "Conflict1", "--global-memory", "--no-global-memory"],
       ["create", "--name", "Conflict2", "--global-skills", "--no-global-skills"],
-      ["edit", "flageng", "--global-memory", "--no-global-memory"],
-      ["edit", "flageng", "--global-skills", "--no-global-skills"],
+      ["edit", "flagworker", "--global-memory", "--no-global-memory"],
+      ["edit", "flagworker", "--global-skills", "--no-global-skills"],
     ]) {
-      const res = invokeCli(argv, { engineersDir });
+      const res = invokeCli(argv, { workersDir });
       assert.equal(res.code, 1, `Expected exit 1 for ${argv.join(" ")}`);
       assert.match(res.stderr, /Cannot pass both/);
     }
 
-    const sharedSlug = invokeCli(["create", "--name", "Shared", "--slug", "_shared"], { engineersDir });
+    const sharedSlug = invokeCli(["create", "--name", "Shared", "--slug", "_shared"], { workersDir });
     assert.equal(sharedSlug.code, 1);
     assert.match(sharedSlug.stderr, /Invalid slug/);
   });
 });
 
-test("CLI project assign/list/set-default preserve project memory/mute/skills flags and drop legacy instructions", async () => {
-  await withIsolatedTempDir("paseo-engineers-cli-proj-flags-", async ({ engineersDir, projectDir }) => {
-    invokeCli(["create", "--name", "Alpha", "--provider", "codex"], { engineersDir });
-    invokeCli(["create", "--name", "Beta", "--provider", "codex"], { engineersDir });
-    const teamFilePath = path.join(projectDir, ".paseo", "engineers.json");
+test("CLI project assign/list/set-default preserve project memory/mute/skills flags and drop unknown fields", async () => {
+  await withIsolatedTempDir("paseo-factory-cli-proj-flags-", async ({ workersDir, projectDir }) => {
+    invokeCli(["create", "--name", "Alpha", "--provider", "codex"], { workersDir });
+    invokeCli(["create", "--name", "Beta", "--provider", "codex"], { workersDir });
+    const configFilePath = path.join(projectDir, ".paseo-factory", "config.json");
 
     // 1. Assign without flags omits all 3 fields
     const betaAssign = JSON.parse(
-      invokeCli(["project", "assign", "beta", "--project", projectDir, "--json"], { engineersDir }).stdout,
+      invokeCli(["project", "assign", "beta", "--project", projectDir, "--json"], { workersDir }).stdout,
     );
     assert.equal("projectMemoryEnabled" in betaAssign, false);
     assert.equal("muteGlobalMemory" in betaAssign, false);
     assert.equal("projectSkillsEnabled" in betaAssign, false);
-    assert.equal("instructions" in betaAssign, false);
 
     // 2. Assign with explicit true and explicit false flags
     const alphaAssign = JSON.parse(
@@ -961,7 +1013,7 @@ test("CLI project assign/list/set-default preserve project memory/mute/skills fl
           "--project-skills",
           "--json",
         ],
-        { engineersDir },
+        { workersDir },
       ).stdout,
     );
     assert.equal(alphaAssign.projectMemoryEnabled, true);
@@ -970,19 +1022,18 @@ test("CLI project assign/list/set-default preserve project memory/mute/skills fl
     assert.equal(alphaAssign.default, true);
 
     const listed = JSON.parse(
-      invokeCli(["project", "list", "--project", projectDir, "--json"], { engineersDir }).stdout,
+      invokeCli(["project", "list", "--project", projectDir, "--json"], { workersDir }).stdout,
     );
-    const alphaListed = listed.engineers.find((e) => e.slug === "alpha");
+    const alphaListed = listed.workers.find((w) => w.slug === "alpha");
     assert.equal(alphaListed.projectMemoryEnabled, true);
     assert.equal(alphaListed.muteGlobalMemory, false);
     assert.equal(alphaListed.projectSkillsEnabled, true);
-    assert.equal("instructions" in alphaListed, false);
 
     // 3. Re-assign without flags preserves all 3 flags and default
     const alphaReassign = JSON.parse(
       invokeCli(
         ["project", "assign", "alpha", "--project", projectDir, "--json"],
-        { engineersDir },
+        { workersDir },
       ).stdout,
     );
     assert.equal(alphaReassign.projectMemoryEnabled, true);
@@ -990,21 +1041,21 @@ test("CLI project assign/list/set-default preserve project memory/mute/skills fl
     assert.equal(alphaReassign.projectSkillsEnabled, true);
     assert.equal(alphaReassign.default, true);
 
-    // 4. Legacy instructions saved in .paseo/engineers.json are silently ignored on read and dropped on next save
+    // 4. Unknown fields saved in .paseo-factory/config.json are ignored on read and dropped on next save
     await writeFile(
-      teamFilePath,
+      configFilePath,
       JSON.stringify(
         {
           version: 1,
-          engineers: {
+          workers: {
             alpha: {
-              instructions: "Legacy rule to ignore and drop",
+              extraField: "Ignored on read and dropped on save",
               default: true,
               projectMemoryEnabled: true,
               muteGlobalMemory: false,
               projectSkillsEnabled: true,
             },
-            beta: { instructions: "Old beta rule" },
+            beta: { extraField: "Old beta note" },
           },
         },
         null,
@@ -1012,38 +1063,38 @@ test("CLI project assign/list/set-default preserve project memory/mute/skills fl
       ) + "\n",
       "utf8",
     );
-    const legacyListRes = invokeCli(["project", "list", "--project", projectDir, "--json"], { engineersDir });
-    assert.equal(legacyListRes.code, 0, legacyListRes.stderr);
-    assert.equal(legacyListRes.stderr, "");
-    const legacyList = JSON.parse(legacyListRes.stdout);
-    assert.equal("instructions" in legacyList.engineers[0], false);
-    assert.equal("instructions" in legacyList.engineers[1], false);
+    const extraListRes = invokeCli(["project", "list", "--project", projectDir, "--json"], { workersDir });
+    assert.equal(extraListRes.code, 0, extraListRes.stderr);
+    assert.equal(extraListRes.stderr, "");
+    const extraList = JSON.parse(extraListRes.stdout);
+    assert.equal("extraField" in extraList.workers[0], false);
+    assert.equal("extraField" in extraList.workers[1], false);
 
-    // 4b. project assign drops legacy instructions from disk while preserving flags
+    // 4b. project assign drops unknown fields from disk while preserving flags
     assert.equal(
-      invokeCli(["project", "assign", "beta", "--project", projectDir, "--project-skills", "--json"], { engineersDir }).code,
+      invokeCli(["project", "assign", "beta", "--project", projectDir, "--project-skills", "--json"], { workersDir }).code,
       0,
     );
-    const diskAfterAssign = JSON.parse(await readFile(teamFilePath, "utf8"));
-    assert.equal("instructions" in diskAfterAssign.engineers.alpha, false);
-    assert.equal("instructions" in diskAfterAssign.engineers.beta, false);
-    assert.equal(diskAfterAssign.engineers.beta.projectSkillsEnabled, true);
+    const diskAfterAssign = JSON.parse(await readFile(configFilePath, "utf8"));
+    assert.equal("extraField" in diskAfterAssign.workers.alpha, false);
+    assert.equal("extraField" in diskAfterAssign.workers.beta, false);
+    assert.equal(diskAfterAssign.workers.beta.projectSkillsEnabled, true);
 
-    // Restore legacy instructions to verify set-default also drops them
+    // Restore unknown fields to verify set-default also drops them
     await writeFile(
-      teamFilePath,
+      configFilePath,
       JSON.stringify(
         {
           version: 1,
-          engineers: {
+          workers: {
             alpha: {
-              instructions: "Legacy rule to ignore and drop",
+              extraField: "Ignored on read and dropped on save",
               default: true,
               projectMemoryEnabled: true,
               muteGlobalMemory: false,
               projectSkillsEnabled: true,
             },
-            beta: { instructions: "Old beta rule" },
+            beta: { extraField: "Old beta note" },
           },
         },
         null,
@@ -1052,29 +1103,29 @@ test("CLI project assign/list/set-default preserve project memory/mute/skills fl
       "utf8",
     );
 
-    // 5. set-default <other> and set-default --none preserve all 3 flags and drop legacy instructions
+    // 5. set-default <other> and set-default --none preserve all 3 flags and drop unknown fields
     assert.equal(
-      invokeCli(["project", "set-default", "beta", "--project", projectDir, "--json"], { engineersDir }).code,
+      invokeCli(["project", "set-default", "beta", "--project", projectDir, "--json"], { workersDir }).code,
       0,
     );
-    const diskAfterOther = JSON.parse(await readFile(teamFilePath, "utf8"));
-    assert.equal(diskAfterOther.engineers.beta.default, true);
-    assert.equal("instructions" in diskAfterOther.engineers.beta, false);
-    assert.equal("instructions" in diskAfterOther.engineers.alpha, false);
-    assert.equal(diskAfterOther.engineers.alpha.default, undefined);
-    assert.equal(diskAfterOther.engineers.alpha.projectMemoryEnabled, true);
-    assert.equal(diskAfterOther.engineers.alpha.muteGlobalMemory, false);
-    assert.equal(diskAfterOther.engineers.alpha.projectSkillsEnabled, true);
+    const diskAfterOther = JSON.parse(await readFile(configFilePath, "utf8"));
+    assert.equal(diskAfterOther.workers.beta.default, true);
+    assert.equal("extraField" in diskAfterOther.workers.beta, false);
+    assert.equal("extraField" in diskAfterOther.workers.alpha, false);
+    assert.equal(diskAfterOther.workers.alpha.default, undefined);
+    assert.equal(diskAfterOther.workers.alpha.projectMemoryEnabled, true);
+    assert.equal(diskAfterOther.workers.alpha.muteGlobalMemory, false);
+    assert.equal(diskAfterOther.workers.alpha.projectSkillsEnabled, true);
 
     assert.equal(
-      invokeCli(["project", "set-default", "--none", "--project", projectDir, "--json"], { engineersDir }).code,
+      invokeCli(["project", "set-default", "--none", "--project", projectDir, "--json"], { workersDir }).code,
       0,
     );
-    const diskAfterNone = JSON.parse(await readFile(teamFilePath, "utf8"));
-    assert.equal(diskAfterNone.engineers.beta.default, undefined);
-    assert.equal(diskAfterNone.engineers.alpha.projectMemoryEnabled, true);
-    assert.equal(diskAfterNone.engineers.alpha.muteGlobalMemory, false);
-    assert.equal(diskAfterNone.engineers.alpha.projectSkillsEnabled, true);
+    const diskAfterNone = JSON.parse(await readFile(configFilePath, "utf8"));
+    assert.equal(diskAfterNone.workers.beta.default, undefined);
+    assert.equal(diskAfterNone.workers.alpha.projectMemoryEnabled, true);
+    assert.equal(diskAfterNone.workers.alpha.muteGlobalMemory, false);
+    assert.equal(diskAfterNone.workers.alpha.projectSkillsEnabled, true);
 
     // 6. Conflicting project flags exit 1
     for (const argv of [
@@ -1082,7 +1133,7 @@ test("CLI project assign/list/set-default preserve project memory/mute/skills fl
       ["project", "assign", "alpha", "--project", projectDir, "--mute-global-memory", "--no-mute-global-memory"],
       ["project", "assign", "alpha", "--project", projectDir, "--project-skills", "--no-project-skills"],
     ]) {
-      const res = invokeCli(argv, { engineersDir });
+      const res = invokeCli(argv, { workersDir });
       assert.equal(res.code, 1, `Expected exit 1 for ${argv.join(" ")}`);
       assert.match(res.stderr, /Cannot pass both/);
     }
@@ -1091,32 +1142,41 @@ test("CLI project assign/list/set-default preserve project memory/mute/skills fl
 
 test("CLI reserved slash commands share canonical source and warn on non-shortcut slugs, unconfigured creates, and provider swaps", async () => {
   assert.equal(CLI_RESERVED_SLASH_COMMANDS, SHARED_RESERVED_SLASH_COMMANDS);
+  for (const cmd of ["worker", "workers", "factory", "workforce", "team", "teams"]) {
+    assert.equal(CLI_RESERVED_SLASH_COMMANDS.has(cmd), true, `Expected /${cmd} to be reserved`);
+  }
+  for (const removed of ["engineer", "engineers", "guild", "guilds"]) {
+    assert.equal(CLI_RESERVED_SLASH_COMMANDS.has(removed), false, `Expected /${removed} not to be reserved`);
+  }
 
-  await withIsolatedTempDir("paseo-engineers-cli-warnings-", async ({ engineersDir }) => {
+  await withIsolatedTempDir("paseo-factory-cli-warnings-", async ({ workersDir }) => {
     // Creating without --profile or --provider succeeds with a clear stderr warning and shows (unset)
-    const unconfigured = invokeCli(["create", "--name", "DraftEng", "--json"], { engineersDir });
+    const unconfigured = invokeCli(["create", "--name", "DraftWorker", "--json"], { workersDir });
     assert.equal(unconfigured.code, 0);
     assert.match(unconfigured.stderr, /Warning:/);
     assert.match(unconfigured.stderr, /profile|provider/i);
-    assert.equal(JSON.parse(unconfigured.stdout).slug, "drafteng");
+    assert.equal(JSON.parse(unconfigured.stdout).slug, "draftworker");
 
-    const showUnconfigured = invokeCli(["show", "drafteng"], { engineersDir });
+    const showUnconfigured = invokeCli(["show", "draftworker"], { workersDir });
     assert.equal(showUnconfigured.code, 0);
     assert.match(showUnconfigured.stdout, /Config:\s+\(unset\)/);
 
-    const listUnconfigured = invokeCli(["list"], { engineersDir });
+    const listUnconfigured = invokeCli(["list"], { workersDir });
     assert.equal(listUnconfigured.code, 0);
     assert.match(listUnconfigured.stdout, /\(unset\)/);
     assert.doesNotMatch(listUnconfigured.stdout, /\(default\)/);
 
-    // Reserved slash command slugs (both built-in and plugin-owned) warn on create while keeping JSON stdout valid
+    // Reserved slash command slugs (both built-in and Factory-owned) warn on create while keeping JSON stdout valid
     for (const [name, expectedSlug] of [
       ["Plan", "plan"],
       ["Dream", "dream"],
+      ["Worker", "worker"],
+      ["Factory", "factory"],
+      ["Team", "team"],
     ]) {
       const reservedCreate = invokeCli(
         ["create", "--name", name, "--provider", "codex", "--json"],
-        { engineersDir },
+        { workersDir },
       );
       assert.equal(reservedCreate.code, 0);
       assert.equal(JSON.parse(reservedCreate.stdout).slug, expectedSlug);
@@ -1127,7 +1187,7 @@ test("CLI reserved slash commands share canonical source and warn on non-shortcu
     // Digit-prefixed slug warns on create
     const digitCreate = invokeCli(
       ["create", "--name", "2nd Reviewer", "--provider", "codex", "--json"],
-      { engineersDir },
+      { workersDir },
     );
     assert.equal(digitCreate.code, 0);
     assert.equal(JSON.parse(digitCreate.stdout).slug, "2nd-reviewer");
@@ -1137,7 +1197,7 @@ test("CLI reserved slash commands share canonical source and warn on non-shortcu
     // Normal slug with provider emits no warnings
     const normal = invokeCli(
       ["create", "--name", "Backend Dev", "--provider", "codex", "--model", "gpt-5.4", "--json"],
-      { engineersDir },
+      { workersDir },
     );
     assert.equal(normal.code, 0);
     assert.equal(normal.stderr, "");
@@ -1145,25 +1205,25 @@ test("CLI reserved slash commands share canonical source and warn on non-shortcu
     // Duplicate to reserved/digit slug warns
     const dupReserved = invokeCli(
       ["duplicate", "backend-dev", "--slug", "review", "--json"],
-      { engineersDir },
+      { workersDir },
     );
     assert.equal(dupReserved.code, 0);
     assert.match(dupReserved.stderr, /Warning:/);
     assert.match(dupReserved.stderr, /reserved/i);
 
-    // Rename to digit slug warns about non-shortcut AND project team files
+    // Rename to digit slug warns about non-shortcut AND project workforce files
     const renameDigit = invokeCli(
       ["edit", "review", "--new-slug", "3d-ops", "--json"],
-      { engineersDir },
+      { workersDir },
     );
     assert.equal(renameDigit.code, 0);
     assert.match(renameDigit.stderr, /Warning:.*digit/i);
-    assert.match(renameDigit.stderr, /Warning:.*\.paseo\/engineers\.json/);
+    assert.match(renameDigit.stderr, /Warning:.*\.paseo-factory\/config\.json/);
 
     // Changing provider while keeping old model warns on both edit and duplicate unless --model is passed
     const swapWarn = invokeCli(
       ["edit", "backend-dev", "--provider", "claude", "--json"],
-      { engineersDir },
+      { workersDir },
     );
     assert.equal(swapWarn.code, 0);
     assert.equal(JSON.parse(swapWarn.stdout).provider, "claude");
@@ -1173,7 +1233,7 @@ test("CLI reserved slash commands share canonical source and warn on non-shortcu
 
     const dupSwapWarn = invokeCli(
       ["duplicate", "backend-dev", "--slug", "backend-swap", "--provider", "codex", "--json"],
-      { engineersDir },
+      { workersDir },
     );
     assert.equal(dupSwapWarn.code, 0);
     assert.equal(JSON.parse(dupSwapWarn.stdout).provider, "codex");
@@ -1183,7 +1243,7 @@ test("CLI reserved slash commands share canonical source and warn on non-shortcu
 
     const swapClean = invokeCli(
       ["edit", "backend-dev", "--provider", "codex", "--model", "", "--json"],
-      { engineersDir },
+      { workersDir },
     );
     assert.equal(swapClean.code, 0);
     assert.equal(swapClean.stderr, "");
@@ -1191,9 +1251,9 @@ test("CLI reserved slash commands share canonical source and warn on non-shortcu
   });
 });
 
-test("CLI rejects empty identifiers, no-op edit, bad guild/option combos, and handles duplicate partial inputs cleanly", async () => {
-  await withIsolatedTempDir("paseo-engineers-cli-strict-", async ({ engineersDir }) => {
-    invokeCli(["create", "--name", "Alpha", "--provider", "codex", "--guilds", "Core"], { engineersDir });
+test("CLI rejects empty identifiers, no-op edit, bad team/option combos, and handles duplicate partial inputs cleanly", async () => {
+  await withIsolatedTempDir("paseo-factory-cli-strict-", async ({ workersDir }) => {
+    invokeCli(["create", "--name", "Alpha", "--provider", "codex", "--teams", "Core"], { workersDir });
 
     const errorCases = [
       [["create", "--name", ""], /Option --name cannot be empty/],
@@ -1205,39 +1265,39 @@ test("CLI rejects empty identifiers, no-op edit, bad guild/option combos, and ha
       [["edit", "alpha", "--new-slug", ""], /Invalid new-slug/],
       [["edit", "alpha", "--new-slug", "   "], /Invalid new-slug/],
       [["edit", "alpha", "--name", ""], /Option --name cannot be empty/],
-      [["edit", "alpha", "--add-guild", ""], /Option --add-guild cannot be empty/],
-      [["edit", "alpha", "--remove-guild", "  "], /Option --remove-guild cannot be empty/],
-      [["edit", "alpha", "--add-guild", "QA", "--remove-guild", "qa"], /Cannot pass both --add-guild and --remove-guild/],
+      [["edit", "alpha", "--add-team", ""], /Option --add-team cannot be empty/],
+      [["edit", "alpha", "--remove-team", "  "], /Option --remove-team cannot be empty/],
+      [["edit", "alpha", "--add-team", "QA", "--remove-team", "qa"], /Cannot pass both --add-team and --remove-team/],
       [["duplicate", "alpha", "--name", ""], /Option --name cannot be empty/],
       [["duplicate", "alpha", "--name", "   "], /Option --name cannot be empty/],
       [["duplicate", "alpha", "--slug", "beta", "--name", ""], /Option --name cannot be empty/],
       [["duplicate", "alpha", "--slug", ""], /Invalid slug/],
       [["duplicate", "alpha", "--name", "!!!"], /Could not derive a valid slug/],
       [["duplicate", "alpha", "--name", "Alpha"], /already exists/],
-      [["list", "--guild", ""], /Invalid --guild filter/],
-      [["list", "--guild", "   "], /Invalid --guild filter/],
+      [["list", "--team", ""], /Invalid --team filter/],
+      [["list", "--team", "   "], /Invalid --team filter/],
       [["help", "root"], /Unknown command "root"/],
       [["project", "help", "bogus"], /Unknown project subcommand "bogus"/],
     ];
 
     for (const [argv, pattern] of errorCases) {
-      const res = invokeCli(argv, { engineersDir });
+      const res = invokeCli(argv, { workersDir });
       assert.equal(res.code, 1, `Expected exit 1 for ${argv.join(" ")}`);
       assert.match(res.stderr, pattern, `Unexpected stderr for ${argv.join(" ")}: ${res.stderr}`);
     }
 
     // Duplicate partial inputs: --name only, --slug only, neither
-    const nameOnly = invokeCli(["duplicate", "alpha", "--name", "Beta Team", "--json"], { engineersDir });
+    const nameOnly = invokeCli(["duplicate", "alpha", "--name", "Beta Team", "--json"], { workersDir });
     assert.equal(nameOnly.code, 0, nameOnly.stderr);
     assert.equal(JSON.parse(nameOnly.stdout).slug, "beta-team");
     assert.equal(JSON.parse(nameOnly.stdout).name, "Beta Team");
 
-    const slugOnly = invokeCli(["duplicate", "alpha", "--slug", "alpha-alt", "--json"], { engineersDir });
+    const slugOnly = invokeCli(["duplicate", "alpha", "--slug", "alpha-alt", "--json"], { workersDir });
     assert.equal(slugOnly.code, 0, slugOnly.stderr);
     assert.equal(JSON.parse(slugOnly.stdout).slug, "alpha-alt");
     assert.equal(JSON.parse(slugOnly.stdout).name, "Alpha Copy");
 
-    const neither = invokeCli(["duplicate", "alpha", "--json"], { engineersDir });
+    const neither = invokeCli(["duplicate", "alpha", "--json"], { workersDir });
     assert.equal(neither.code, 0, neither.stderr);
     assert.equal(JSON.parse(neither.stdout).slug, "alpha-copy");
     assert.equal(JSON.parse(neither.stdout).name, "Alpha Copy");
@@ -1245,10 +1305,10 @@ test("CLI rejects empty identifiers, no-op edit, bad guild/option combos, and ha
 });
 
 test("CLI warns on rename/delete/unassign when knowledge directories are left behind", async () => {
-  await withIsolatedTempDir("paseo-engineers-cli-orphan-warn-", async ({ engineersDir, projectDir }) => {
-    const globalRoot = path.dirname(engineersDir);
-    invokeCli(["create", "--name", "Alpha", "--provider", "codex"], { engineersDir });
-    invokeCli(["create", "--name", "Clean", "--provider", "codex"], { engineersDir });
+  await withIsolatedTempDir("paseo-factory-cli-orphan-warn-", async ({ workersDir, projectDir }) => {
+    const globalRoot = path.dirname(workersDir);
+    invokeCli(["create", "--name", "Alpha", "--provider", "codex"], { workersDir });
+    invokeCli(["create", "--name", "Clean", "--provider", "codex"], { workersDir });
 
     const memDir = path.join(globalRoot, "memory", "alpha");
     const skillsDir = path.join(globalRoot, "skills", "alpha");
@@ -1256,15 +1316,15 @@ test("CLI warns on rename/delete/unassign when knowledge directories are left be
     await mkdir(skillsDir, { recursive: true });
 
     // Same-slug rename is a safe no-op: does not delete the file or emit rename/orphan warnings
-    const sameSlug = invokeCli(["edit", "alpha", "--new-slug", "alpha", "--json"], { engineersDir });
+    const sameSlug = invokeCli(["edit", "alpha", "--new-slug", "alpha", "--json"], { workersDir });
     assert.equal(sameSlug.code, 0, sameSlug.stderr);
     assert.equal(sameSlug.stderr, "");
-    assert.equal(existsSync(path.join(engineersDir, "alpha.md")), true);
+    assert.equal(existsSync(path.join(workersDir, "alpha.md")), true);
 
     // Rename warns about project files AND existing global memory/skills directories (leaving dirs intact)
-    const renamed = invokeCli(["edit", "alpha", "--new-slug", "alpha-v2", "--json"], { engineersDir });
+    const renamed = invokeCli(["edit", "alpha", "--new-slug", "alpha-v2", "--json"], { workersDir });
     assert.equal(renamed.code, 0);
-    assert.match(renamed.stderr, /Warning:.*\.paseo\/engineers\.json/);
+    assert.match(renamed.stderr, /Warning:.*\.paseo-factory\/config\.json/);
     assert.ok(renamed.stderr.includes(memDir));
     assert.ok(renamed.stderr.includes(skillsDir));
     assert.equal(existsSync(memDir), true);
@@ -1273,27 +1333,27 @@ test("CLI warns on rename/delete/unassign when knowledge directories are left be
     // Delete with existing global memory dir warns and leaves directory intact
     const v2MemDir = path.join(globalRoot, "memory", "alpha-v2");
     await mkdir(v2MemDir, { recursive: true });
-    const delWarn = invokeCli(["delete", "alpha-v2", "--json"], { engineersDir });
+    const delWarn = invokeCli(["delete", "alpha-v2", "--json"], { workersDir });
     assert.equal(delWarn.code, 0);
     assert.match(delWarn.stderr, /Warning:/);
     assert.ok(delWarn.stderr.includes(v2MemDir));
     assert.equal(existsSync(v2MemDir), true);
 
     // Delete without any global knowledge dirs emits no warning
-    const delClean = invokeCli(["delete", "clean", "--json"], { engineersDir });
+    const delClean = invokeCli(["delete", "clean", "--json"], { workersDir });
     assert.equal(delClean.code, 0);
     assert.equal(delClean.stderr, "");
 
     // project unassign warns when per-project knowledge directory exists (and leaves it intact); silent when absent
-    invokeCli(["create", "--name", "Gamma", "--provider", "codex"], { engineersDir });
-    invokeCli(["create", "--name", "Delta", "--provider", "codex"], { engineersDir });
-    invokeCli(["project", "assign", "gamma", "--project", projectDir], { engineersDir });
-    invokeCli(["project", "assign", "delta", "--project", projectDir], { engineersDir });
-    const projKnowDir = path.join(projectDir, ".paseo", "engineers", "gamma");
+    invokeCli(["create", "--name", "Gamma", "--provider", "codex"], { workersDir });
+    invokeCli(["create", "--name", "Delta", "--provider", "codex"], { workersDir });
+    invokeCli(["project", "assign", "gamma", "--project", projectDir], { workersDir });
+    invokeCli(["project", "assign", "delta", "--project", projectDir], { workersDir });
+    const projKnowDir = path.join(projectDir, ".paseo-factory", "workers", "gamma");
     await mkdir(projKnowDir, { recursive: true });
 
     const unassignRes = invokeCli(["project", "unassign", "gamma", "--project", projectDir, "--json"], {
-      engineersDir,
+      workersDir,
     });
     assert.equal(unassignRes.code, 0);
     assert.match(unassignRes.stderr, /Warning:/);
@@ -1301,7 +1361,7 @@ test("CLI warns on rename/delete/unassign when knowledge directories are left be
     assert.equal(existsSync(projKnowDir), true);
 
     const cleanUnassign = invokeCli(["project", "unassign", "delta", "--project", projectDir, "--json"], {
-      engineersDir,
+      workersDir,
     });
     assert.equal(cleanUnassign.code, 0);
     assert.equal(cleanUnassign.stderr, "");
@@ -1309,8 +1369,8 @@ test("CLI warns on rename/delete/unassign when knowledge directories are left be
 });
 
 test("CLI warns when auto-resolving a git worktree, avoids creating empty file on set-default --none, normalizes inline/file text, and keeps warnings on ctx.stderr", async () => {
-  await withIsolatedTempDir("paseo-engineers-cli-project-hardening-", async ({ root, engineersDir }) => {
-    invokeCli(["create", "--name", "Alpha", "--provider", "codex"], { engineersDir });
+  await withIsolatedTempDir("paseo-factory-cli-project-hardening-", async ({ root, workersDir }) => {
+    invokeCli(["create", "--name", "Alpha", "--provider", "codex"], { workersDir });
 
     // Create a realistic git main repo + linked worktrees (absolute & relative gitdir, bare repo, broken) + submodule layout
     const mainRepo = path.join(root, "main-repo");
@@ -1363,61 +1423,61 @@ test("CLI warns when auto-resolving a git worktree, avoids creating empty file o
     assert.equal(detectGitWorktree(submodDir), null);
 
     // Auto-resolved project command inside worktree warns with main repo path (absolute & relative gitdir)
-    const wtList = invokeCli(["project", "list", "--json"], { engineersDir, cwd: wtSubdir });
+    const wtList = invokeCli(["project", "list", "--json"], { workersDir, cwd: wtSubdir });
     assert.equal(wtList.code, 0);
     assert.equal(JSON.parse(wtList.stdout).projectPath, wtDir);
     assert.match(wtList.stderr, /Warning: Auto-resolved --project to git worktree/);
     assert.ok(wtList.stderr.includes(mainRepo));
 
-    const relWtList = invokeCli(["project", "list", "--json"], { engineersDir, cwd: relWtDir });
+    const relWtList = invokeCli(["project", "list", "--json"], { workersDir, cwd: relWtDir });
     assert.equal(relWtList.code, 0);
     assert.match(relWtList.stderr, /Warning: Auto-resolved --project to git worktree/);
     assert.ok(relWtList.stderr.includes(mainRepo));
 
     // Bare repo worktree warns gracefully without crashing
-    const bareWtList = invokeCli(["project", "list", "--json"], { engineersDir, cwd: bareWtDir });
+    const bareWtList = invokeCli(["project", "list", "--json"], { workersDir, cwd: bareWtDir });
     assert.equal(bareWtList.code, 0);
     assert.match(bareWtList.stderr, /Warning: Auto-resolved --project to git worktree/);
 
     // Submodule does NOT emit a false worktree warning
-    const submodList = invokeCli(["project", "list", "--json"], { engineersDir, cwd: submodDir });
+    const submodList = invokeCli(["project", "list", "--json"], { workersDir, cwd: submodDir });
     assert.equal(submodList.code, 0);
     assert.equal(submodList.stderr, "");
 
     // Explicit --project suppresses the worktree warning
     const explicitWtList = invokeCli(["project", "list", "--project", wtDir, "--json"], {
-      engineersDir,
+      workersDir,
       cwd: wtSubdir,
     });
     assert.equal(explicitWtList.code, 0);
     assert.equal(explicitWtList.stderr, "");
 
-    // project set-default --none on a project without .paseo/engineers.json does NOT create one
+    // project set-default --none on a project without .paseo-factory/config.json does NOT create one
     const noneNoFile = invokeCli(["project", "set-default", "--none", "--project", mainRepo, "--json"], {
-      engineersDir,
+      workersDir,
     });
     assert.equal(noneNoFile.code, 0, noneNoFile.stderr);
     assert.equal(JSON.parse(noneNoFile.stdout).defaultSlug, null);
-    assert.equal(existsSync(path.join(mainRepo, ".paseo")), false);
-    assert.equal(existsSync(path.join(mainRepo, ".paseo", "engineers.json")), false);
+    assert.equal(existsSync(path.join(mainRepo, ".paseo-factory")), false);
+    assert.equal(existsSync(path.join(mainRepo, ".paseo-factory", "config.json")), false);
 
-    // project set-default --none still rejects symlinked .paseo and malformed JSON
+    // project set-default --none still rejects symlinked .paseo-factory and malformed JSON
     const symlinkProj = path.join(root, "symlink-proj");
-    const realDotPaseo = path.join(root, "real-dot-paseo");
+    const realDotFactory = path.join(root, "real-dot-factory");
     await mkdir(symlinkProj, { recursive: true });
-    await mkdir(realDotPaseo, { recursive: true });
-    await symlink(realDotPaseo, path.join(symlinkProj, ".paseo"));
+    await mkdir(realDotFactory, { recursive: true });
+    await symlink(realDotFactory, path.join(symlinkProj, ".paseo-factory"));
     const symNone = invokeCli(["project", "set-default", "--none", "--project", symlinkProj], {
-      engineersDir,
+      workersDir,
     });
     assert.equal(symNone.code, 1);
     assert.match(symNone.stderr, /Refusing to access symlinked/);
 
     const badJsonProj = path.join(root, "bad-json-proj");
-    await mkdir(path.join(badJsonProj, ".paseo"), { recursive: true });
-    await writeFile(path.join(badJsonProj, ".paseo", "engineers.json"), "{broken", "utf8");
+    await mkdir(path.join(badJsonProj, ".paseo-factory"), { recursive: true });
+    await writeFile(path.join(badJsonProj, ".paseo-factory", "config.json"), "{broken", "utf8");
     const badNone = invokeCli(["project", "set-default", "--none", "--project", badJsonProj], {
-      engineersDir,
+      workersDir,
     });
     assert.equal(badNone.code, 1);
     assert.match(badNone.stderr, /Failed to parse/);
@@ -1427,10 +1487,10 @@ test("CLI warns when auto-resolving a git worktree, avoids creating empty file o
     const fileProj = path.join(root, "not-a-dir.txt");
     await writeFile(fileProj, "hi", "utf8");
 
-    assert.equal(invokeCli(["project", "list", "--project", ""], { engineersDir }).code, 1);
-    assert.equal(invokeCli(["project", "assign", "alpha", "--project", missingProj], { engineersDir }).code, 1);
+    assert.equal(invokeCli(["project", "list", "--project", ""], { workersDir }).code, 1);
+    assert.equal(invokeCli(["project", "assign", "alpha", "--project", missingProj], { workersDir }).code, 1);
     assert.equal(existsSync(missingProj), false);
-    assert.equal(invokeCli(["project", "list", "--project", fileProj], { engineersDir }).code, 1);
+    assert.equal(invokeCli(["project", "list", "--project", fileProj], { workersDir }).code, 1);
 
     // Inline and file text inputs normalize CRLF, CR, BOM, and trailing whitespace identically
     const goalFile = path.join(root, "goal.txt");
@@ -1440,47 +1500,47 @@ test("CLI warns when auto-resolving a git worktree, avoids creating empty file o
     const fromInline = JSON.parse(
       invokeCli(
         ["edit", "alpha", "--goal", rawText, "--json"],
-        { engineersDir },
+        { workersDir },
       ).stdout,
     );
     const fromFile = JSON.parse(
       invokeCli(
         ["edit", "alpha", "--goal-file", goalFile, "--json"],
-        { engineersDir },
+        { workersDir },
       ).stdout,
     );
     assert.equal(fromInline.goal, "Line 1\nLine 2\nLine 3");
     assert.equal(fromFile.goal, fromInline.goal);
 
     // Empty or directory --*-file fails with clean CliError
-    const emptyFileFlag = invokeCli(["edit", "alpha", "--goal-file", ""], { engineersDir });
+    const emptyFileFlag = invokeCli(["edit", "alpha", "--goal-file", ""], { workersDir });
     assert.equal(emptyFileFlag.code, 1);
     assert.match(emptyFileFlag.stderr, /Option --goal-file cannot be empty/);
 
-    const dirFileFlag = invokeCli(["edit", "alpha", "--goal-file", mainRepo], { engineersDir });
+    const dirFileFlag = invokeCli(["edit", "alpha", "--goal-file", mainRepo], { workersDir });
     assert.equal(dirFileFlag.code, 1);
     assert.match(dirFileFlag.stderr, /not a regular file/);
 
-    // Malformed engineer markdown warning routes cleanly through ctx.stderr (no console.error leak)
-    await writeFile(path.join(engineersDir, "broken.md"), "no frontmatter at all\n", "utf8");
+    // Malformed worker markdown warning routes cleanly through ctx.stderr (no console.error leak)
+    await writeFile(path.join(workersDir, "broken.md"), "no frontmatter at all\n", "utf8");
     const captured = captureSyncConsoleErrors(() =>
-      invokeCli(["list", "--json"], { engineersDir }),
+      invokeCli(["list", "--json"], { workersDir }),
     );
     assert.equal(captured.errors.length, 0);
     assert.equal(captured.result.code, 0);
-    assert.match(captured.result.stderr, /Warning: Skipping unreadable or malformed engineer file/);
-    assert.deepEqual(JSON.parse(captured.result.stdout).map((e) => e.slug), ["alpha"]);
+    assert.match(captured.result.stderr, /Warning: Skipping unreadable or malformed worker file/);
+    assert.deepEqual(JSON.parse(captured.result.stdout).map((w) => w.slug), ["alpha"]);
   });
 });
 
 test("edit/duplicate mode transitions, clearing fields, --flag=value/aliases, and prototype key guards", async () => {
-  await withIsolatedTempDir("paseo-engineers-cli-transitions-", async ({ engineersDir }) => {
+  await withIsolatedTempDir("paseo-factory-cli-transitions-", async ({ workersDir }) => {
     // Create via aliases and --flag=value syntax in custom mode
     const created = invokeCli(
       [
         "create",
-        "--name=Alias Eng",
-        "--guild=Core,QA",
+        "--name=Alias Worker",
+        "--team=Core,QA",
         "--provider=codex",
         "--model=gpt-5.4",
         "--mode-id=full-access",
@@ -1488,12 +1548,12 @@ test("edit/duplicate mode transitions, clearing fields, --flag=value/aliases, an
         "--set-option=fast_mode=true",
         "--json",
       ],
-      { engineersDir },
+      { workersDir },
     );
     assert.equal(created.code, 0, created.stderr);
     assert.equal(created.stderr, "");
     const createdJson = JSON.parse(created.stdout);
-    assert.deepEqual(createdJson.guilds, ["Core", "QA"]);
+    assert.deepEqual(createdJson.teams, ["Core", "QA"]);
     assert.equal(createdJson.modeId, "full-access");
     assert.equal(createdJson.thinkingOptionId, "high");
 
@@ -1501,10 +1561,10 @@ test("edit/duplicate mode transitions, clearing fields, --flag=value/aliases, an
     const clearedFields = invokeCli(
       [
         "duplicate",
-        "alias-eng",
+        "alias-worker",
         "--slug",
         "alias-cleared",
-        "--guilds",
+        "--teams",
         "",
         "--mode",
         "",
@@ -1514,25 +1574,25 @@ test("edit/duplicate mode transitions, clearing fields, --flag=value/aliases, an
         "{}",
         "--json",
       ],
-      { engineersDir },
+      { workersDir },
     );
     assert.equal(clearedFields.code, 0, clearedFields.stderr);
     assert.equal(clearedFields.stderr, "");
     const clearedFieldsJson = JSON.parse(clearedFields.stdout);
-    assert.deepEqual(clearedFieldsJson.guilds, []);
+    assert.deepEqual(clearedFieldsJson.teams, []);
     assert.equal(clearedFieldsJson.modeId, "");
     assert.equal(clearedFieldsJson.thinkingOptionId, "");
     assert.deepEqual(clearedFieldsJson.providerOptions, {});
 
     // edit custom -> profile via --agent-profile-id=value clears stale custom fields on disk
     const toProfile = invokeCli(
-      ["edit", "alias-eng", "--agent-profile-id=prof_fast", "--json"],
-      { engineersDir },
+      ["edit", "alias-worker", "--agent-profile-id=prof_fast", "--json"],
+      { workersDir },
     );
     assert.equal(toProfile.code, 0, toProfile.stderr);
     assert.equal(toProfile.stderr, "");
     const persistedProfile = JSON.parse(
-      invokeCli(["show", "alias-eng", "--json"], { engineersDir }).stdout,
+      invokeCli(["show", "alias-worker", "--json"], { workersDir }).stdout,
     );
     assert.equal(persistedProfile.modelConfigMode, "profile");
     assert.equal(persistedProfile.agentProfileId, "prof_fast");
@@ -1545,16 +1605,16 @@ test("edit/duplicate mode transitions, clearing fields, --flag=value/aliases, an
     // --profile / --agent-profile-id combined with non-provider custom model flags fails across create, edit, duplicate
     for (const argv of [
       ["create", "--name", "Bad Alias", "--agent-profile-id", "prof_1", "--model", "gpt-5.4"],
-      ["edit", "alias-eng", "--profile", "prof_2", "--model", "gpt-5.4"],
-      ["edit", "alias-eng", "--profile", "prof_2", "--thinking", "high"],
-      ["edit", "alias-eng", "--profile", "prof_2", "--set-option", "a=1"],
-      ["edit", "alias-eng", "--profile", "prof_2", "--unset-option", "a"],
-      ["duplicate", "alias-eng", "--slug", "bad-dup-1", "--profile", "prof_2", "--model", "gpt-5.4"],
-      ["duplicate", "alias-eng", "--slug", "bad-dup-2", "--profile", "prof_2", "--thinking", "high"],
-      ["duplicate", "alias-eng", "--slug", "bad-dup-3", "--profile", "prof_2", "--set-option", "a=1"],
-      ["duplicate", "alias-eng", "--slug", "bad-dup-4", "--profile", "prof_2", "--unset-option", "a"],
+      ["edit", "alias-worker", "--profile", "prof_2", "--model", "gpt-5.4"],
+      ["edit", "alias-worker", "--profile", "prof_2", "--thinking", "high"],
+      ["edit", "alias-worker", "--profile", "prof_2", "--set-option", "a=1"],
+      ["edit", "alias-worker", "--profile", "prof_2", "--unset-option", "a"],
+      ["duplicate", "alias-worker", "--slug", "bad-dup-1", "--profile", "prof_2", "--model", "gpt-5.4"],
+      ["duplicate", "alias-worker", "--slug", "bad-dup-2", "--profile", "prof_2", "--thinking", "high"],
+      ["duplicate", "alias-worker", "--slug", "bad-dup-3", "--profile", "prof_2", "--set-option", "a=1"],
+      ["duplicate", "alias-worker", "--slug", "bad-dup-4", "--profile", "prof_2", "--unset-option", "a"],
     ]) {
-      const res = invokeCli(argv, { engineersDir });
+      const res = invokeCli(argv, { workersDir });
       assert.equal(res.code, 1, `Expected exit 1 for ${argv.join(" ")}`);
       assert.equal(res.stdout, "");
       assert.match(res.stderr, /Cannot combine --profile/);
@@ -1562,8 +1622,8 @@ test("edit/duplicate mode transitions, clearing fields, --flag=value/aliases, an
 
     // edit profile -> custom via --provider alone (without --clear-profile) switches mode cleanly
     const providerOnlySwitch = invokeCli(
-      ["edit", "alias-eng", "--provider", "codex", "--json"],
-      { engineersDir },
+      ["edit", "alias-worker", "--provider", "codex", "--json"],
+      { workersDir },
     );
     assert.equal(providerOnlySwitch.code, 0, providerOnlySwitch.stderr);
     assert.equal(providerOnlySwitch.stderr, "");
@@ -1574,13 +1634,13 @@ test("edit/duplicate mode transitions, clearing fields, --flag=value/aliases, an
 
     // edit profile -> custom via --clear-profile + --provider + custom fields succeeds cleanly in one step
     assert.equal(
-      invokeCli(["edit", "alias-eng", "--profile", "prof_fast", "--json"], { engineersDir }).code,
+      invokeCli(["edit", "alias-worker", "--profile", "prof_fast", "--json"], { workersDir }).code,
       0,
     );
     const oneStepCustom = invokeCli(
       [
         "edit",
-        "alias-eng",
+        "alias-worker",
         "--clear-profile",
         "--provider",
         "codex",
@@ -1592,7 +1652,7 @@ test("edit/duplicate mode transitions, clearing fields, --flag=value/aliases, an
         "medium",
         "--json",
       ],
-      { engineersDir },
+      { workersDir },
     );
     assert.equal(oneStepCustom.code, 0, oneStepCustom.stderr);
     assert.equal(oneStepCustom.stderr, "");
@@ -1607,7 +1667,7 @@ test("edit/duplicate mode transitions, clearing fields, --flag=value/aliases, an
     // Custom model fields without --provider warn on create and on --clear-profile, while persisting model
     const draftWithModel = invokeCli(
       ["create", "--name", "Draft Model", "--model", "gpt-5.4", "--json"],
-      { engineersDir },
+      { workersDir },
     );
     assert.equal(draftWithModel.code, 0);
     assert.match(draftWithModel.stderr, /Warning:/);
@@ -1615,77 +1675,77 @@ test("edit/duplicate mode transitions, clearing fields, --flag=value/aliases, an
     assert.equal(JSON.parse(draftWithModel.stdout).provider, "");
 
     assert.equal(
-      invokeCli(["edit", "alias-eng", "--profile", "prof_fast", "--json"], { engineersDir }).code,
+      invokeCli(["edit", "alias-worker", "--profile", "prof_fast", "--json"], { workersDir }).code,
       0,
     );
     const clearedWithModel = invokeCli(
-      ["edit", "alias-eng", "--clear-profile", "--model", "gpt-5.4", "--json"],
-      { engineersDir },
+      ["edit", "alias-worker", "--clear-profile", "--model", "gpt-5.4", "--json"],
+      { workersDir },
     );
     assert.equal(clearedWithModel.code, 0);
     assert.match(clearedWithModel.stderr, /Warning:/);
     assert.equal(JSON.parse(clearedWithModel.stdout).modelConfigMode, "custom");
     assert.equal(JSON.parse(clearedWithModel.stdout).model, "gpt-5.4");
 
-    // Subsequent unrelated edit on already-unconfigured engineer does not spam warning; duplicate does warn
+    // Subsequent unrelated edit on already-unconfigured worker does not spam warning; duplicate does warn
     const quietEdit = invokeCli(
-      ["edit", "alias-eng", "--goal", "Still drafting.", "--json"],
-      { engineersDir },
+      ["edit", "alias-worker", "--goal", "Still drafting.", "--json"],
+      { workersDir },
     );
     assert.equal(quietEdit.code, 0);
     assert.equal(quietEdit.stderr, "");
 
     const dupUnconfigured = invokeCli(
-      ["duplicate", "alias-eng", "--json"],
-      { engineersDir },
+      ["duplicate", "alias-worker", "--json"],
+      { workersDir },
     );
     assert.equal(dupUnconfigured.code, 0);
     assert.match(dupUnconfigured.stderr, /Warning:/);
-    assert.equal(JSON.parse(dupUnconfigured.stdout).slug, "alias-eng-copy");
+    assert.equal(JSON.parse(dupUnconfigured.stdout).slug, "alias-worker-copy");
 
-    // Duplicating a "*-copy" engineer increments cleanly to "-copy-2" (not "-copy-copy")
-    const dupOfCopy = invokeCli(["duplicate", "alias-eng-copy", "--json"], { engineersDir });
+    // Duplicating a "*-copy" worker increments cleanly to "-copy-2" (not "-copy-copy")
+    const dupOfCopy = invokeCli(["duplicate", "alias-worker-copy", "--json"], { workersDir });
     assert.equal(dupOfCopy.code, 0);
-    assert.equal(JSON.parse(dupOfCopy.stdout).slug, "alias-eng-copy-2");
-    assert.equal(JSON.parse(dupOfCopy.stdout).name, "Alias Eng Copy 2");
+    assert.equal(JSON.parse(dupOfCopy.stdout).slug, "alias-worker-copy-2");
+    assert.equal(JSON.parse(dupOfCopy.stdout).name, "Alias Worker Copy 2");
 
     // Explicit --slug collision and conflicting memory/skills flags on duplicate fail cleanly
     for (const argv of [
-      ["duplicate", "alias-eng", "--slug", "alias-eng"],
-      ["duplicate", "alias-eng", "--slug", "dup-mem-conflict", "--global-memory", "--no-global-memory"],
-      ["duplicate", "alias-eng", "--slug", "dup-skill-conflict", "--global-skills", "--no-global-skills"],
+      ["duplicate", "alias-worker", "--slug", "alias-worker"],
+      ["duplicate", "alias-worker", "--slug", "dup-mem-conflict", "--global-memory", "--no-global-memory"],
+      ["duplicate", "alias-worker", "--slug", "dup-skill-conflict", "--global-skills", "--no-global-skills"],
     ]) {
-      const res = invokeCli(argv, { engineersDir });
+      const res = invokeCli(argv, { workersDir });
       assert.equal(res.code, 1, `Expected exit 1 for ${argv.join(" ")}`);
       assert.equal(res.stdout, "");
     }
 
     // `--` separator passes positional slug cleanly
-    const afterDashDash = invokeCli(["show", "--json", "--", "alias-eng"], { engineersDir });
+    const afterDashDash = invokeCli(["show", "--json", "--", "alias-worker"], { workersDir });
     assert.equal(afterDashDash.code, 0, afterDashDash.stderr);
-    assert.equal(JSON.parse(afterDashDash.stdout).slug, "alias-eng");
+    assert.equal(JSON.parse(afterDashDash.stdout).slug, "alias-worker");
 
     // Forbidden prototype keys rejected in both --set-option and --provider-options without stdout or disk corruption
     for (const argv of [
-      ["edit", "alias-eng", "--set-option", "prototype=1"],
-      ["edit", "alias-eng", "--provider-options", '{"__proto__":1}'],
-      ["edit", "alias-eng", "--provider-options", '{"constructor":1}'],
-      ["edit", "alias-eng", "--provider-options", '{"prototype":1}'],
+      ["edit", "alias-worker", "--set-option", "prototype=1"],
+      ["edit", "alias-worker", "--provider-options", '{"__proto__":1}'],
+      ["edit", "alias-worker", "--provider-options", '{"constructor":1}'],
+      ["edit", "alias-worker", "--provider-options", '{"prototype":1}'],
     ]) {
-      const res = invokeCli(argv, { engineersDir });
+      const res = invokeCli(argv, { workersDir });
       assert.equal(res.code, 1, `Expected exit 1 for ${argv.join(" ")}`);
       assert.equal(res.stdout, "");
       assert.match(res.stderr, /Forbidden providerOptions key/);
     }
     assert.deepEqual(
-      JSON.parse(invokeCli(["show", "alias-eng", "--json"], { engineersDir }).stdout).providerOptions,
+      JSON.parse(invokeCli(["show", "alias-worker", "--json"], { workersDir }).stdout).providerOptions,
       {},
     );
   });
 });
 
 test("inline role normalization, symlink refusal, set-default --none modes, and malformed-file stderr routing across commands", async () => {
-  await withIsolatedTempDir("paseo-engineers-cli-safety-", async ({ root, engineersDir, projectDir }) => {
+  await withIsolatedTempDir("paseo-factory-cli-safety-", async ({ root, workersDir, projectDir }) => {
     // Inline role sections normalize BOM, CRLF, lone CR, and trailing whitespace identically to --*-file
     const inlineCreated = invokeCli(
       [
@@ -1706,7 +1766,7 @@ test("inline role normalization, symlink refusal, set-default --none modes, and 
         "Avoid 1\r\nAvoid 2  ",
         "--json",
       ],
-      { engineersDir },
+      { workersDir },
     );
     assert.equal(inlineCreated.code, 0, inlineCreated.stderr);
     const alpha = JSON.parse(inlineCreated.stdout);
@@ -1718,80 +1778,80 @@ test("inline role normalization, symlink refusal, set-default --none modes, and 
 
     // Rename to reserved slash slug emits both reserved-slug and project-update warnings with pure JSON stdout
     const renameReserved = invokeCli(["edit", "alpha", "--new-slug", "plan", "--json"], {
-      engineersDir,
+      workersDir,
     });
     assert.equal(renameReserved.code, 0);
     assert.equal(JSON.parse(renameReserved.stdout).slug, "plan");
     assert.match(renameReserved.stderr, /Warning:.*reserved/i);
-    assert.match(renameReserved.stderr, /Warning:.*\.paseo\/engineers\.json/);
+    assert.match(renameReserved.stderr, /Warning:.*\.paseo-factory\/config\.json/);
 
-    // project set-default --none in human mode (no team file) does not create .paseo/engineers.json
+    // project set-default --none in human mode (no workforce file) does not create .paseo-factory/config.json
     const freshProj = path.join(root, "fresh-proj");
     await mkdir(freshProj, { recursive: true });
     const noneHuman = invokeCli(["project", "set-default", "--none", "--project", freshProj], {
-      engineersDir,
+      workersDir,
     });
     assert.equal(noneHuman.code, 0, noneHuman.stderr);
     assert.equal(noneHuman.stderr, "");
-    assert.equal(existsSync(path.join(freshProj, ".paseo")), false);
+    assert.equal(existsSync(path.join(freshProj, ".paseo-factory")), false);
 
-    // project set-default --none when engineers.json exists with no default preserves file byte-for-byte
+    // project set-default --none when config.json exists with no default preserves file byte-for-byte
     assert.equal(
-      invokeCli(["project", "assign", "plan", "--project", projectDir, "--json"], { engineersDir })
+      invokeCli(["project", "assign", "plan", "--project", projectDir, "--json"], { workersDir })
         .code,
       0,
     );
-    const teamFile = path.join(projectDir, ".paseo", "engineers.json");
-    const beforeNone = await readFile(teamFile, "utf8");
+    const configFile = path.join(projectDir, ".paseo-factory", "config.json");
+    const beforeNone = await readFile(configFile, "utf8");
     const noneNoOp = invokeCli(["project", "set-default", "--none", "--project", projectDir, "--json"], {
-      engineersDir,
+      workersDir,
     });
     assert.equal(noneNoOp.code, 0, noneNoOp.stderr);
     assert.equal(JSON.parse(noneNoOp.stdout).defaultSlug, null);
-    assert.equal(await readFile(teamFile, "utf8"), beforeNone);
+    assert.equal(await readFile(configFile, "utf8"), beforeNone);
 
-    // Symlinked engineer files (valid target & dangling) and symlinked engineers.json are refused
+    // Symlinked worker files (valid target & dangling) and symlinked config.json are refused
     const outsideMd = path.join(root, "outside.md");
-    await writeFile(outsideMd, serializeEngineerMarkdown(alpha), "utf8");
-    await symlink(outsideMd, path.join(engineersDir, "sym-eng.md"));
-    await symlink(path.join(root, "nonexistent.md"), path.join(engineersDir, "dangling-eng.md"));
+    await writeFile(outsideMd, serializeWorkerMarkdown(alpha), "utf8");
+    await symlink(outsideMd, path.join(workersDir, "sym-worker.md"));
+    await symlink(path.join(root, "nonexistent.md"), path.join(workersDir, "dangling-worker.md"));
 
     for (const argv of [
-      ["show", "sym-eng"],
-      ["edit", "sym-eng", "--goal", "Nope"],
-      ["delete", "sym-eng"],
-      ["show", "dangling-eng"],
-      ["create", "--name", "Dangling", "--slug", "dangling-eng", "--provider", "codex"],
+      ["show", "sym-worker"],
+      ["edit", "sym-worker", "--goal", "Nope"],
+      ["delete", "sym-worker"],
+      ["show", "dangling-worker"],
+      ["create", "--name", "Dangling", "--slug", "dangling-worker", "--provider", "codex"],
     ]) {
-      const res = invokeCli(argv, { engineersDir });
+      const res = invokeCli(argv, { workersDir });
       assert.equal(res.code, 1, `Expected exit 1 for ${argv.join(" ")}`);
       assert.equal(res.stdout, "");
       assert.match(res.stderr, /Refusing to access symlinked/);
     }
 
-    const symTeamProj = path.join(root, "sym-team-proj");
-    await mkdir(path.join(symTeamProj, ".paseo"), { recursive: true });
+    const symWorkforceProj = path.join(root, "sym-workforce-proj");
+    await mkdir(path.join(symWorkforceProj, ".paseo-factory"), { recursive: true });
     const outsideJson = path.join(root, "outside.json");
-    await writeFile(outsideJson, '{"version":1,"engineers":{}}\n', "utf8");
-    await symlink(outsideJson, path.join(symTeamProj, ".paseo", "engineers.json"));
+    await writeFile(outsideJson, '{"version":1,"workers":{}}\n', "utf8");
+    await symlink(outsideJson, path.join(symWorkforceProj, ".paseo-factory", "config.json"));
 
     for (const argv of [
-      ["project", "list", "--project", symTeamProj],
-      ["project", "assign", "plan", "--project", symTeamProj],
+      ["project", "list", "--project", symWorkforceProj],
+      ["project", "assign", "plan", "--project", symWorkforceProj],
     ]) {
-      const res = invokeCli(argv, { engineersDir });
+      const res = invokeCli(argv, { workersDir });
       assert.equal(res.code, 1, `Expected exit 1 for ${argv.join(" ")}`);
       assert.equal(res.stdout, "");
       assert.match(res.stderr, /Refusing to access symlinked/);
     }
 
-    // Malformed markdown file warning routes to ctx.stderr (never console.error) on guilds & project list too
-    await writeFile(path.join(engineersDir, "corrupt.md"), "not valid yaml\n", "utf8");
+    // Malformed markdown file warning routes to ctx.stderr (never console.error) on teams & project list too
+    await writeFile(path.join(workersDir, "corrupt.md"), "not valid yaml\n", "utf8");
     for (const argv of [
-      ["guilds", "--json"],
+      ["teams", "--json"],
       ["project", "list", "--project", projectDir, "--json"],
     ]) {
-      const captured = captureSyncConsoleErrors(() => invokeCli(argv, { engineersDir }));
+      const captured = captureSyncConsoleErrors(() => invokeCli(argv, { workersDir }));
       assert.equal(captured.errors.length, 0, `console.error leaked for ${argv.join(" ")}`);
       assert.equal(captured.result.code, 0);
       assert.match(captured.result.stderr, /Warning:/);
@@ -1802,8 +1862,8 @@ test("inline role normalization, symlink refusal, set-default --none modes, and 
 });
 
 test("worktree heuristic fallback and warning across all mutating project commands", async () => {
-  await withIsolatedTempDir("paseo-engineers-cli-worktree-mut-", async ({ root, engineersDir }) => {
-    invokeCli(["create", "--name", "Alpha", "--provider", "codex"], { engineersDir });
+  await withIsolatedTempDir("paseo-factory-cli-worktree-mut-", async ({ root, workersDir }) => {
+    invokeCli(["create", "--name", "Alpha", "--provider", "codex"], { workersDir });
 
     const mainRepo = path.join(root, "main-repo");
     const wtGitDir = path.join(mainRepo, ".git", "worktrees", "feat-mut");
@@ -1836,7 +1896,7 @@ test("worktree heuristic fallback and warning across all mutating project comman
       ["project", "set-default", "--none", "--json"],
       ["project", "unassign", "alpha", "--json"],
     ]) {
-      const res = invokeCli(argv, { engineersDir, cwd: wtSubdir });
+      const res = invokeCli(argv, { workersDir, cwd: wtSubdir });
       assert.equal(res.code, 0, `${argv.join(" ")} failed: ${res.stderr}`);
       assert.match(res.stderr, /Warning:/);
       assert.ok(res.stderr.includes(mainRepo));
@@ -1846,7 +1906,7 @@ test("worktree heuristic fallback and warning across all mutating project comman
     // Explicit --project suppresses the worktree warning on mutations too
     const explicitAssign = invokeCli(
       ["project", "assign", "alpha", "--project", wtDir, "--json"],
-      { engineersDir, cwd: wtSubdir },
+      { workersDir, cwd: wtSubdir },
     );
     assert.equal(explicitAssign.code, 0);
     assert.equal(explicitAssign.stderr, "");
@@ -1854,62 +1914,62 @@ test("worktree heuristic fallback and warning across all mutating project comman
 });
 
 test("help routing, help-vs-parser flag parity, and full CLI JSON output contracts", async () => {
-  await withIsolatedTempDir("paseo-engineers-cli-contracts-", async ({ root, engineersDir, projectDir }) => {
-    const probeEngineersDir = path.join(root, "probe-engineers");
+  await withIsolatedTempDir("paseo-factory-cli-contracts-", async ({ root, workersDir, projectDir }) => {
+    const probeWorkersDir = path.join(root, "probe-workers");
     const probeProjectDir = path.join(root, "probe-project");
     await mkdir(probeProjectDir, { recursive: true });
     // Verify each help target routes to its own Usage header and matches across --help, -h, and help subcommands
     const helpGroups = [
       {
-        usage: /^Usage:\s+paseo-engineers <command> \[options\]/m,
+        usage: /^Usage:\s+factory <command> \[options\]/m,
         invocations: [[], ["--help"], ["-h"], ["help"]],
       },
       {
-        usage: /^Usage:\s+paseo-engineers list\b/m,
+        usage: /^Usage:\s+factory list\b/m,
         invocations: [["list", "--help"], ["list", "-h"], ["help", "list"]],
       },
       {
-        usage: /^Usage:\s+paseo-engineers show <slug>/m,
+        usage: /^Usage:\s+factory show <slug>/m,
         invocations: [["show", "--help"], ["show", "-h"], ["help", "show"]],
       },
       {
-        usage: /^Usage:\s+paseo-engineers create --name <name>/m,
+        usage: /^Usage:\s+factory create --name <name>/m,
         invocations: [["create", "--help"], ["create", "-h"], ["help", "create"]],
       },
       {
-        usage: /^Usage:\s+paseo-engineers edit <slug>/m,
+        usage: /^Usage:\s+factory edit <slug>/m,
         invocations: [["edit", "--help"], ["edit", "-h"], ["help", "edit"]],
       },
       {
-        usage: /^Usage:\s+paseo-engineers duplicate <source-slug>/m,
+        usage: /^Usage:\s+factory duplicate <source-slug>/m,
         invocations: [["duplicate", "--help"], ["duplicate", "-h"], ["help", "duplicate"]],
       },
       {
-        usage: /^Usage:\s+paseo-engineers delete <slug>/m,
+        usage: /^Usage:\s+factory delete <slug>/m,
         invocations: [["delete", "--help"], ["delete", "-h"], ["help", "delete"]],
       },
       {
-        usage: /^Usage:\s+paseo-engineers guilds\b/m,
-        invocations: [["guilds", "--help"], ["guilds", "-h"], ["help", "guilds"]],
+        usage: /^Usage:\s+factory teams\b/m,
+        invocations: [["teams", "--help"], ["teams", "-h"], ["help", "teams"]],
       },
       {
-        usage: /^Usage:\s+paseo-engineers project <subcommand>/m,
+        usage: /^Usage:\s+factory project <subcommand>/m,
         invocations: [["project"], ["project", "--help"], ["project", "-h"], ["project", "help"], ["help", "project"]],
       },
       {
-        usage: /^Usage:\s+paseo-engineers project list\b/m,
+        usage: /^Usage:\s+factory project list\b/m,
         invocations: [["project", "list", "--help"], ["project", "help", "list"], ["help", "project", "list"]],
       },
       {
-        usage: /^Usage:\s+paseo-engineers project assign <slug>/m,
+        usage: /^Usage:\s+factory project assign <slug>/m,
         invocations: [["project", "assign", "--help"], ["project", "help", "assign"], ["help", "project", "assign"]],
       },
       {
-        usage: /^Usage:\s+paseo-engineers project unassign <slug>/m,
+        usage: /^Usage:\s+factory project unassign <slug>/m,
         invocations: [["project", "unassign", "--help"], ["project", "help", "unassign"], ["help", "project", "unassign"]],
       },
       {
-        usage: /^Usage:\s+paseo-engineers project set-default\b/m,
+        usage: /^Usage:\s+factory project set-default\b/m,
         invocations: [["project", "set-default", "--help"], ["project", "help", "set-default"], ["help", "project", "set-default"]],
       },
     ];
@@ -1917,7 +1977,7 @@ test("help routing, help-vs-parser flag parity, and full CLI JSON output contrac
     for (const group of helpGroups) {
       let canonical = null;
       for (const argv of group.invocations) {
-        const res = invokeCli(argv, { engineersDir });
+        const res = invokeCli(argv, { workersDir });
         assert.equal(res.code, 0, `Expected exit 0 for ${argv.join(" ") || "<empty>"}`);
         assert.equal(res.stderr, "");
         assert.match(res.stdout, group.usage, `Wrong help output for ${argv.join(" ")}`);
@@ -1937,14 +1997,14 @@ test("help routing, help-vs-parser flag parity, and full CLI JSON output contrac
       ["edit"],
       ["duplicate"],
       ["delete"],
-      ["guilds"],
+      ["teams"],
       ["project", "list"],
       ["project", "assign"],
       ["project", "unassign"],
       ["project", "set-default"],
     ];
     for (const cmd of commandFlagChecks) {
-      const helpOut = invokeCli([...cmd, "--help"], { engineersDir }).stdout;
+      const helpOut = invokeCli([...cmd, "--help"], { workersDir }).stdout;
       const optionsBlock = helpOut.split(/\nOptions:\n/)[1] ?? "";
       for (const line of optionsBlock.split("\n")) {
         const primary = line.match(/^\s+(?:-h,\s+)?(--[a-z][a-z0-9-]*)(?:\s+<[^>]+>)?/);
@@ -1958,7 +2018,7 @@ test("help routing, help-vs-parser flag parity, and full CLI JSON output contrac
           if (flag === "--help") continue;
           const probeArgv = expectsValue ? [...cmd, flag, "probe"] : [...cmd, flag];
           const res = invokeCli(probeArgv, {
-            engineersDir: probeEngineersDir,
+            workersDir: probeWorkersDir,
             cwd: probeProjectDir,
           });
           assert.doesNotMatch(
@@ -1978,97 +2038,97 @@ test("help routing, help-vs-parser flag parity, and full CLI JSON output contrac
     // Command-specific unsupported flags stay rejected
     for (const argv of [
       ["create", "--name", "X", "--clear-profile"],
-      ["create", "--name", "X", "--add-guild", "QA"],
-      ["create", "--name", "X", "--remove-guild", "QA"],
+      ["create", "--name", "X", "--add-team", "QA"],
+      ["create", "--name", "X", "--remove-team", "QA"],
       ["create", "--name", "X", "--unset-option", "k"],
       ["create", "--name", "X", "--new-slug", "y"],
       ["edit", "missing", "--slug", "y"],
       ["duplicate", "missing", "--new-slug", "y"],
     ]) {
-      const res = invokeCli(argv, { engineersDir });
+      const res = invokeCli(argv, { workersDir });
       assert.equal(res.code, 1);
       assert.match(res.stderr, /Unknown option/);
     }
 
     // Full JSON output contracts across all global and project commands
     const created = invokeCli(
-      ["create", "--name", "Schema Dev", "--guilds", "Core", "--provider", "codex", "--json"],
-      { engineersDir },
+      ["create", "--name", "Schema Dev", "--teams", "Core", "--provider", "codex", "--json"],
+      { workersDir },
     );
     assert.equal(created.code, 0, created.stderr);
     assert.equal(created.stderr, "");
-    EngineerConfigSchema.parse(JSON.parse(created.stdout));
+    WorkerConfigSchema.parse(JSON.parse(created.stdout));
 
-    const shown = invokeCli(["show", "schema-dev", "--json"], { engineersDir });
+    const shown = invokeCli(["show", "schema-dev", "--json"], { workersDir });
     assert.equal(shown.code, 0, shown.stderr);
     assert.equal(shown.stderr, "");
-    EngineerConfigSchema.parse(JSON.parse(shown.stdout));
+    WorkerConfigSchema.parse(JSON.parse(shown.stdout));
 
     const edited = invokeCli(["edit", "schema-dev", "--goal", "Keep contracts valid.", "--json"], {
-      engineersDir,
+      workersDir,
     });
     assert.equal(edited.code, 0, edited.stderr);
     assert.equal(edited.stderr, "");
-    EngineerConfigSchema.parse(JSON.parse(edited.stdout));
+    WorkerConfigSchema.parse(JSON.parse(edited.stdout));
 
-    const duplicated = invokeCli(["duplicate", "schema-dev", "--json"], { engineersDir });
+    const duplicated = invokeCli(["duplicate", "schema-dev", "--json"], { workersDir });
     assert.equal(duplicated.code, 0, duplicated.stderr);
     assert.equal(duplicated.stderr, "");
-    EngineerConfigSchema.parse(JSON.parse(duplicated.stdout));
+    WorkerConfigSchema.parse(JSON.parse(duplicated.stdout));
 
-    const listedRes = invokeCli(["list", "--json"], { engineersDir });
+    const listedRes = invokeCli(["list", "--json"], { workersDir });
     assert.equal(listedRes.code, 0, listedRes.stderr);
     assert.equal(listedRes.stderr, "");
     const listed = JSON.parse(listedRes.stdout);
     assert.equal(listed.length, 2);
     for (const item of listed) {
-      EngineerConfigSchema.parse(item);
+      WorkerConfigSchema.parse(item);
     }
 
-    const guildsRes = invokeCli(["guilds", "--json"], { engineersDir });
-    assert.equal(guildsRes.code, 0, guildsRes.stderr);
-    assert.equal(guildsRes.stderr, "");
-    assert.deepEqual(JSON.parse(guildsRes.stdout), [
+    const teamsRes = invokeCli(["teams", "--json"], { workersDir });
+    assert.equal(teamsRes.code, 0, teamsRes.stderr);
+    assert.equal(teamsRes.stderr, "");
+    assert.deepEqual(JSON.parse(teamsRes.stdout), [
       {
         name: "Core",
         slug: "core",
-        engineerSlugs: ["schema-dev", "schema-dev-copy"],
+        workerSlugs: ["schema-dev", "schema-dev-copy"],
         count: 2,
       },
     ]);
 
-    const teamFile = path.join(projectDir, ".paseo", "engineers.json");
+    const configFile = path.join(projectDir, ".paseo-factory", "config.json");
     const assignRes = invokeCli(
       ["project", "assign", "schema-dev", "--project", projectDir, "--default", "--no-project-skills", "--json"],
-      { engineersDir },
+      { workersDir },
     );
     assert.equal(assignRes.code, 0, assignRes.stderr);
     assert.equal(assignRes.stderr, "");
     assert.deepEqual(JSON.parse(assignRes.stdout), {
       projectPath: projectDir,
-      teamFile,
+      configFile,
       slug: "schema-dev",
       assigned: true,
       default: true,
       exists: true,
       projectSkillsEnabled: false,
     });
-    ProjectTeamConfigSchema.parse(JSON.parse(await readFile(teamFile, "utf8")));
+    ProjectWorkforceConfigSchema.parse(JSON.parse(await readFile(configFile, "utf8")));
 
     const projListRes = invokeCli(["project", "list", "--project", projectDir, "--json"], {
-      engineersDir,
+      workersDir,
     });
     assert.equal(projListRes.code, 0, projListRes.stderr);
     assert.equal(projListRes.stderr, "");
     assert.deepEqual(JSON.parse(projListRes.stdout), {
       projectPath: projectDir,
-      teamFile,
-      engineers: [
+      configFile,
+      workers: [
         {
           slug: "schema-dev",
           exists: true,
           name: "Schema Dev",
-          guilds: ["Core"],
+          teams: ["Core"],
           default: true,
           projectSkillsEnabled: false,
         },
@@ -2077,31 +2137,31 @@ test("help routing, help-vs-parser flag parity, and full CLI JSON output contrac
 
     const setDefNoneRes = invokeCli(
       ["project", "set-default", "--none", "--project", projectDir, "--json"],
-      { engineersDir },
+      { workersDir },
     );
     assert.equal(setDefNoneRes.code, 0, setDefNoneRes.stderr);
     assert.equal(setDefNoneRes.stderr, "");
     assert.deepEqual(JSON.parse(setDefNoneRes.stdout), {
       projectPath: projectDir,
-      teamFile,
+      configFile,
       defaultSlug: null,
     });
 
     const unassignRes = invokeCli(
       ["project", "unassign", "schema-dev", "--project", projectDir, "--json"],
-      { engineersDir },
+      { workersDir },
     );
     assert.equal(unassignRes.code, 0, unassignRes.stderr);
     assert.equal(unassignRes.stderr, "");
     assert.deepEqual(JSON.parse(unassignRes.stdout), {
       projectPath: projectDir,
-      teamFile,
+      configFile,
       slug: "schema-dev",
       unassigned: true,
     });
-    ProjectTeamConfigSchema.parse(JSON.parse(await readFile(teamFile, "utf8")));
+    ProjectWorkforceConfigSchema.parse(JSON.parse(await readFile(configFile, "utf8")));
 
-    const delRes = invokeCli(["delete", "schema-dev-copy", "--json"], { engineersDir });
+    const delRes = invokeCli(["delete", "schema-dev-copy", "--json"], { workersDir });
     assert.equal(delRes.code, 0, delRes.stderr);
     assert.equal(delRes.stderr, "");
     assert.deepEqual(JSON.parse(delRes.stdout), {
@@ -2115,7 +2175,7 @@ test("help routing, help-vs-parser flag parity, and full CLI JSON output contrac
       ["create", "--name", "Bad", "--profile", "p1", "--provider", "codex", "--json"],
       ["project", "set-default", "schema-dev", "--project", projectDir, "--json"],
     ]) {
-      const res = invokeCli(argv, { engineersDir });
+      const res = invokeCli(argv, { workersDir });
       assert.equal(res.code, 1);
       assert.equal(res.stdout, "");
       assert.match(res.stderr, /^Error:/);
@@ -2124,12 +2184,12 @@ test("help routing, help-vs-parser flag parity, and full CLI JSON output contrac
 });
 
 test("subprocess E2E: real git worktree auto-resolution, warning/error stream separation, and exit codes", async () => {
-  await withIsolatedTempDir("paseo-engineers-cli-git-e2e-", async ({ root, engineersDir }) => {
+  await withIsolatedTempDir("paseo-factory-cli-git-e2e-", async ({ root, workersDir }) => {
     const mainRepo = path.join(root, "real-main");
     const wtDir = path.join(root, "real-wt");
     const wtSubdir = path.join(wtDir, "nested", "dir");
-    const memDir = path.join(path.dirname(engineersDir), "memory", "plan");
-    const subEnv = { PASEO_ENGINEERS_DIR: engineersDir };
+    const memDir = path.join(path.dirname(workersDir), "memory", "plan");
+    const subEnv = { PASEO_FACTORY_DIR: workersDir };
     const gitEnv = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
 
     await Promise.all([
@@ -2191,23 +2251,23 @@ test("subprocess E2E: real git worktree auto-resolution, warning/error stream se
 });
 
 test("CLI accepts valid slug 'constructor' across create, show, edit, and delete without crashing on prototype alias lookup", async () => {
-  await withIsolatedTempDir("paseo-engineers-cli-proto-slug-", async ({ engineersDir }) => {
+  await withIsolatedTempDir("paseo-factory-cli-proto-slug-", async ({ workersDir }) => {
     const created = invokeCli(
       ["create", "--name", "Constructor", "--slug", "constructor", "--provider", "codex", "--json"],
-      { engineersDir },
+      { workersDir },
     );
     assert.equal(created.code, 0, created.stderr);
     assert.equal(JSON.parse(created.stdout).slug, "constructor");
 
-    const shown = invokeCli(["show", "constructor", "--json"], { engineersDir });
+    const shown = invokeCli(["show", "constructor", "--json"], { workersDir });
     assert.equal(shown.code, 0, shown.stderr);
     assert.equal(JSON.parse(shown.stdout).name, "Constructor");
 
-    const edited = invokeCli(["edit", "constructor", "--goal", "Build cleanly.", "--json"], { engineersDir });
+    const edited = invokeCli(["edit", "constructor", "--goal", "Build cleanly.", "--json"], { workersDir });
     assert.equal(edited.code, 0, edited.stderr);
     assert.equal(JSON.parse(edited.stdout).goal, "Build cleanly.");
 
-    const deleted = invokeCli(["delete", "constructor", "--json"], { engineersDir });
+    const deleted = invokeCli(["delete", "constructor", "--json"], { workersDir });
     assert.equal(deleted.code, 0, deleted.stderr);
     assert.equal(JSON.parse(deleted.stdout).deleted, true);
   });

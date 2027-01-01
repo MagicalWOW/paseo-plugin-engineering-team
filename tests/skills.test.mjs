@@ -11,32 +11,32 @@ import {
   knowledgeWriteRpc,
   learnRpc,
 } from "../shared/rpc.ts";
-import { ENGINEER_METADATA_KEY, KnowledgeTargetSchema } from "../shared/types.ts";
-import { resolveEngineerContext } from "../server/context-resolver.ts";
+import { WORKER_METADATA_KEY, KnowledgeTargetSchema } from "../shared/types.ts";
+import { resolveWorkerContext } from "../server/context-resolver.ts";
 import { DREAM_METADATA_KEY, getGlobalKnowledgeRoot } from "../server/knowledge.ts";
-import { resolveActiveSkillsForEngineer } from "../server/skills.ts";
-import { saveEngineer, writeProjectTeam } from "../server/storage.ts";
-import { createEngineerTools } from "../server/tools.ts";
+import { resolveActiveSkillsForWorker } from "../server/skills.ts";
+import { saveWorker, writeProjectWorkforce } from "../server/storage.ts";
+import { createFactoryTools } from "../server/tools.ts";
 import {
   createMockPaseo,
   createMockPluginServer,
   createTempEnv,
   makeAgent,
-  makeEngineer,
+  makeWorker,
   makeToolContext,
   makeWorkspace,
 } from "./helpers/mock-paseo.mjs";
 
 test("2-tier skill precedence (project > global) and scope disable flags", async () => {
-  const env = await createTempEnv("paseo-engineers-skill-prec-");
+  const env = await createTempEnv("factory-skill-prec-");
   const server = createMockPluginServer();
   const cleanup = contribute(server);
 
   try {
-    const eng = makeEngineer({ slug: "fe", name: "FE", globalSkillsEnabled: true });
-    await saveEngineer(eng);
+    const eng = makeWorker({ slug: "fe", name: "FE", globalSkillsEnabled: true });
+    await saveWorker(eng);
     const assignOn = { projectSkillsEnabled: true };
-    await writeProjectTeam(env.projectDir, { version: 1, engineers: { fe: assignOn } });
+    await writeProjectWorkforce(env.projectDir, { version: 1, workers: { fe: assignOn } });
 
     const mock = createMockPaseo({
       projects: [{ projectId: "prj_p", projectDisplayName: "P", projectRootPath: env.projectDir }],
@@ -46,9 +46,9 @@ test("2-tier skill precedence (project > global) and scope disable flags", async
       id: "agent_fe",
       workspaceId: "ws_p",
       cwd: env.projectDir,
-      metadata: { [ENGINEER_METADATA_KEY]: { engineerSlug: "fe" } },
+      metadata: { [WORKER_METADATA_KEY]: { workerSlug: "fe" } },
     });
-    const skillTool = createEngineerTools().find((t) => t.name === "engineers_skill_manage");
+    const skillTool = createFactoryTools().find((t) => t.name === "factory_skill_manage");
 
     // Create deploy in both tiers
     await skillTool.execute(
@@ -60,21 +60,21 @@ test("2-tier skill precedence (project > global) and scope disable flags", async
       ctx,
     );
 
-    const resolved1 = await resolveEngineerContext({
+    const resolved1 = await resolveWorkerContext({
       paseo: mock.paseo,
-      engineer: eng,
+      worker: eng,
       assigned: [],
       assignment: assignOn,
       projectPath: env.projectDir,
       projectName: "P",
-      isAssignedEngineer: true,
+      isAssignedWorker: true,
     });
     assert.equal(resolved1.activeSkills.find((s) => s.id === "deploy")?.scope, "project");
     assert.doesNotMatch(resolved1.skillsPrompt, /shared/i);
 
     // Turn off projectSkillsEnabled -> global wins
-    const activeGlobal = await resolveActiveSkillsForEngineer({
-      engineer: eng,
+    const activeGlobal = await resolveActiveSkillsForWorker({
+      worker: eng,
       assignment: { projectSkillsEnabled: false },
       projectPath: env.projectDir,
     });
@@ -82,8 +82,8 @@ test("2-tier skill precedence (project > global) and scope disable flags", async
 
     // Turn off globalSkillsEnabled too -> no active skills
     const engOff = { ...eng, globalSkillsEnabled: false };
-    const activeNone = await resolveActiveSkillsForEngineer({
-      engineer: engOff,
+    const activeNone = await resolveActiveSkillsForWorker({
+      worker: engOff,
       assignment: { projectSkillsEnabled: false },
       projectPath: env.projectDir,
     });
@@ -94,29 +94,29 @@ test("2-tier skill precedence (project > global) and scope disable flags", async
   }
 });
 
-test("engineers_skill_manage supports all 8 actions across project and global scopes, rejects shared scope, and enforces assignment/scope binding", async () => {
-  const env = await createTempEnv("paseo-engineers-skill-tool-");
+test("factory_skill_manage supports all 8 actions across project and global scopes, rejects shared scope, and enforces assignment/scope binding", async () => {
+  const env = await createTempEnv("factory-skill-tool-");
   const server = createMockPluginServer();
   const cleanup = contribute(server);
 
   try {
-    await saveEngineer(makeEngineer({ slug: "fe", name: "FE", globalSkillsEnabled: false }));
-    await saveEngineer(makeEngineer({ slug: "outsider", name: "Outsider", globalSkillsEnabled: true }));
-    await writeProjectTeam(env.projectDir, {
+    await saveWorker(makeWorker({ slug: "fe", name: "FE", globalSkillsEnabled: false }));
+    await saveWorker(makeWorker({ slug: "outsider", name: "Outsider", globalSkillsEnabled: true }));
+    await writeProjectWorkforce(env.projectDir, {
       version: 1,
-      engineers: { fe: { projectSkillsEnabled: true } },
+      workers: { fe: { projectSkillsEnabled: true } },
     });
 
     const mock = createMockPaseo({
       projects: [{ projectId: "prj_t", projectDisplayName: "T", projectRootPath: env.projectDir }],
       workspaces: [makeWorkspace({ id: "ws_t", projectId: "prj_t", projectRootPath: env.projectDir })],
     });
-    const skillTool = createEngineerTools().find((t) => t.name === "engineers_skill_manage");
+    const skillTool = createFactoryTools().find((t) => t.name === "factory_skill_manage");
     const ctx = makeToolContext(mock.paseo, {
       id: "agent_fe",
       workspaceId: "ws_t",
       cwd: env.projectDir,
-      metadata: { [ENGINEER_METADATA_KEY]: { engineerSlug: "fe" } },
+      metadata: { [WORKER_METADATA_KEY]: { workerSlug: "fe" } },
     });
 
     // Input schema accepts only the 8 actions and only project/global scopes
@@ -190,7 +190,7 @@ test("engineers_skill_manage supports all 8 actions across project and global sc
       ctx,
     );
     assert.equal(rf.isError, undefined);
-    assert.equal(existsSync(path.join(env.projectDir, ".paseo", "engineers", "fe", "skills", "check-flow", "scripts")), false);
+    assert.equal(existsSync(path.join(env.projectDir, ".paseo-factory", "workers", "fe", "skills", "check-flow", "scripts")), false);
 
     // delete whole skill
     const readFinal = await skillTool.execute({ action: "read", id: "check-flow" }, ctx);
@@ -208,7 +208,7 @@ test("engineers_skill_manage supports all 8 actions across project and global sc
         id: "agent_out",
         workspaceId: "ws_t",
         cwd: env.projectDir,
-        metadata: { [ENGINEER_METADATA_KEY]: { engineerSlug: "outsider" } },
+        metadata: { [WORKER_METADATA_KEY]: { workerSlug: "outsider" } },
       }),
     );
     assert.match(unassignedRes.text, /UNASSIGNED/);
@@ -217,11 +217,11 @@ test("engineers_skill_manage supports all 8 actions across project and global sc
       /UNASSIGNED/,
     );
     assert.match(
-      (await skillTool.execute({ action: "list" }, makeToolContext(mock.paseo, { background: true, workspaceId: "ws_t", metadata: { [ENGINEER_METADATA_KEY]: { engineerSlug: "fe" } } }))).text,
+      (await skillTool.execute({ action: "list" }, makeToolContext(mock.paseo, { background: true, workspaceId: "ws_t", metadata: { [WORKER_METADATA_KEY]: { workerSlug: "fe" } } }))).text,
       /DISABLED/,
     );
     assert.match(
-      (await skillTool.execute({ action: "list" }, makeToolContext(mock.paseo, { workspaceId: "ws_t", metadata: { [DREAM_METADATA_KEY]: "d1", [ENGINEER_METADATA_KEY]: { engineerSlug: "fe" } } }))).text,
+      (await skillTool.execute({ action: "list" }, makeToolContext(mock.paseo, { workspaceId: "ws_t", metadata: { [DREAM_METADATA_KEY]: "d1", [WORKER_METADATA_KEY]: { workerSlug: "fe" } } }))).text,
       /DISABLED/,
     );
   } finally {
@@ -231,17 +231,17 @@ test("engineers_skill_manage supports all 8 actions across project and global sc
 });
 
 test("learnRpc sends queued prompt to the same focused agent for project/global scopes and enforces guards", async () => {
-  const env = await createTempEnv("paseo-engineers-learn-");
+  const env = await createTempEnv("factory-learn-");
   const server = createMockPluginServer();
   const cleanup = contribute(server);
 
   try {
-    await saveEngineer(makeEngineer({ slug: "fe", name: "FE", globalSkillsEnabled: true }));
-    await saveEngineer(makeEngineer({ slug: "fe-off", name: "FE Off", globalSkillsEnabled: false }));
-    await saveEngineer(makeEngineer({ slug: "outsider", name: "Outsider" }));
-    await writeProjectTeam(env.projectDir, {
+    await saveWorker(makeWorker({ slug: "fe", name: "FE", globalSkillsEnabled: true }));
+    await saveWorker(makeWorker({ slug: "fe-off", name: "FE Off", globalSkillsEnabled: false }));
+    await saveWorker(makeWorker({ slug: "outsider", name: "Outsider" }));
+    await writeProjectWorkforce(env.projectDir, {
       version: 1,
-      engineers: {
+      workers: {
         fe: { projectSkillsEnabled: true },
         "fe-off": { projectSkillsEnabled: false },
       },
@@ -249,13 +249,13 @@ test("learnRpc sends queued prompt to the same focused agent for project/global 
 
     const ws = makeWorkspace({ id: "ws_l", projectId: "prj_l", projectRootPath: env.projectDir });
     const agents = [
-      makeAgent({ id: "a_fe", workspaceId: "ws_l", engineerSlug: "fe", engineerName: "FE" }),
-      makeAgent({ id: "a_off", workspaceId: "ws_l", engineerSlug: "fe-off", engineerName: "FE Off" }),
-      makeAgent({ id: "a_out", workspaceId: "ws_l", engineerSlug: "outsider", engineerName: "Outsider" }),
+      makeAgent({ id: "a_fe", workspaceId: "ws_l", workerSlug: "fe", workerName: "FE" }),
+      makeAgent({ id: "a_off", workspaceId: "ws_l", workerSlug: "fe-off", workerName: "FE Off" }),
+      makeAgent({ id: "a_out", workspaceId: "ws_l", workerSlug: "outsider", workerName: "Outsider" }),
       makeAgent({ id: "a_plain", workspaceId: "ws_l", title: "Plain" }),
-      makeAgent({ id: "a_arch", workspaceId: "ws_l", archivedAt: "2026-01-01T00:00:00Z", engineerSlug: "fe" }),
-      makeAgent({ id: "a_bg", workspaceId: "ws_l", background: true, engineerSlug: "fe" }),
-      makeAgent({ id: "a_other_ws", workspaceId: "ws_other", engineerSlug: "fe" }),
+      makeAgent({ id: "a_arch", workspaceId: "ws_l", archivedAt: "2026-01-01T00:00:00Z", workerSlug: "fe" }),
+      makeAgent({ id: "a_bg", workspaceId: "ws_l", background: true, workerSlug: "fe" }),
+      makeAgent({ id: "a_other_ws", workspaceId: "ws_other", workerSlug: "fe" }),
     ];
     const mock = createMockPaseo({
       projects: [{ projectId: "prj_l", projectDisplayName: "L", projectRootPath: env.projectDir }],
@@ -300,7 +300,7 @@ test("learnRpc sends queued prompt to the same focused agent for project/global 
 });
 
 test("removed shared scope is rejected at schema/RPC boundaries, legacy _shared disk files are ignored, global skill CRUD and UI undo work end to end", async () => {
-  const env = await createTempEnv("paseo-engineers-skill-e2e-");
+  const env = await createTempEnv("factory-skill-e2e-");
   const server = createMockPluginServer();
   const cleanup = contribute(server);
 
@@ -317,9 +317,9 @@ test("removed shared scope is rejected at schema/RPC boundaries, legacy _shared 
       false,
     );
 
-    const eng = makeEngineer({ slug: "fe", name: "FE" });
-    await saveEngineer(eng);
-    await writeProjectTeam(env.projectDir, { version: 1, engineers: { fe: {} } });
+    const eng = makeWorker({ slug: "fe", name: "FE" });
+    await saveWorker(eng);
+    await writeProjectWorkforce(env.projectDir, { version: 1, workers: { fe: {} } });
 
     // Pre-existing legacy _shared directory on disk is ignored even while valid global skills load
     const legacySharedSkill = path.join(getGlobalKnowledgeRoot(), "skills", "_shared", "legacy-team", "SKILL.md");
@@ -332,12 +332,12 @@ test("removed shared scope is rejected at schema/RPC boundaries, legacy _shared 
     });
 
     // Global scope tool CRUD (create -> patch -> write_file -> remove_file -> delete)
-    const skillTool = createEngineerTools().find((t) => t.name === "engineers_skill_manage");
+    const skillTool = createFactoryTools().find((t) => t.name === "factory_skill_manage");
     const toolCtx = makeToolContext(mock.paseo, {
       id: "agent_fe",
       workspaceId: "ws_e2e",
       cwd: env.projectDir,
-      metadata: { [ENGINEER_METADATA_KEY]: { engineerSlug: "fe" } },
+      metadata: { [WORKER_METADATA_KEY]: { workerSlug: "fe" } },
     });
     const gCreate = await skillTool.execute(
       {
@@ -374,22 +374,22 @@ test("removed shared scope is rejected at schema/RPC boundaries, legacy _shared 
     assert.equal(gSub.isError, undefined);
 
     // Valid global skill resolves and appears in skillsPrompt while legacy _shared skill is absent
-    const active = await resolveActiveSkillsForEngineer({
-      engineer: eng,
+    const active = await resolveActiveSkillsForWorker({
+      worker: eng,
       assignment: {},
       projectPath: env.projectDir,
     });
     assert.equal(active.some((s) => s.id === "global-habit" && s.scope === "global"), true);
     assert.equal(active.some((s) => s.id === "legacy-team"), false);
 
-    const resolvedCtx = await resolveEngineerContext({
+    const resolvedCtx = await resolveWorkerContext({
       paseo: mock.paseo,
-      engineer: eng,
-      assigned: [{ engineer: eng, activeInstances: [] }],
+      worker: eng,
+      assigned: [{ worker: eng, activeInstances: [] }],
       assignment: {},
       projectPath: env.projectDir,
       projectName: "E2E",
-      isAssignedEngineer: true,
+      isAssignedWorker: true,
     });
     assert.match(resolvedCtx.skillsPrompt, /global-habit/);
     assert.equal(resolvedCtx.skillsPrompt.includes("legacy-team"), false);
@@ -413,7 +413,7 @@ test("removed shared scope is rejected at schema/RPC boundaries, legacy _shared 
     assert.equal(gDel.structuredContent.deleted, true);
 
     // UI-created global skill can be undone (removed from disk) and undone again (restored)
-    const globalTarget = { scope: "global", engineerSlug: "fe" };
+    const globalTarget = { scope: "global", workerSlug: "fe" };
     const skillFile = { kind: "skill", id: "release-check", path: "SKILL.md" };
     const skillContent = "---\nname: release-check\ndescription: Check release\n---\n1. Run check.\n";
     const created = await server.invokeRpc(
@@ -423,7 +423,7 @@ test("removed shared scope is rejected at schema/RPC boundaries, legacy _shared 
     );
     assert.ok(created.journalId);
     assert.equal(
-      (await resolveActiveSkillsForEngineer({ engineer: eng, assignment: {}, projectPath: env.projectDir }))
+      (await resolveActiveSkillsForWorker({ worker: eng, assignment: {}, projectPath: env.projectDir }))
         .some((s) => s.id === "release-check" && s.scope === "global"),
       true,
     );

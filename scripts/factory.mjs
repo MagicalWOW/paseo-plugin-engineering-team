@@ -5,21 +5,21 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-  ENGINEER_SLUG_REGEX,
-  normalizeGuilds,
-  parseEngineerMarkdown,
-  parseProjectTeam,
-  serializeEngineerMarkdown,
-  serializeProjectTeam,
+  WORKER_SLUG_REGEX,
+  normalizeTeams,
+  parseProjectWorkforce,
+  parseWorkerMarkdown,
+  serializeProjectWorkforce,
+  serializeWorkerMarkdown,
   slugify,
   validateProviderOptions as validateCanonicalProviderOptions,
-} from "../server/engineer-format.mjs";
+} from "../server/worker-format.mjs";
 import { RESERVED_SLASH_COMMANDS, toSlashCommandName } from "../shared/slash-commands.mjs";
 
 export {
   RESERVED_SLASH_COMMANDS,
-  parseEngineerMarkdown,
-  serializeEngineerMarkdown,
+  parseWorkerMarkdown,
+  serializeWorkerMarkdown,
 };
 
 class CliError extends Error {
@@ -57,22 +57,22 @@ const CUSTOM_MODEL_FLAGS = [
 ];
 
 const GLOBAL_KNOWLEDGE_FLAGS = [
-  ["global-memory", "no-global-memory", "globalMemoryEnabled", "global engineer memory"],
-  ["global-skills", "no-global-skills", "globalSkillsEnabled", "global engineer skills"],
+  ["global-memory", "no-global-memory", "globalMemoryEnabled", "global worker memory"],
+  ["global-skills", "no-global-skills", "globalSkillsEnabled", "global worker skills"],
 ];
 
 const PROJECT_KNOWLEDGE_FLAGS = [
-  ["project-memory", "no-project-memory", "projectMemoryEnabled", "Enable", "Disable", "project-scoped engineer memory", "on"],
+  ["project-memory", "no-project-memory", "projectMemoryEnabled", "Enable", "Disable", "project-scoped worker memory", "on"],
   ["mute-global-memory", "no-mute-global-memory", "muteGlobalMemory", "Mute", "Unmute", "global memory in this project", "unmuted"],
-  ["project-skills", "no-project-skills", "projectSkillsEnabled", "Enable", "Disable", "project-scoped engineer skills", "on"],
+  ["project-skills", "no-project-skills", "projectSkillsEnabled", "Enable", "Disable", "project-scoped worker skills", "on"],
 ];
 
 const PROJECT_KNOWLEDGE_KEYS = PROJECT_KNOWLEDGE_FLAGS.map(([, , key]) => key);
 
-const EMPTY_ENGINEER_BASE = Object.freeze({
+const EMPTY_WORKER_BASE = Object.freeze({
   slug: "",
   name: "",
-  guilds: [],
+  teams: [],
   goal: "",
   jobDescription: "",
   successCriteria: "",
@@ -117,12 +117,12 @@ function getSlashCommandWarning(slug) {
       ? "is a reserved slash command name"
       : null;
   return reason
-    ? `Slug "${slug}" ${reason}, so Paseo will not register a direct /${slug} slash command (it still works via @${slug} and /engineer ${slug}).`
+    ? `Slug "${slug}" ${reason}, so Paseo will not register a direct /${slug} slash command (it still works via @${slug} and /worker ${slug}; teams also work via /team <team>).`
     : null;
 }
 
-const isUnlaunchableEngineer = (eng) =>
-  eng.modelConfigMode === "profile" ? !eng.agentProfileId : !eng.provider;
+const isUnlaunchableWorker = (worker) =>
+  worker.modelConfigMode === "profile" ? !worker.agentProfileId : !worker.provider;
 
 function pathExistsSync(targetPath) {
   try {
@@ -133,8 +133,8 @@ function pathExistsSync(targetPath) {
   }
 }
 
-function warnOrphanedGlobalDirs(engineersDir, slug, warnings, suffix = "") {
-  const root = path.dirname(engineersDir);
+function warnOrphanedGlobalDirs(workersDir, slug, warnings, suffix = "") {
+  const root = path.dirname(workersDir);
   const dirs = [path.join(root, "memory", slug), path.join(root, "skills", slug)].filter(
     pathExistsSync,
   );
@@ -174,20 +174,20 @@ export function detectGitWorktree(projectPath) {
   return { isWorktree: true, mainRepoRoot: null };
 }
 
-/** Resolve the global engineers directory from environment variables or default ~/.paseo. */
-export function getEngineersDir(env = process.env) {
-  const override = env.PASEO_ENGINEERS_DIR?.trim();
+/** Resolve the global workers directory from environment variables or default ~/.paseo. */
+export function getWorkersDir(env = process.env) {
+  const override = env.PASEO_FACTORY_DIR?.trim();
   if (override) return path.resolve(override);
   const paseoHome = env.PASEO_HOME?.trim() || path.join(os.homedir(), ".paseo");
-  return path.join(path.resolve(paseoHome), "paseo-engineers", "engineers");
+  return path.join(path.resolve(paseoHome), "factory", "workers");
 }
 
-/** Validate an engineer slug and return it, or throw CliError. */
+/** Validate a worker slug and return it, or throw CliError. */
 function validateSlug(slug, label = "slug") {
   const value = String(slug ?? "").trim();
-  if (!value || !ENGINEER_SLUG_REGEX.test(value)) {
+  if (!value || !WORKER_SLUG_REGEX.test(value)) {
     throw new CliError(
-      `Invalid ${label} "${value}". Must match ${ENGINEER_SLUG_REGEX} (lowercase letters, digits, hyphens, underscores; starting with a letter or digit).`,
+      `Invalid ${label} "${value}". Must match ${WORKER_SLUG_REGEX} (lowercase letters, digits, hyphens, underscores; starting with a letter or digit).`,
     );
   }
   return value;
@@ -242,23 +242,23 @@ function assertSafeRegularFileSync(filePath, label = "file") {
   return true;
 }
 
-function assertSafeProjectTeamLocationSync(projectPath) {
-  const dotPaseoDir = path.join(projectPath, ".paseo");
-  const teamFile = path.join(dotPaseoDir, "engineers.json");
+function assertSafeProjectWorkforceLocationSync(projectPath) {
+  const dotFactoryDir = path.join(projectPath, ".paseo-factory");
+  const configFile = path.join(dotFactoryDir, "config.json");
   try {
-    const dirStat = fs.lstatSync(dotPaseoDir);
+    const dirStat = fs.lstatSync(dotFactoryDir);
     if (dirStat.isSymbolicLink()) {
-      throw new CliError(`Refusing to access symlinked ".paseo" directory in ${projectPath}`);
+      throw new CliError(`Refusing to access symlinked ".paseo-factory" directory in ${projectPath}`);
     }
     if (!dirStat.isDirectory()) {
-      throw new CliError(`Refusing to access ".paseo" in ${projectPath}: path is not a directory.`);
+      throw new CliError(`Refusing to access ".paseo-factory" in ${projectPath}: path is not a directory.`);
     }
   } catch (err) {
     if (err instanceof CliError) throw err;
     if (err?.code !== "ENOENT") throw err;
-    return { teamFile, exists: false };
+    return { configFile, exists: false };
   }
-  return { teamFile, exists: assertSafeRegularFileSync(teamFile, ".paseo/engineers.json") };
+  return { configFile, exists: assertSafeRegularFileSync(configFile, ".paseo-factory/config.json") };
 }
 
 /** Write a file atomically via temp file + rename in the same directory. */
@@ -280,13 +280,13 @@ function atomicWriteFile(filePath, content, label = "file") {
   }
 }
 
-const getEngineerFilePath = (slug, engineersDir = getEngineersDir()) =>
-  path.join(engineersDir, `${validateSlug(slug)}.md`);
+const getWorkerFilePath = (slug, workersDir = getWorkersDir()) =>
+  path.join(workersDir, `${validateSlug(slug)}.md`);
 
-function listEngineerFiles(engineersDir) {
+function listWorkerFiles(workersDir) {
   let entries;
   try {
-    entries = fs.readdirSync(engineersDir, { withFileTypes: true });
+    entries = fs.readdirSync(workersDir, { withFileTypes: true });
   } catch (err) {
     if (err?.code === "ENOENT") return [];
     throw err;
@@ -296,34 +296,34 @@ function listEngineerFiles(engineersDir) {
     if (!entry.name.endsWith(".md") || entry.name.startsWith(".")) continue;
     if (entry.isSymbolicLink() || !entry.isFile()) continue;
     const slug = entry.name.slice(0, -3);
-    if (ENGINEER_SLUG_REGEX.test(slug)) files.push({ slug, filePath: path.join(engineersDir, entry.name) });
+    if (WORKER_SLUG_REGEX.test(slug)) files.push({ slug, filePath: path.join(workersDir, entry.name) });
   }
   return files;
 }
 
-function loadAllEngineers(engineersDir = getEngineersDir(), options = {}) {
+function loadAllWorkers(workersDir = getWorkersDir(), options = {}) {
   const stderr = options.stderr ?? process.stderr;
-  const engineers = [];
-  for (const { slug, filePath } of listEngineerFiles(engineersDir)) {
+  const workers = [];
+  for (const { slug, filePath } of listWorkerFiles(workersDir)) {
     try {
-      engineers.push(parseEngineerMarkdown(fs.readFileSync(filePath, "utf8"), slug));
+      workers.push(parseWorkerMarkdown(fs.readFileSync(filePath, "utf8"), slug));
     } catch (err) {
-      writeWarning(stderr, `Skipping unreadable or malformed engineer file "${filePath}": ${errMsg(err)}`);
+      writeWarning(stderr, `Skipping unreadable or malformed worker file "${filePath}": ${errMsg(err)}`);
     }
   }
-  return engineers.sort((a, b) => a.slug.localeCompare(b.slug));
+  return workers.sort((a, b) => a.slug.localeCompare(b.slug));
 }
 
-function loadEngineer(slug, engineersDir = getEngineersDir()) {
+function loadWorker(slug, workersDir = getWorkersDir()) {
   const validSlug = validateSlug(slug);
-  const filePath = path.join(engineersDir, `${validSlug}.md`);
-  if (!assertSafeRegularFileSync(filePath, "engineer file")) return null;
-  return parseEngineerMarkdown(fs.readFileSync(filePath, "utf8"), validSlug);
+  const filePath = path.join(workersDir, `${validSlug}.md`);
+  if (!assertSafeRegularFileSync(filePath, "worker file")) return null;
+  return parseWorkerMarkdown(fs.readFileSync(filePath, "utf8"), validSlug);
 }
 
-function saveEngineer(engineer, engineersDir = getEngineersDir()) {
-  const filePath = getEngineerFilePath(engineer.slug, engineersDir);
-  atomicWriteFile(filePath, asCliError(() => serializeEngineerMarkdown(engineer)), "engineer file");
+function saveWorker(worker, workersDir = getWorkersDir()) {
+  const filePath = getWorkerFilePath(worker.slug, workersDir);
+  atomicWriteFile(filePath, asCliError(() => serializeWorkerMarkdown(worker)), "worker file");
   return filePath;
 }
 
@@ -340,42 +340,50 @@ export function resolveProjectRoot(explicitProject, cwd = process.cwd()) {
   }
 }
 
-export function getProjectTeamFilePath(projectPath) {
-  return path.join(projectPath, ".paseo", "engineers.json");
+export function getProjectWorkforceFilePath(projectPath) {
+  return path.join(projectPath, ".paseo-factory", "config.json");
 }
 
-function loadProjectTeamState(projectPath) {
-  const { teamFile, exists } = assertSafeProjectTeamLocationSync(projectPath);
-  if (!exists) return { team: { version: 1, engineers: {} }, teamFile, exists: false };
+function loadProjectWorkforceState(projectPath) {
+  const { configFile, exists } = assertSafeProjectWorkforceLocationSync(projectPath);
+  if (!exists) return { workforce: { version: 1, workers: {} }, configFile, exists: false };
   try {
-    return { team: parseProjectTeam(fs.readFileSync(teamFile, "utf8")), teamFile, exists: true };
+    return {
+      workforce: parseProjectWorkforce(fs.readFileSync(configFile, "utf8")),
+      configFile,
+      exists: true,
+    };
   } catch (err) {
-    throw new CliError(`Failed to parse ${teamFile}: ${errMsg(err)}`);
+    throw new CliError(`Failed to parse ${configFile}: ${errMsg(err)}`);
   }
 }
 
-function saveProjectTeam(projectPath, teamConfig) {
-  const { teamFile } = assertSafeProjectTeamLocationSync(projectPath);
-  atomicWriteFile(teamFile, asCliError(() => serializeProjectTeam(teamConfig)), ".paseo/engineers.json");
-  return teamFile;
+function saveProjectWorkforce(projectPath, workforceConfig) {
+  const { configFile } = assertSafeProjectWorkforceLocationSync(projectPath);
+  atomicWriteFile(
+    configFile,
+    asCliError(() => serializeProjectWorkforce(workforceConfig)),
+    ".paseo-factory/config.json",
+  );
+  return configFile;
 }
 
-function aggregateGuilds(engineers) {
+function aggregateTeams(workers) {
   const map = new Map();
-  for (const eng of engineers) {
-    for (const guildName of eng.guilds) {
-      const guildSlug = slugify(guildName);
-      if (!guildSlug) continue;
-      let entry = map.get(guildSlug);
-      if (!entry) map.set(guildSlug, (entry = { name: guildName, slug: guildSlug, slugs: new Set() }));
-      entry.slugs.add(eng.slug);
+  for (const worker of workers) {
+    for (const teamName of worker.teams) {
+      const teamSlug = slugify(teamName);
+      if (!teamSlug) continue;
+      let entry = map.get(teamSlug);
+      if (!entry) map.set(teamSlug, (entry = { name: teamName, slug: teamSlug, slugs: new Set() }));
+      entry.slugs.add(worker.slug);
     }
   }
   return [...map.values()]
     .sort((a, b) => a.slug.localeCompare(b.slug))
-    .map((g) => {
-      const engineerSlugs = [...g.slugs].sort();
-      return { name: g.name, slug: g.slug, engineerSlugs, count: engineerSlugs.length };
+    .map((t) => {
+      const workerSlugs = [...t.slugs].sort();
+      return { name: t.name, slug: t.slug, workerSlugs, count: workerSlugs.length };
     });
 }
 
@@ -466,13 +474,13 @@ function readTextSource(inlineValue, filePath, flagLabel, stdinState, cwd = proc
   return normalizeTextInput(fs.readFileSync(resolved, "utf8"));
 }
 
-const splitCsvGuilds = (rawList) =>
+const splitCsvTeams = (rawList) =>
   (rawList ?? []).flatMap((raw) => String(raw).split(",").map((p) => p.trim()).filter(Boolean));
 
-function parseGuildFlagMap(rawList, flagName) {
+function parseTeamFlagMap(rawList, flagName) {
   const map = new Map();
   for (const raw of rawList ?? []) {
-    const parsed = normalizeGuilds(splitCsvGuilds([raw]));
+    const parsed = normalizeTeams(splitCsvTeams([raw]));
     if (parsed.length === 0) throw new CliError(`Option --${flagName} cannot be empty.`);
     for (const label of parsed) map.set(slugify(label), label);
   }
@@ -495,8 +503,8 @@ function resolveFlagGroup(values, defs, fallbackSource) {
   return out;
 }
 
-/** Apply create/edit/duplicate options onto a base engineer config with strict mode validation. */
-function applyEngineerMutationOptions(
+/** Apply create/edit/duplicate options onto a base worker config with strict mode validation. */
+function applyWorkerMutationOptions(
   base,
   values,
   resolvedSlug,
@@ -504,7 +512,7 @@ function applyEngineerMutationOptions(
   cwd = process.cwd(),
   { command = "edit", warnings = [] } = {},
 ) {
-  if (!resolvedName) throw new CliError("Engineer name cannot be empty.");
+  if (!resolvedName) throw new CliError("Worker name cannot be empty.");
 
   const stdinState = { used: false };
   const sections = {};
@@ -513,17 +521,17 @@ function applyEngineerMutationOptions(
     sections[prop] = text !== undefined ? text.trim() : (base[prop] ?? "");
   }
 
-  let guilds =
-    values.guilds !== undefined ? normalizeGuilds(splitCsvGuilds(values.guilds)) : [...base.guilds];
-  const addedGuilds = parseGuildFlagMap(values["add-guild"], "add-guild");
-  const removedGuilds = parseGuildFlagMap(values["remove-guild"], "remove-guild");
-  for (const [guildSlug, label] of removedGuilds) {
-    if (addedGuilds.has(guildSlug)) {
-      throw new CliError(`Cannot pass both --add-guild and --remove-guild for the same guild "${label}".`);
+  let teams =
+    values.teams !== undefined ? normalizeTeams(splitCsvTeams(values.teams)) : [...base.teams];
+  const addedTeams = parseTeamFlagMap(values["add-team"], "add-team");
+  const removedTeams = parseTeamFlagMap(values["remove-team"], "remove-team");
+  for (const [teamSlug, label] of removedTeams) {
+    if (addedTeams.has(teamSlug)) {
+      throw new CliError(`Cannot pass both --add-team and --remove-team for the same team "${label}".`);
     }
   }
-  if (addedGuilds.size > 0) guilds = normalizeGuilds([...guilds, ...addedGuilds.values()]);
-  if (removedGuilds.size > 0) guilds = guilds.filter((g) => !removedGuilds.has(slugify(g)));
+  if (addedTeams.size > 0) teams = normalizeTeams([...teams, ...addedTeams.values()]);
+  if (removedTeams.size > 0) teams = teams.filter((t) => !removedTeams.has(slugify(t)));
 
   const hasProfile = values.profile !== undefined;
   const hasClearProfile = Boolean(values["clear-profile"]);
@@ -556,7 +564,7 @@ function applyEngineerMutationOptions(
   ) {
     const profileDesc = base.agentProfileId ? ` (profile "${base.agentProfileId}")` : "";
     throw new CliError(
-      `Engineer "${base.slug}" uses profile mode${profileDesc}. Custom model options (${nonProviderCustom.join(", ")}) are ignored in profile mode. Pass --clear-profile or --provider <provider> to switch to custom mode.`,
+      `Worker "${base.slug}" uses profile mode${profileDesc}. Custom model options (${nonProviderCustom.join(", ")}) are ignored in profile mode. Pass --clear-profile or --provider <provider> to switch to custom mode.`,
     );
   }
 
@@ -626,36 +634,40 @@ function applyEngineerMutationOptions(
   const result = {
     slug: resolvedSlug,
     name: resolvedName,
-    guilds,
+    teams,
     ...sections,
     ...modelFields,
     ...resolveFlagGroup(values, GLOBAL_KNOWLEDGE_FLAGS, base),
   };
 
   if (
-    isUnlaunchableEngineer(result) &&
+    isUnlaunchableWorker(result) &&
     (command === "create" ||
       command === "duplicate" ||
-      !isUnlaunchableEngineer(base) ||
+      !isUnlaunchableWorker(base) ||
       hasClearProfile ||
       hasProfile ||
       hasProvider)
   ) {
     warnings.push(
-      `Engineer "${result.slug}" has no profile or provider configured and cannot be launched in Paseo until you set --profile or --provider.`,
+      `Worker "${result.slug}" has no profile or provider configured and cannot be launched in Paseo until you set --profile or --provider.`,
     );
   }
   return result;
 }
 
-function formatModelSummary(eng) {
-  if (eng.modelConfigMode === "profile") {
-    return eng.agentProfileId ? `profile:${eng.agentProfileId}` : "profile:(unset)";
+function formatModelSummary(worker) {
+  if (worker.modelConfigMode === "profile") {
+    return worker.agentProfileId ? `profile:${worker.agentProfileId}` : "profile:(unset)";
   }
-  const spec = eng.provider ? (eng.model ? `${eng.provider}/${eng.model}` : eng.provider) : "(unset)";
+  const spec = worker.provider
+    ? worker.model
+      ? `${worker.provider}/${worker.model}`
+      : worker.provider
+    : "(unset)";
   const extras = [];
-  if (eng.modeId) extras.push(`mode=${eng.modeId}`);
-  if (eng.thinkingOptionId) extras.push(`thinking=${eng.thinkingOptionId}`);
+  if (worker.modeId) extras.push(`mode=${worker.modeId}`);
+  if (worker.thinkingOptionId) extras.push(`thinking=${worker.thinkingOptionId}`);
   return extras.length > 0 ? `${spec} (${extras.join(", ")})` : spec;
 }
 
@@ -673,23 +685,23 @@ function mutationOptions(mode) {
   return [
     ...(isCreate
       ? [
-          ["--name <name>", "Engineer display name (required)"],
-          ["--slug <slug>", "Engineer slug (auto-derived from name if omitted)"],
-          ["--guilds <csv>", "Comma-separated guild names (repeatable; alias: --guild)", true],
+          ["--name <name>", "Worker display name (required)"],
+          ["--slug <slug>", "Worker slug (auto-derived from name if omitted)"],
+          ["--teams <csv>", "Comma-separated team names (repeatable; alias: --team)", true],
         ]
       : [
           ...(mode === "edit"
             ? [
-                ["--new-slug <slug>", "Rename engineer slug and markdown filename"],
+                ["--new-slug <slug>", "Rename worker slug and markdown filename"],
                 ["--name <name>", "Update display name"],
               ]
             : [
                 ["--name <name>", 'New display name (default: "<Source Name> Copy")'],
-                ["--slug <slug>", 'New engineer slug (derived from --name, or unique "<slug>-copy" if both omitted)'],
+                ["--slug <slug>", 'New worker slug (derived from --name, or unique "<slug>-copy" if both omitted)'],
               ]),
-          ["--guilds <csv>", "Replace all guilds (empty string clears guilds; alias: --guild)", true],
-          ["--add-guild <guild>", "Add a guild (repeatable)", true],
-          ["--remove-guild <guild>", "Remove a guild (repeatable)", true],
+          ["--teams <csv>", "Replace all teams (empty string clears teams; alias: --team)", true],
+          ["--add-team <team>", "Add a team (repeatable)", true],
+          ["--remove-team <team>", "Remove a team (repeatable)", true],
         ]),
     ...TEXT_SECTIONS.flatMap(([flag, , title]) => [
       [`--${flag} <text>`, `${verb}${title} section${isCreate ? " text" : ""}`],
@@ -768,11 +780,11 @@ function emitOutput(ctx, values, jsonValue, humanText) {
   return 0;
 }
 
-function requireEngineer(rawSlug, ctx, label = "slug") {
+function requireWorker(rawSlug, ctx, label = "slug") {
   const slug = validateSlug(rawSlug, label);
-  const engineer = loadEngineer(slug, ctx.engineersDir);
-  if (!engineer) throw new CliError(`Engineer "${slug}" not found in ${ctx.engineersDir}.`);
-  return { slug, engineer };
+  const worker = loadWorker(slug, ctx.workersDir);
+  if (!worker) throw new CliError(`Worker "${slug}" not found in ${ctx.workersDir}.`);
+  return { slug, worker };
 }
 
 function deriveSlugFromName(name) {
@@ -781,21 +793,21 @@ function deriveSlugFromName(name) {
   return validateSlug(derived);
 }
 
-function clearDefaultEngineers(team) {
+function clearDefaultWorkers(workforce) {
   let hadDefault = false;
-  for (const existingSlug of Object.keys(team.engineers)) {
-    if (team.engineers[existingSlug]?.default) {
-      delete team.engineers[existingSlug].default;
+  for (const existingSlug of Object.keys(workforce.workers)) {
+    if (workforce.workers[existingSlug]?.default) {
+      delete workforce.workers[existingSlug].default;
       hadDefault = true;
     }
   }
   return hadDefault;
 }
 
-function requireAssigned(team, slug, projectPath, withAssignHint = false) {
-  if (!Object.hasOwn(team.engineers, slug)) {
-    const hint = withAssignHint ? ` Assign it first with "paseo-engineers project assign ${slug}".` : "";
-    throw new CliError(`Engineer "${slug}" is not assigned to project ${projectPath}.${hint}`);
+function requireAssigned(workforce, slug, projectPath, withAssignHint = false) {
+  if (!Object.hasOwn(workforce.workers, slug)) {
+    const hint = withAssignHint ? ` Assign it first with "factory project assign ${slug}".` : "";
+    throw new CliError(`Worker "${slug}" is not assigned to project ${projectPath}.${hint}`);
   }
 }
 
@@ -827,139 +839,139 @@ function resolveValidatedProjectPath(explicitProject, ctx) {
   return projectPath;
 }
 
-function finalizeEngineerSave(
+function finalizeWorkerSave(
   ctx,
   values,
-  engineer,
+  worker,
   warnings,
   humanMessage,
   checkSlash = true,
   shouldSave = true,
 ) {
-  if (shouldSave) saveEngineer(engineer, ctx.engineersDir);
+  if (shouldSave) saveWorker(worker, ctx.workersDir);
   if (checkSlash) {
-    const slashWarning = getSlashCommandWarning(engineer.slug);
+    const slashWarning = getSlashCommandWarning(worker.slug);
     if (slashWarning) warnings.push(slashWarning);
   }
   for (const warning of warnings) writeWarning(ctx.stderr, warning);
-  return emitOutput(ctx, values, engineer, humanMessage);
+  return emitOutput(ctx, values, worker, humanMessage);
 }
 
 const COMMANDS = {
   list: defineCommand({
-    usage: "paseo-engineers list [--guild <guild>] [--json]",
-    summary: "List all global engineers stored in the engineers directory.",
-    options: [["--guild <guild>", "Filter engineers belonging to this guild"]],
+    usage: "factory list [--team <team>] [--json]",
+    summary: "List all global workers stored in the workers directory.",
+    options: [["--team <team>", "Filter workers belonging to this team"]],
     jsonDesc: "Output JSON array",
     colWidth: 26,
     args: 0,
     run({ values }, ctx) {
-      const targetGuild = values.guild !== undefined ? slugify(values.guild) : null;
-      if (values.guild !== undefined && !targetGuild) {
-        throw new CliError(`Invalid --guild filter "${values.guild}".`);
+      const targetTeam = values.team !== undefined ? slugify(values.team) : null;
+      if (values.team !== undefined && !targetTeam) {
+        throw new CliError(`Invalid --team filter "${values.team}".`);
       }
-      let engineers = loadAllEngineers(ctx.engineersDir, { stderr: ctx.stderr });
-      if (targetGuild) engineers = engineers.filter((e) => e.guilds.some((g) => slugify(g) === targetGuild));
+      let workers = loadAllWorkers(ctx.workersDir, { stderr: ctx.stderr });
+      if (targetTeam) workers = workers.filter((w) => w.teams.some((t) => slugify(t) === targetTeam));
       const text =
-        engineers.length === 0
-          ? values.guild
-            ? `No engineers found in guild "${values.guild}".\n`
-            : "No engineers found.\n"
+        workers.length === 0
+          ? values.team
+            ? `No workers found in team "${values.team}".\n`
+            : "No workers found.\n"
           : `${formatTable(
-              ["SLUG", "NAME", "GUILDS", "MODEL"],
-              engineers.map((e) => [
-                e.slug,
-                e.name,
-                e.guilds.length > 0 ? e.guilds.join(", ") : "-",
-                formatModelSummary(e),
+              ["SLUG", "NAME", "TEAMS", "MODEL"],
+              workers.map((w) => [
+                w.slug,
+                w.name,
+                w.teams.length > 0 ? w.teams.join(", ") : "-",
+                formatModelSummary(w),
               ]),
             )}\n`;
-      return emitOutput(ctx, values, engineers, text);
+      return emitOutput(ctx, values, workers, text);
     },
   }),
 
   show: defineCommand({
-    usage: "paseo-engineers show <slug> [--json]",
-    summary: "Show full configuration and prompt sections for a global engineer.",
+    usage: "factory show <slug> [--json]",
+    summary: "Show full configuration and prompt sections for a global worker.",
     jsonDesc: "Output JSON object",
     colWidth: 26,
     args: 1,
     run({ values, positionals }, ctx) {
-      const { engineer } = requireEngineer(positionals[0], ctx);
-      if (values.json) return emitOutput(ctx, values, engineer, "");
+      const { worker } = requireWorker(positionals[0], ctx);
+      if (values.json) return emitOutput(ctx, values, worker, "");
       const lines = [
-        `Slug:    ${engineer.slug}`,
-        `Name:    ${engineer.name}`,
-        `Guilds:  ${engineer.guilds.length > 0 ? engineer.guilds.join(", ") : "-"}`,
-        `Config:  ${formatModelSummary(engineer)}`,
+        `Slug:    ${worker.slug}`,
+        `Name:    ${worker.name}`,
+        `Teams:   ${worker.teams.length > 0 ? worker.teams.join(", ") : "-"}`,
+        `Config:  ${formatModelSummary(worker)}`,
       ];
-      if (Object.keys(engineer.providerOptions).length > 0) {
-        lines.push(`Options: ${JSON.stringify(engineer.providerOptions)}`);
+      if (Object.keys(worker.providerOptions).length > 0) {
+        lines.push(`Options: ${JSON.stringify(worker.providerOptions)}`);
       }
-      if (engineer.globalMemoryEnabled !== undefined || engineer.globalSkillsEnabled !== undefined) {
+      if (worker.globalMemoryEnabled !== undefined || worker.globalSkillsEnabled !== undefined) {
         lines.push(
-          `Global:  memory=${engineer.globalMemoryEnabled !== false ? "on" : "off"}, skills=${engineer.globalSkillsEnabled !== false ? "on" : "off"}`,
+          `Global:  memory=${worker.globalMemoryEnabled !== false ? "on" : "off"}, skills=${worker.globalSkillsEnabled !== false ? "on" : "off"}`,
         );
       }
-      for (const [, prop, title] of TEXT_SECTIONS) lines.push("", `${title}:`, engineer[prop] || "(empty)");
-      return emitOutput(ctx, values, engineer, `${lines.join("\n")}\n`);
+      for (const [, prop, title] of TEXT_SECTIONS) lines.push("", `${title}:`, worker[prop] || "(empty)");
+      return emitOutput(ctx, values, worker, `${lines.join("\n")}\n`);
     },
   }),
 
   create: defineCommand({
-    usage: "paseo-engineers create --name <name> [options]",
+    usage: "factory create --name <name> [options]",
     summary:
-      "Create a new global engineer definition file (<slug>.md).\nUse either --profile <id> OR custom provider/model options (they cannot be combined).",
+      "Create a new global worker definition file (<slug>.md).\nUse either --profile <id> OR custom provider/model options (they cannot be combined).",
     options: mutationOptions("create"),
-    jsonDesc: "Output created engineer as JSON",
+    jsonDesc: "Output created worker as JSON",
     args: 0,
     run({ values }, ctx) {
       if (values.name === undefined) throw new CliError("Missing required option: --name <name>.");
       const name = values.name.trim();
       if (!name) throw new CliError("Option --name cannot be empty.");
       const slug = values.slug !== undefined ? validateSlug(values.slug) : deriveSlugFromName(name);
-      const existingPath = getEngineerFilePath(slug, ctx.engineersDir);
-      if (assertSafeRegularFileSync(existingPath, "engineer file")) {
+      const existingPath = getWorkerFilePath(slug, ctx.workersDir);
+      if (assertSafeRegularFileSync(existingPath, "worker file")) {
         throw new CliError(
-          `Engineer "${slug}" already exists at ${existingPath}. Use "paseo-engineers edit ${slug}" to update it.`,
+          `Worker "${slug}" already exists at ${existingPath}. Use "factory edit ${slug}" to update it.`,
         );
       }
       const warnings = [];
-      const engineer = applyEngineerMutationOptions(EMPTY_ENGINEER_BASE, values, slug, name, ctx.cwd, {
+      const worker = applyWorkerMutationOptions(EMPTY_WORKER_BASE, values, slug, name, ctx.cwd, {
         command: "create",
         warnings,
       });
-      return finalizeEngineerSave(
+      return finalizeWorkerSave(
         ctx,
         values,
-        engineer,
+        worker,
         warnings,
-        `Created engineer "${engineer.slug}" (${engineer.name}).\n`,
+        `Created worker "${worker.slug}" (${worker.name}).\n`,
       );
     },
   }),
 
   edit: defineCommand({
-    usage: "paseo-engineers edit <slug> [options]",
+    usage: "factory edit <slug> [options]",
     summary:
-      "Update fields on an existing global engineer.\nCustom model options require custom mode (pass --clear-profile or --provider to switch from profile mode).",
+      "Update fields on an existing global worker.\nCustom model options require custom mode (pass --clear-profile or --provider to switch from profile mode).",
     options: mutationOptions("edit"),
-    jsonDesc: "Output updated engineer as JSON",
+    jsonDesc: "Output updated worker as JSON",
     args: 1,
     run({ values, positionals }, ctx) {
-      const { slug, engineer: current } = requireEngineer(positionals[0], ctx);
+      const { slug, worker: current } = requireWorker(positionals[0], ctx);
       if (!Object.keys(values).some((k) => k !== "help" && k !== "json")) {
         throw new CliError(
-          'No changes specified. Pass at least one option to update (run "paseo-engineers edit --help" for options).',
+          'No changes specified. Pass at least one option to update (run "factory edit --help" for options).',
         );
       }
       const nextSlug =
         values["new-slug"] !== undefined ? validateSlug(values["new-slug"], "new-slug") : slug;
       const isRename = nextSlug !== slug;
-      const newPath = getEngineerFilePath(nextSlug, ctx.engineersDir);
-      if (isRename && assertSafeRegularFileSync(newPath, "engineer file")) {
+      const newPath = getWorkerFilePath(nextSlug, ctx.workersDir);
+      if (isRename && assertSafeRegularFileSync(newPath, "worker file")) {
         throw new CliError(
-          `Cannot rename "${slug}" to "${nextSlug}": target engineer already exists at ${newPath}.`,
+          `Cannot rename "${slug}" to "${nextSlug}": target worker already exists at ${newPath}.`,
         );
       }
       if (values.name !== undefined && !values.name.trim()) {
@@ -967,7 +979,7 @@ const COMMANDS = {
       }
 
       const warnings = [];
-      const updated = applyEngineerMutationOptions(
+      const updated = applyWorkerMutationOptions(
         current,
         values,
         nextSlug,
@@ -976,25 +988,25 @@ const COMMANDS = {
         { command: "edit", warnings },
       );
       if (isRename) {
-        saveEngineer(updated, ctx.engineersDir);
+        saveWorker(updated, ctx.workersDir);
         try {
-          fs.unlinkSync(getEngineerFilePath(slug, ctx.engineersDir));
+          fs.unlinkSync(getWorkerFilePath(slug, ctx.workersDir));
         } catch (err) {
           if (err?.code !== "ENOENT") throw err;
         }
         warnings.push(
-          `Renaming "${slug}" to "${nextSlug}" does not update .paseo/engineers.json or per-project .paseo/engineers/${slug}/ folders; update affected project assignments manually.`,
+          `Renaming "${slug}" to "${nextSlug}" does not update .paseo-factory/config.json or per-project .paseo-factory/workers/${slug}/ folders; update affected project assignments manually.`,
         );
-        warnOrphanedGlobalDirs(ctx.engineersDir, slug, warnings, ` and not moved to "${nextSlug}"`);
+        warnOrphanedGlobalDirs(ctx.workersDir, slug, warnings, ` and not moved to "${nextSlug}"`);
       }
-      return finalizeEngineerSave(
+      return finalizeWorkerSave(
         ctx,
         values,
         updated,
         warnings,
         isRename
-          ? `Renamed and updated engineer "${slug}" -> "${nextSlug}" (${updated.name}).\n`
-          : `Updated engineer "${updated.slug}" (${updated.name}).\n`,
+          ? `Renamed and updated worker "${slug}" -> "${nextSlug}" (${updated.name}).\n`
+          : `Updated worker "${updated.slug}" (${updated.name}).\n`,
         isRename,
         !isRename,
       );
@@ -1002,14 +1014,14 @@ const COMMANDS = {
   }),
 
   duplicate: defineCommand({
-    usage: "paseo-engineers duplicate <source-slug> [options]",
+    usage: "factory duplicate <source-slug> [options]",
     summary:
-      'Duplicate an existing global engineer into a new markdown file (<new-slug>.md).\nIf --name and --slug are omitted, generates "<Name> Copy" and a unique "<slug>-copy" slug.\nIf only --name is given, derives --slug from --name. If only --slug is given, defaults name to "<Name> Copy".',
+      'Duplicate an existing global worker into a new markdown file (<new-slug>.md).\nIf --name and --slug are omitted, generates "<Name> Copy" and a unique "<slug>-copy" slug.\nIf only --name is given, derives --slug from --name. If only --slug is given, defaults name to "<Name> Copy".',
     options: mutationOptions("duplicate"),
-    jsonDesc: "Output duplicated engineer as JSON",
+    jsonDesc: "Output duplicated worker as JSON",
     args: 1,
     run({ values, positionals }, ctx) {
-      const { slug: sourceSlug, engineer: source } = requireEngineer(
+      const { slug: sourceSlug, worker: source } = requireWorker(
         positionals[0],
         ctx,
         "source slug",
@@ -1024,7 +1036,7 @@ const COMMANDS = {
       let nextSlug = values.slug !== undefined ? validateSlug(values.slug) : "";
 
       if (!nextName && !nextSlug) {
-        const existingSlugs = new Set(listEngineerFiles(ctx.engineersDir).map((f) => f.slug));
+        const existingSlugs = new Set(listWorkerFiles(ctx.workersDir).map((f) => f.slug));
         let idx = 1;
         nextSlug = `${baseSlug}-copy`;
         nextName = `${baseName} Copy`;
@@ -1039,99 +1051,99 @@ const COMMANDS = {
         nextName = `${baseName} Copy`;
       }
 
-      if (assertSafeRegularFileSync(getEngineerFilePath(nextSlug, ctx.engineersDir), "engineer file")) {
-        throw new CliError(`Engineer "${nextSlug}" already exists. Pass --slug with a unique slug.`);
+      if (assertSafeRegularFileSync(getWorkerFilePath(nextSlug, ctx.workersDir), "worker file")) {
+        throw new CliError(`Worker "${nextSlug}" already exists. Pass --slug with a unique slug.`);
       }
 
       const warnings = [];
-      const duplicated = applyEngineerMutationOptions(source, values, nextSlug, nextName, ctx.cwd, {
+      const duplicated = applyWorkerMutationOptions(source, values, nextSlug, nextName, ctx.cwd, {
         command: "duplicate",
         warnings,
       });
-      return finalizeEngineerSave(
+      return finalizeWorkerSave(
         ctx,
         values,
         duplicated,
         warnings,
-        `Duplicated engineer "${sourceSlug}" -> "${duplicated.slug}" (${duplicated.name}).\n`,
+        `Duplicated worker "${sourceSlug}" -> "${duplicated.slug}" (${duplicated.name}).\n`,
       );
     },
   }),
 
   delete: defineCommand({
-    usage: "paseo-engineers delete <slug> [--json]",
-    summary: "Delete a global engineer markdown file.",
+    usage: "factory delete <slug> [--json]",
+    summary: "Delete a global worker markdown file.",
     colWidth: 26,
     args: 1,
     run({ values, positionals }, ctx) {
       const slug = validateSlug(positionals[0]);
-      const filePath = getEngineerFilePath(slug, ctx.engineersDir);
-      if (!assertSafeRegularFileSync(filePath, "engineer file")) {
-        throw new CliError(`Engineer "${slug}" not found in ${ctx.engineersDir}.`);
+      const filePath = getWorkerFilePath(slug, ctx.workersDir);
+      if (!assertSafeRegularFileSync(filePath, "worker file")) {
+        throw new CliError(`Worker "${slug}" not found in ${ctx.workersDir}.`);
       }
       fs.unlinkSync(filePath);
       const warnings = [];
-      warnOrphanedGlobalDirs(ctx.engineersDir, slug, warnings);
+      warnOrphanedGlobalDirs(ctx.workersDir, slug, warnings);
       for (const warning of warnings) writeWarning(ctx.stderr, warning);
-      return emitOutput(ctx, values, { deleted: true, slug }, `Deleted engineer "${slug}".\n`);
+      return emitOutput(ctx, values, { deleted: true, slug }, `Deleted worker "${slug}".\n`);
     },
   }),
 
-  guilds: defineCommand({
-    usage: "paseo-engineers guilds [--json]",
-    summary: "List all guilds referenced by global engineers.",
+  teams: defineCommand({
+    usage: "factory teams [--json]",
+    summary: "List all teams referenced by global workers.",
     jsonDesc: "Output JSON array",
     colWidth: 26,
     args: 0,
     run({ values }, ctx) {
-      const guilds = aggregateGuilds(loadAllEngineers(ctx.engineersDir, { stderr: ctx.stderr }));
+      const teams = aggregateTeams(loadAllWorkers(ctx.workersDir, { stderr: ctx.stderr }));
       const text =
-        guilds.length === 0
-          ? "No guilds found.\n"
+        teams.length === 0
+          ? "No teams found.\n"
           : `${formatTable(
-              ["SLUG", "NAME", "COUNT", "ENGINEERS"],
-              guilds.map((g) => [g.slug, g.name, String(g.count), g.engineerSlugs.join(", ")]),
+              ["SLUG", "NAME", "COUNT", "WORKERS"],
+              teams.map((t) => [t.slug, t.name, String(t.count), t.workerSlugs.join(", ")]),
             )}\n`;
-      return emitOutput(ctx, values, guilds, text);
+      return emitOutput(ctx, values, teams, text);
     },
   }),
 };
 
 const PROJECT_COMMANDS = {
   list: defineCommand({
-    usage: "paseo-engineers project list [--project <path>] [--json]",
+    usage: "factory project list [--project <path>] [--json]",
     summary:
-      "List engineers assigned to a project and whether each exists globally.",
+      "List workers assigned to a project and whether each exists globally.",
     project: true,
     jsonDesc: "Output JSON object",
     colWidth: 26,
     args: 0,
     run({ values }, ctx) {
       const projectPath = resolveValidatedProjectPath(values.project, ctx);
-      const { team, teamFile } = loadProjectTeamState(projectPath);
+      const { workforce, configFile } = loadProjectWorkforceState(projectPath);
       const globalMap = new Map(
-        loadAllEngineers(ctx.engineersDir, { stderr: ctx.stderr }).map((e) => [e.slug, e]),
+        loadAllWorkers(ctx.workersDir, { stderr: ctx.stderr }).map((w) => [w.slug, w]),
       );
 
-      const entries = Object.keys(team.engineers)
+      const entries = Object.keys(workforce.workers)
         .sort()
         .map((slug) => {
-          const globalEng = globalMap.get(slug);
-          const assignment = team.engineers[slug];
+          const globalWorker = globalMap.get(slug);
+          const assignment = workforce.workers[slug];
           return {
             slug,
-            exists: Boolean(globalEng),
-            name: globalEng?.name ?? null,
-            guilds: globalEng?.guilds ?? [],
+            exists: Boolean(globalWorker),
+            name: globalWorker?.name ?? null,
+            teams: globalWorker?.teams ?? [],
             default: Boolean(assignment.default),
             ...pickDefined(assignment, PROJECT_KNOWLEDGE_KEYS),
           };
         });
 
-      if (values.json) return emitOutput(ctx, values, { projectPath, teamFile, engineers: entries }, "");
+      if (values.json) return emitOutput(ctx, values, { projectPath, configFile, workers: entries }, "");
       const body =
         entries.length === 0
-          ? "No engineers assigned.\n"
+          ? "No workers assigned.\n"
           : `${formatTable(
               ["SLUG", "DEFAULT", "GLOBAL", "NAME"],
               entries.map((entry) => [
@@ -1146,12 +1158,12 @@ const PROJECT_COMMANDS = {
   }),
 
   assign: defineCommand({
-    usage: "paseo-engineers project assign <slug> [options]",
-    summary: "Assign an engineer to a project in <project>/.paseo/engineers.json.",
+    usage: "factory project assign <slug> [options]",
+    summary: "Assign a worker to a project in <project>/.paseo-factory/config.json.",
     project: true,
     options: [
-      ["--default", "Mark this engineer as the default for new workspaces"],
-      ["--no-default", "Clear the default flag on this engineer"],
+      ["--default", "Mark this worker as the default for new workspaces"],
+      ["--no-default", "Clear the default flag on this worker"],
       ...PROJECT_KNOWLEDGE_FLAGS.flatMap(([pos, neg, , posVerb, negVerb, label, def]) => [
         [`--${pos}`, `${posVerb} ${label} (default: ${def})`],
         [`--${neg}`, `${negVerb} ${label}`],
@@ -1164,63 +1176,63 @@ const PROJECT_COMMANDS = {
         throw new CliError("Cannot pass both --default and --no-default.");
       }
       const slug = validateSlug(positionals[0]);
-      const globalEng = loadEngineer(slug, ctx.engineersDir);
-      if (!globalEng && !values["allow-missing"]) {
+      const globalWorker = loadWorker(slug, ctx.workersDir);
+      if (!globalWorker && !values["allow-missing"]) {
         throw new CliError(
-          `Global engineer "${slug}" does not exist in ${ctx.engineersDir}. Create it first or pass --allow-missing.`,
+          `Global worker "${slug}" does not exist in ${ctx.workersDir}. Create it first or pass --allow-missing.`,
         );
       }
 
       const projectPath = resolveValidatedProjectPath(values.project, ctx);
-      const { team } = loadProjectTeamState(projectPath);
-      const previous = Object.hasOwn(team.engineers, slug) ? team.engineers[slug] : undefined;
+      const { workforce } = loadProjectWorkforceState(projectPath);
+      const previous = Object.hasOwn(workforce.workers, slug) ? workforce.workers[slug] : undefined;
       const knowledgeFields = resolveFlagGroup(values, PROJECT_KNOWLEDGE_FLAGS, previous);
 
       let isDefault = Boolean(previous?.default);
       if (values.default) {
-        clearDefaultEngineers(team);
+        clearDefaultWorkers(workforce);
         isDefault = true;
       } else if (values["no-default"]) {
         isDefault = false;
       }
 
-      team.engineers[slug] = {
+      workforce.workers[slug] = {
         ...(isDefault ? { default: true } : {}),
         ...knowledgeFields,
       };
-      const teamFile = saveProjectTeam(projectPath, team);
+      const configFile = saveProjectWorkforce(projectPath, workforce);
       return emitOutput(
         ctx,
         values,
         {
           projectPath,
-          teamFile,
+          configFile,
           slug,
           assigned: true,
           default: isDefault,
-          exists: Boolean(globalEng),
+          exists: Boolean(globalWorker),
           ...knowledgeFields,
         },
-        `Assigned engineer "${slug}"${isDefault ? " (default)" : ""} to ${projectPath}.\n`,
+        `Assigned worker "${slug}"${isDefault ? " (default)" : ""} to ${projectPath}.\n`,
       );
     },
   }),
 
   unassign: defineCommand({
-    usage: "paseo-engineers project unassign <slug> [--project <path>] [--json]",
-    summary: "Unassign an engineer from a project in <project>/.paseo/engineers.json.",
+    usage: "factory project unassign <slug> [--project <path>] [--json]",
+    summary: "Unassign a worker from a project in <project>/.paseo-factory/config.json.",
     project: true,
     colWidth: 26,
     args: 1,
     run({ values, positionals }, ctx) {
       const slug = validateSlug(positionals[0]);
       const projectPath = resolveValidatedProjectPath(values.project, ctx);
-      const { team } = loadProjectTeamState(projectPath);
-      requireAssigned(team, slug, projectPath);
-      delete team.engineers[slug];
-      const teamFile = saveProjectTeam(projectPath, team);
+      const { workforce } = loadProjectWorkforceState(projectPath);
+      requireAssigned(workforce, slug, projectPath);
+      delete workforce.workers[slug];
+      const configFile = saveProjectWorkforce(projectPath, workforce);
 
-      const projectKnowledgeDir = path.join(projectPath, ".paseo", "engineers", slug);
+      const projectKnowledgeDir = path.join(projectPath, ".paseo-factory", "workers", slug);
       if (pathExistsSync(projectKnowledgeDir)) {
         writeWarning(
           ctx.stderr,
@@ -1230,95 +1242,95 @@ const PROJECT_COMMANDS = {
       return emitOutput(
         ctx,
         values,
-        { projectPath, teamFile, slug, unassigned: true },
-        `Unassigned engineer "${slug}" from ${projectPath}.\n`,
+        { projectPath, configFile, slug, unassigned: true },
+        `Unassigned worker "${slug}" from ${projectPath}.\n`,
       );
     },
   }),
 
   "set-default": defineCommand({
-    usage: "paseo-engineers project set-default (<slug> | --none) [options]",
+    usage: "factory project set-default (<slug> | --none) [options]",
     summary:
-      "Set or clear the default engineer pre-selected in the New workspace dialog for a project.\nOnly one engineer per project can be the default.\nPassing --none does not create .paseo/engineers.json if none exists yet.",
+      "Set or clear the default worker pre-selected in the New workspace dialog for a project.\nOnly one worker per project can be the default.\nPassing --none does not create .paseo-factory/config.json if none exists yet.",
     project: true,
-    options: [["--none", "Clear the default engineer for this project"]],
+    options: [["--none", "Clear the default worker for this project"]],
     run({ values, positionals }, ctx) {
       if (values.none && positionals.length > 0) {
         throw new CliError(
-          "Usage: paseo-engineers project set-default --none [--project <path>] [--json]",
+          "Usage: factory project set-default --none [--project <path>] [--json]",
         );
       }
       if (!values.none && positionals.length !== 1) {
         throw new CliError(
-          "Usage: paseo-engineers project set-default (<slug> | --none) [--project <path>] [--json]",
+          "Usage: factory project set-default (<slug> | --none) [--project <path>] [--json]",
         );
       }
 
       const projectPath = resolveValidatedProjectPath(values.project, ctx);
-      const { team, teamFile, exists } = loadProjectTeamState(projectPath);
+      const { workforce, configFile, exists } = loadProjectWorkforceState(projectPath);
 
       if (values.none) {
-        const hadDefault = clearDefaultEngineers(team);
-        if (exists && hadDefault) saveProjectTeam(projectPath, team);
+        const hadDefault = clearDefaultWorkers(workforce);
+        if (exists && hadDefault) saveProjectWorkforce(projectPath, workforce);
         const text = !exists
-          ? `No project team file exists at ${teamFile}; no default engineer to clear.\n`
-          : `Cleared default engineer for ${projectPath}.\n`;
-        return emitOutput(ctx, values, { projectPath, teamFile, defaultSlug: null }, text);
+          ? `No project workforce file exists at ${configFile}; no default worker to clear.\n`
+          : `Cleared default worker for ${projectPath}.\n`;
+        return emitOutput(ctx, values, { projectPath, configFile, defaultSlug: null }, text);
       }
 
       const slug = validateSlug(positionals[0]);
-      requireAssigned(team, slug, projectPath, true);
-      clearDefaultEngineers(team);
-      team.engineers[slug] = { ...team.engineers[slug], default: true };
-      saveProjectTeam(projectPath, team);
+      requireAssigned(workforce, slug, projectPath, true);
+      clearDefaultWorkers(workforce);
+      workforce.workers[slug] = { ...workforce.workers[slug], default: true };
+      saveProjectWorkforce(projectPath, workforce);
       return emitOutput(
         ctx,
         values,
-        { projectPath, teamFile, defaultSlug: slug },
-        `Set default engineer for ${projectPath} to "${slug}".\n`,
+        { projectPath, configFile, defaultSlug: slug },
+        `Set default worker for ${projectPath} to "${slug}".\n`,
       );
     },
   }),
 };
 
-const ROOT_HELP = `paseo-engineers - manage global Engineers, guilds, and project team assignments
+const ROOT_HELP = `factory - manage global Workers, Teams, and project workforce assignments
 
 Usage:
-  paseo-engineers <command> [options]
+  factory <command> [options]
 
 Commands:
-  list                      List global engineers
-  show <slug>               Show full details for an engineer
-  create                    Create a global engineer
-  edit <slug>               Edit an existing global engineer
-  duplicate <slug>          Duplicate a global engineer
-  delete <slug>             Delete a global engineer
-  guilds                    List all guilds across global engineers
-  project <subcommand>      Manage engineers assigned to a project
+  list                      List global workers
+  show <slug>               Show full details for a worker
+  create                    Create a global worker
+  edit <slug>               Edit an existing global worker
+  duplicate <slug>          Duplicate a global worker
+  delete <slug>             Delete a global worker
+  teams                     List all teams across global workers
+  project <subcommand>      Manage workers assigned to a project
 
 Global options:
   --json                    Output machine-readable JSON
   -h, --help                Show help for a command
 
 Environment:
-  PASEO_ENGINEERS_DIR       Override global engineers directory
+  PASEO_FACTORY_DIR         Override global workers directory (default: ~/.paseo/factory/workers)
   PASEO_HOME                Override Paseo home directory (default: ~/.paseo)
 
-Run "paseo-engineers <command> --help" for command options.`;
+Run "factory <command> --help" for command options.`;
 
-const PROJECT_HELP = `Usage: paseo-engineers project <subcommand> [options]
+const PROJECT_HELP = `Usage: factory project <subcommand> [options]
 
-Manage project team assignments stored in <project>/.paseo/engineers.json.
+Manage project workforce assignments stored in <project>/.paseo-factory/config.json.
 Defaults --project to the nearest enclosing git root (warns when auto-resolved to a git worktree)
 or the current directory if not in a git repo.
 
 Subcommands:
-  list                              List engineers assigned to a project
-  assign <slug>                     Assign a global engineer to a project
-  unassign <slug>                   Remove an engineer from a project
-  set-default <slug | --none>       Set or clear the default engineer for new workspaces
+  list                              List workers assigned to a project
+  assign <slug>                     Assign a global worker to a project
+  unassign <slug>                   Remove a worker from a project
+  set-default <slug | --none>       Set or clear the default worker for new workspaces
 
-Run "paseo-engineers project <subcommand> --help" for options.`;
+Run "factory project <subcommand> --help" for options.`;
 
 function resolveHelp(key) {
   if (!key) return ROOT_HELP;
@@ -1356,7 +1368,7 @@ COMMANDS.project = {
       PROJECT_COMMANDS,
       PROJECT_HELP,
       "project subcommand",
-      "paseo-engineers project --help",
+      "factory project --help",
       "project",
     ),
 };
@@ -1369,11 +1381,11 @@ export function runCli(argv, options = {}) {
     cwd: options.cwd ?? process.cwd(),
     stdout: options.stdout ?? process.stdout,
     stderr: options.stderr ?? process.stderr,
-    engineersDir: options.engineersDir ?? getEngineersDir(env),
+    workersDir: options.workersDir ?? getWorkersDir(env),
   };
 
   try {
-    return dispatchCommands(argv, ctx, COMMANDS, ROOT_HELP, "command", "paseo-engineers --help");
+    return dispatchCommands(argv, ctx, COMMANDS, ROOT_HELP, "command", "factory --help");
   } catch (err) {
     ctx.stderr.write(`Error: ${errMsg(err)}\n`);
     return err instanceof CliError ? err.exitCode : 1;

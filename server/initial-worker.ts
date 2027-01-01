@@ -2,22 +2,22 @@ import { randomUUID } from "node:crypto";
 import type { PluginHookRequests, PluginServerContext } from "@getpaseo/plugin/server";
 import { z } from "zod";
 import {
-  ENGINEER_METADATA_KEY,
-  ENGINEER_SLUG_REGEX,
-  INITIAL_ENGINEER_METADATA_KEY,
+  INITIAL_WORKER_METADATA_KEY,
+  WORKER_METADATA_KEY,
+  WORKER_SLUG_REGEX,
 } from "../shared/types";
-import type { resolveEngineerAgentConfig } from "./orchestrator";
+import type { resolveWorkerAgentConfig } from "./orchestrator";
 
 const Selection = z.object({
   projectId: z.string().min(1),
-  engineerSlug: z.string().regex(ENGINEER_SLUG_REGEX),
+  workerSlug: z.string().regex(WORKER_SLUG_REGEX),
 });
 
 type Pending = { selection: z.infer<typeof Selection>; expiry: NodeJS.Timeout };
 
 // Paseo launches the original request.agent even when workspace.create.before
 // returns a replacement. Only an opaque, single-use marker goes to disk.
-export function registerInitialEngineer(server: PluginServerContext) {
+export function registerInitialWorker(server: PluginServerContext) {
   const provisioning = new Map<string, Pending>();
   const ready = new Map<string, Pending>();
 
@@ -30,15 +30,19 @@ export function registerInitialEngineer(server: PluginServerContext) {
   }
 
   const before = server.addHook("workspace.create.before", async ({ request }) => {
-    const data = request.metadata?.[INITIAL_ENGINEER_METADATA_KEY];
+    const data = request.metadata?.[INITIAL_WORKER_METADATA_KEY];
     if (data == null) return;
     const metadata = { ...request.metadata };
-    delete metadata[INITIAL_ENGINEER_METADATA_KEY];
-    if (request.agent && !request.background && !request.internal &&
-        request.agent.metadata?.[ENGINEER_METADATA_KEY] == null) {
+    delete metadata[INITIAL_WORKER_METADATA_KEY];
+    if (
+      request.agent &&
+      !request.background &&
+      !request.internal &&
+      request.agent.metadata?.[WORKER_METADATA_KEY] == null
+    ) {
       const selection = Selection.parse(data);
       const marker = randomUUID();
-      metadata[INITIAL_ENGINEER_METADATA_KEY] = marker;
+      metadata[INITIAL_WORKER_METADATA_KEY] = marker;
       // Worktree preparation may take minutes, or fail without emitting an event.
       const expiry = setTimeout(() => provisioning.delete(marker), 10 * 60_000).unref();
       provisioning.set(marker, { selection, expiry });
@@ -47,7 +51,7 @@ export function registerInitialEngineer(server: PluginServerContext) {
   });
 
   const after = server.addHook("workspace.create.after", async ({ workspace }) => {
-    const marker = workspace.metadata[INITIAL_ENGINEER_METADATA_KEY];
+    const marker = workspace.metadata[INITIAL_WORKER_METADATA_KEY];
     if (typeof marker !== "string") {
       take(ready, workspace.id);
       return;
@@ -61,7 +65,7 @@ export function registerInitialEngineer(server: PluginServerContext) {
 
   return {
     // Claim before any await, even for explicit selections or failed launches.
-    consume: (id: string | null) => id ? take(ready, id) : undefined,
+    consume: (id: string | null) => (id ? take(ready, id) : undefined),
     dispose() {
       before();
       after();
@@ -74,7 +78,7 @@ export function registerInitialEngineer(server: PluginServerContext) {
 
 export function initialSessionConfig(
   original: PluginHookRequests["agent.create.before"]["config"],
-  { rawProvider, config }: Awaited<ReturnType<typeof resolveEngineerAgentConfig>>,
+  { rawProvider, config }: Awaited<ReturnType<typeof resolveWorkerAgentConfig>>,
 ): typeof original {
   // SDK launches use provider/model, lifecycle hooks take separate fields.
   const model = config.provider.slice(rawProvider.length + 1);

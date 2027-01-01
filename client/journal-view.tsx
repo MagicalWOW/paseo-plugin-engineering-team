@@ -5,7 +5,7 @@ import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { journalListRpc } from "../shared/rpc";
 import type { JournalChange, JournalEntry, KnowledgeTarget } from "../shared/types";
-import { defaultEnglishT, type TeamTranslator, useTeamTranslation } from "./i18n";
+import { defaultEnglishT, type FactoryTranslator, useFactoryTranslation } from "./i18n";
 import {
   formatKnowledgeFileLabel,
   getErrorMessage,
@@ -20,12 +20,12 @@ import {
   MONOSPACE_FONT,
   PillBadge,
   SplitPaneLayout,
-  TeamButton,
-  TeamEmptyCard,
-  TeamErrorBanner,
-  TeamIconButton,
-  TeamLoadingBox,
-} from "./team-ui";
+  FactoryButton,
+  FactoryEmptyCard,
+  FactoryErrorBanner,
+  FactoryIconButton,
+  FactoryLoadingBox,
+} from "./factory-ui";
 
 export interface JournalViewProps {
   hostId: string;
@@ -186,7 +186,7 @@ const SOURCE_META_SPECS = {
 
 function formatSourceMeta(
   source: JournalEntry["source"],
-  t: TeamTranslator = defaultEnglishT,
+  t: FactoryTranslator = defaultEnglishT,
 ): { label: string; icon: string } {
   const spec = SOURCE_META_SPECS[source];
   return { label: t(spec.key), icon: spec.icon };
@@ -212,7 +212,7 @@ function formatTimestamp(ms: number, locale?: string): string {
 
 function describeChangeKind(
   change: JournalChange,
-  t: TeamTranslator = defaultEnglishT,
+  t: FactoryTranslator = defaultEnglishT,
 ): string {
   if (change.before === null && change.after !== null) return t("journal.kindCreated");
   if (change.before !== null && change.after === null) return t("journal.kindDeleted");
@@ -234,7 +234,7 @@ function StackedPreviewSection({
   textColor: string;
   remainingLines: number;
   theme: PluginTheme;
-  t: TeamTranslator;
+  t: FactoryTranslator;
 }) {
   return (
     <View style={styles.stackedSection}>
@@ -263,7 +263,7 @@ const ChangeDiffCard = memo(function ChangeDiffCard({
 }: {
   change: JournalChange;
   theme: PluginTheme;
-  t: TeamTranslator;
+  t: FactoryTranslator;
 }) {
   const fileLabel = formatKnowledgeFileLabel(change.file);
   const diff = useMemo(() => {
@@ -400,7 +400,7 @@ export function JournalView({
   compact,
   active = true,
 }: JournalViewProps) {
-  const { t, locale } = useTeamTranslation();
+  const { t, locale } = useFactoryTranslation();
   const toast = useToast();
   const targetSig = knowledgeTargetSignature(hostId, target);
   // biome-ignore lint/correctness/useExhaustiveDependencies: targetSig captures all normalized target fields
@@ -519,12 +519,12 @@ export function JournalView({
   }
 
   if (firstPageQuery.isLoading) {
-    return <TeamLoadingBox theme={theme} label={t("journal.loadingHistory")} />;
+    return <FactoryLoadingBox theme={theme} label={t("journal.loadingHistory")} />;
   }
 
   if (firstPageQuery.error) {
     return (
-      <TeamErrorBanner
+      <FactoryErrorBanner
         theme={theme}
         message={t("journal.loadHistoryError", { error: getErrorMessage(firstPageQuery.error) })}
         actionLabel={t("common.retry")}
@@ -535,7 +535,7 @@ export function JournalView({
 
   if (entries.length === 0) {
     return (
-      <TeamEmptyCard
+      <FactoryEmptyCard
         theme={theme}
         icon="History"
         title={t("journal.emptyTitle")}
@@ -557,7 +557,7 @@ export function JournalView({
             <Text style={[styles.paneTitle, { color: theme.colors.foregroundMuted }]}>
               {t("journal.changesCount", { count: entries.length })}
             </Text>
-            <TeamIconButton
+            <FactoryIconButton
               icon="RefreshCw"
               size={13}
               theme={theme}
@@ -639,7 +639,7 @@ export function JournalView({
           ) : null}
 
           {nextCursor ? (
-            <TeamButton
+            <FactoryButton
               theme={theme}
               variant="surface"
               size="sm"
@@ -679,7 +679,7 @@ export function JournalView({
                   </Text>
                 </View>
 
-                <TeamButton
+                <FactoryButton
                   theme={theme}
                   variant={activeEntry.canUndo ? "primary" : "secondary"}
                   size="sm"
@@ -698,12 +698,12 @@ export function JournalView({
                 </Text>
               ) : null}
 
-              {undoError ? <TeamErrorBanner theme={theme} message={undoError} /> : null}
+              {undoError ? <FactoryErrorBanner theme={theme} message={undoError} /> : null}
 
               {detailQuery.isLoading ? (
-                <TeamLoadingBox theme={theme} label={t("journal.loadingDiff")} />
+                <FactoryLoadingBox theme={theme} label={t("journal.loadingDiff")} />
               ) : detailQuery.error ? (
-                <TeamErrorBanner
+                <FactoryErrorBanner
                   theme={theme}
                   message={t("journal.loadDiffError", {
                     error: getErrorMessage(detailQuery.error),

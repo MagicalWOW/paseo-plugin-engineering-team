@@ -19,12 +19,12 @@ import type {
   KnowledgeTarget,
 } from "../shared/types";
 import {
+  FACTORY_DREAM_SETTINGS_ROOT,
+  FACTORY_DRIFT_ROOT,
+  FACTORY_JOURNAL_ROOT,
+  FACTORY_KNOWLEDGE_ROOT,
   getErrorMessage,
-  TEAM_DREAM_SETTINGS_ROOT,
-  TEAM_DRIFT_ROOT,
-  TEAM_JOURNAL_ROOT,
-  TEAM_KNOWLEDGE_ROOT,
-  useTeamChangedSync,
+  useFactoryChangedSync,
 } from "./host-data";
 
 export { getErrorMessage };
@@ -46,12 +46,12 @@ export function normalizeKnowledgeTarget<T extends KnowledgeTarget>(target: T): 
     return {
       ...target,
       projectPath: canonicalProjectPath(target.projectPath),
-      engineerSlug: target.engineerSlug.trim(),
+      workerSlug: target.workerSlug.trim(),
     };
   }
   return {
     ...target,
-    engineerSlug: target.engineerSlug.trim(),
+    workerSlug: target.workerSlug.trim(),
   };
 }
 
@@ -73,10 +73,10 @@ export function knowledgeTargetKeyParts(target: KnowledgeTarget): readonly strin
     return [
       "project",
       canonicalProjectPath(target.projectPath),
-      target.engineerSlug.trim(),
+      target.workerSlug.trim(),
     ];
   }
-  return ["global", target.engineerSlug.trim()];
+  return ["global", target.workerSlug.trim()];
 }
 
 export function knowledgeTargetSignature(
@@ -134,9 +134,9 @@ export function isConflictError(error: unknown): boolean {
 }
 
 const targetRootKey = (hostId: string, target: KnowledgeTarget) =>
-  [...TEAM_KNOWLEDGE_ROOT, hostId, ...knowledgeTargetKeyParts(target)] as const;
+  [...FACTORY_KNOWLEDGE_ROOT, hostId, ...knowledgeTargetKeyParts(target)] as const;
 const journalRootKey = (hostId: string, target: KnowledgeTarget) =>
-  [...TEAM_JOURNAL_ROOT, hostId, ...knowledgeTargetKeyParts(target)] as const;
+  [...FACTORY_JOURNAL_ROOT, hostId, ...knowledgeTargetKeyParts(target)] as const;
 
 export const KNOWLEDGE_QUERY_KEYS = {
   targetRoot: targetRootKey,
@@ -150,9 +150,9 @@ export const KNOWLEDGE_QUERY_KEYS = {
   journalEntry: (hostId: string, target: KnowledgeTarget, id: string) =>
     [...journalRootKey(hostId, target), "entry", id] as const,
   dreamSettings: (hostId: string) =>
-    [...TEAM_DREAM_SETTINGS_ROOT, hostId] as const,
+    [...FACTORY_DREAM_SETTINGS_ROOT, hostId] as const,
   contextDrift: (hostId: string, workspaceId: string, agentId: string) =>
-    [...TEAM_DRIFT_ROOT, hostId, workspaceId, agentId] as const,
+    [...FACTORY_DRIFT_ROOT, hostId, workspaceId, agentId] as const,
 } as const;
 
 function useKnowledgeTargetMutation<
@@ -177,7 +177,7 @@ function useKnowledgeTargetMutation<
       void queryClient.invalidateQueries({
         queryKey: KNOWLEDGE_QUERY_KEYS.journalRoot(variables.hostId, normalized),
       });
-      void queryClient.invalidateQueries({ queryKey: TEAM_DRIFT_ROOT });
+      void queryClient.invalidateQueries({ queryKey: FACTORY_DRIFT_ROOT });
     },
   });
 }
@@ -190,13 +190,13 @@ export function useKnowledgeList(
 ) {
   const normalizedTarget = normalizeOptionalTarget(target);
   const isEnabled = enabled && normalizedTarget !== null;
-  useTeamChangedSync(isEnabled);
+  useFactoryChangedSync(isEnabled);
   const knowledgeList = useRpc(knowledgeListRpc);
 
   return useQuery({
     queryKey: normalizedTarget
       ? KNOWLEDGE_QUERY_KEYS.list(hostId, normalizedTarget)
-      : ([...TEAM_KNOWLEDGE_ROOT, hostId, "none", "list"] as const),
+      : ([...FACTORY_KNOWLEDGE_ROOT, hostId, "none", "list"] as const),
     enabled: isEnabled,
     staleTime: 5_000,
     refetchOnMount: "always",
@@ -224,7 +224,7 @@ export function useKnowledgeRead(
     queryKey:
       normalizedTarget && file
         ? KNOWLEDGE_QUERY_KEYS.read(hostId, normalizedTarget, file)
-        : ([...TEAM_KNOWLEDGE_ROOT, hostId, "none", "read"] as const),
+        : ([...FACTORY_KNOWLEDGE_ROOT, hostId, "none", "read"] as const),
     enabled: isEnabled,
     staleTime: 0,
     refetchOnMount: "always",
@@ -287,13 +287,13 @@ export function useJournalList(
 ) {
   const normalizedTarget = normalizeOptionalTarget(target);
   const isEnabled = enabled && normalizedTarget !== null;
-  useTeamChangedSync(isEnabled);
+  useFactoryChangedSync(isEnabled);
   const journalList = useRpc(journalListRpc);
 
   return useQuery({
     queryKey: normalizedTarget
       ? KNOWLEDGE_QUERY_KEYS.journalList(hostId, normalizedTarget, cursor)
-      : ([...TEAM_JOURNAL_ROOT, hostId, "none", "list"] as const),
+      : ([...FACTORY_JOURNAL_ROOT, hostId, "none", "list"] as const),
     enabled: isEnabled,
     staleTime: 5_000,
     refetchOnMount: "always",
@@ -320,7 +320,7 @@ export function useJournalEntry(
     queryKey:
       normalizedTarget && cleanId
         ? KNOWLEDGE_QUERY_KEYS.journalEntry(hostId, normalizedTarget, cleanId)
-        : ([...TEAM_JOURNAL_ROOT, hostId, "none", "entry"] as const),
+        : ([...FACTORY_JOURNAL_ROOT, hostId, "none", "entry"] as const),
     enabled: isEnabled,
     staleTime: 30_000,
     queryFn: () => {
@@ -343,7 +343,7 @@ export function useJournalUndo() {
 }
 
 export function useDreamSettings(hostId: string, enabled = true) {
-  useTeamChangedSync(enabled);
+  useFactoryChangedSync(enabled);
   const getDreamSettings = useRpc(dreamSettingsGetRpc);
 
   return useQuery({
@@ -397,7 +397,7 @@ export function useContextDrift(
   const cleanAgentId = agentId?.trim() ?? "";
   const isEnabled =
     enabled && cleanWorkspaceId.length > 0 && cleanAgentId.length > 0;
-  useTeamChangedSync(isEnabled);
+  useFactoryChangedSync(isEnabled);
   const checkDrift = useRpc(contextDriftRpc);
 
   return useQuery({

@@ -1,18 +1,18 @@
 import {
-  EngineerConfigSchema,
-  type EngineerConfig,
+  WorkerConfigSchema,
+  type WorkerConfig,
 } from "../shared/types";
 import {
-  parseEngineerMarkdown as parseCanonicalEngineerMarkdown,
-  serializeEngineerMarkdown as serializeCanonicalEngineerMarkdown,
-} from "./engineer-format.mjs";
+  parseWorkerMarkdown as parseCanonicalWorkerMarkdown,
+  serializeWorkerMarkdown as serializeCanonicalWorkerMarkdown,
+} from "./worker-format.mjs";
 
-export function serializeEngineerMarkdown(engineer: EngineerConfig): string {
-  const validated = EngineerConfigSchema.parse(engineer);
-  return serializeCanonicalEngineerMarkdown(validated);
+export function serializeWorkerMarkdown(worker: WorkerConfig): string {
+  const validated = WorkerConfigSchema.parse(worker);
+  return serializeCanonicalWorkerMarkdown(validated);
 }
 
-export function parseEngineerMarkdown(content: string, fallbackSlug?: string): EngineerConfig {
-  const parsed = parseCanonicalEngineerMarkdown(content, fallbackSlug);
-  return EngineerConfigSchema.parse(parsed);
+export function parseWorkerMarkdown(content: string, fallbackSlug?: string): WorkerConfig {
+  const parsed = parseCanonicalWorkerMarkdown(content, fallbackSlug);
+  return WorkerConfigSchema.parse(parsed);
 }

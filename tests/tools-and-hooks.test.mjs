@@ -2,35 +2,35 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import contribute from "../index.server.ts";
 import {
-  getProjectTeamRpc,
-  saveProjectTeamRpc,
-  teamChangedSubscription,
+  factoryChangedSubscription,
+  getProjectWorkforceRpc,
+  saveProjectWorkforceRpc,
 } from "../shared/rpc.ts";
-import { ENGINEER_LABEL_KEY, ENGINEER_METADATA_KEY } from "../shared/types.ts";
+import { WORKER_LABEL_KEY, WORKER_METADATA_KEY } from "../shared/types.ts";
 import {
   clearAllPendingInlineContextState,
   deliverPendingInlineContextOnFirstTurn,
   recordProviderAppendPromptSupport,
-  startOrMessageEngineer,
+  startOrMessageWorker,
 } from "../server/orchestrator.ts";
 import { DREAM_METADATA_KEY } from "../server/knowledge.ts";
-import { createEngineerTools } from "../server/tools.ts";
-import { emitTeamChange, saveEngineer, writeProjectTeam } from "../server/storage.ts";
+import { createFactoryTools } from "../server/tools.ts";
+import { emitFactoryChange, saveWorker, writeProjectWorkforce } from "../server/storage.ts";
 import {
   createMockPaseo,
   createMockPluginServer,
   createTempEnv,
   makeAgent,
-  makeEngineer,
   makeHookAgent,
   makeToolContext,
+  makeWorker,
   makeWorkspace,
   waitFor,
 } from "./helpers/mock-paseo.mjs";
 
 function toolsByName() {
   const map = new Map();
-  for (const tool of createEngineerTools()) {
+  for (const tool of createFactoryTools()) {
     map.set(tool.name, tool);
   }
   return map;
@@ -40,18 +40,18 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-test("engineers_list, engineers_call, engineers_message, engineers_message_guild, and engineers_get_context execute cleanly", async () => {
-  const env = await createTempEnv("paseo-engineers-tools-");
+test("factory_list, factory_call, factory_message, factory_message_team, and factory_get_context execute cleanly", async () => {
+  const env = await createTempEnv("paseo-factory-tools-");
 
   try {
-    const fe = makeEngineer({ slug: "fe", name: "Frontend", guilds: ["UX"], goal: "Build UI", whenToCall: "UI tasks" });
-    const be = makeEngineer({ slug: "be", name: "Backend", guilds: ["API"], goal: "Build API", whenToCall: "API tasks" });
-    const ux2 = makeEngineer({ slug: "ux2", name: "Designer", guilds: ["UX"] });
-    const unassigned = makeEngineer({ slug: "outsider", name: "Outsider", guilds: ["Ops"] });
-    await Promise.all([saveEngineer(fe), saveEngineer(be), saveEngineer(ux2), saveEngineer(unassigned)]);
-    await writeProjectTeam(env.projectDir, {
+    const fe = makeWorker({ slug: "fe", name: "Frontend", teams: ["UX"], goal: "Build UI", whenToCall: "UI tasks" });
+    const be = makeWorker({ slug: "be", name: "Backend", teams: ["API"], goal: "Build API", whenToCall: "API tasks" });
+    const ux2 = makeWorker({ slug: "ux2", name: "Designer", teams: ["UX"] });
+    const unassigned = makeWorker({ slug: "outsider", name: "Outsider", teams: ["Ops"] });
+    await Promise.all([saveWorker(fe), saveWorker(be), saveWorker(ux2), saveWorker(unassigned)]);
+    await writeProjectWorkforce(env.projectDir, {
       version: 1,
-      engineers: {
+      workers: {
         fe: {},
         be: {},
         ux2: {},
@@ -61,66 +61,66 @@ test("engineers_list, engineers_call, engineers_message, engineers_message_guild
     const ws1 = makeWorkspace({ id: "ws_1", title: "Workspace One", projectRootPath: env.projectDir });
     const ws2 = makeWorkspace({ id: "ws_2", title: "Workspace Two", projectRootPath: env.projectDir });
     const agents = [
-      makeAgent({ id: "a_fe", workspaceId: "ws_1", status: "idle", engineerSlug: "fe", engineerName: "Frontend", engineerGuilds: ["UX"] }),
-      makeAgent({ id: "a_ux2", workspaceId: "ws_1", status: "running", engineerSlug: "ux2", engineerName: "Designer", engineerGuilds: ["UX"] }),
-      makeAgent({ id: "a_be_other", workspaceId: "ws_2", status: "idle", engineerSlug: "be", engineerName: "Backend", engineerGuilds: ["API"] }),
+      makeAgent({ id: "a_fe", workspaceId: "ws_1", status: "idle", workerSlug: "fe", workerName: "Frontend", workerTeams: ["UX"] }),
+      makeAgent({ id: "a_ux2", workspaceId: "ws_1", status: "running", workerSlug: "ux2", workerName: "Designer", workerTeams: ["UX"] }),
+      makeAgent({ id: "a_be_other", workspaceId: "ws_2", status: "idle", workerSlug: "be", workerName: "Backend", workerTeams: ["API"] }),
     ];
 
     const tools = toolsByName();
 
-    // 1. engineers_list
+    // 1. factory_list
     const listMock = createMockPaseo({ workspaces: [ws1, ws2], agents });
-    const wsList = await tools.get("engineers_list").execute({}, makeToolContext(listMock.paseo, { workspaceId: "ws_1", cwd: env.projectDir }));
+    const wsList = await tools.get("factory_list").execute({}, makeToolContext(listMock.paseo, { workspaceId: "ws_1", cwd: env.projectDir }));
     assert.match(wsList.text, /@fe/);
     assert.match(wsList.text, /@be/);
     assert.doesNotMatch(wsList.text, /@outsider/);
 
-    const guildFiltered = await tools.get("engineers_list").execute({ guild: "@ux" }, makeToolContext(listMock.paseo, { workspaceId: "ws_1", cwd: env.projectDir }));
-    assert.equal(guildFiltered.structuredContent.assigned.length, 2);
+    const teamFiltered = await tools.get("factory_list").execute({ team: "@ux" }, makeToolContext(listMock.paseo, { workspaceId: "ws_1", cwd: env.projectDir }));
+    assert.equal(teamFiltered.structuredContent.assigned.length, 2);
 
-    const noGuild = await tools.get("engineers_list").execute({ guild: "none" }, makeToolContext(listMock.paseo, { workspaceId: "ws_1", cwd: env.projectDir }));
-    assert.match(noGuild.text, /No Engineers in guild @none/);
+    const noTeam = await tools.get("factory_list").execute({ team: "none" }, makeToolContext(listMock.paseo, { workspaceId: "ws_1", cwd: env.projectDir }));
+    assert.match(noTeam.text, /No Workers in team @none/);
 
-    const noWs = await tools.get("engineers_list").execute({}, makeToolContext(listMock.paseo, { workspaceId: null }));
+    const noWs = await tools.get("factory_list").execute({}, makeToolContext(listMock.paseo, { workspaceId: null }));
     assert.equal(noWs.isError, true);
 
-    const allWs = await tools.get("engineers_list").execute({ scope: "all_workspaces", guild: "api" }, makeToolContext(listMock.paseo, { workspaceId: null }));
-    assert.equal(allWs.structuredContent.activeEngineers.length, 1);
-    assert.equal(allWs.structuredContent.activeEngineers[0].instance.workspaceName, "Workspace Two");
+    const allWs = await tools.get("factory_list").execute({ scope: "all_workspaces", team: "api" }, makeToolContext(listMock.paseo, { workspaceId: null }));
+    assert.equal(allWs.structuredContent.activeWorkers.length, 1);
+    assert.equal(allWs.structuredContent.activeWorkers[0].instance.workspaceName, "Workspace Two");
 
-    // 2. engineers_call (starts inactive, messages active, cross-workspace, errors)
+    // 2. factory_call (starts inactive, messages active, cross-workspace, errors)
     const callMock = createMockPaseo({ projects: [ws1], workspaces: [ws1, ws2], agents });
-    const started = await tools.get("engineers_call").execute(
-      { engineer: "be", message: "Start API" },
+    const started = await tools.get("factory_call").execute(
+      { worker: "be", message: "Start API" },
       makeToolContext(callMock.paseo, {
         id: "a_fe",
         workspaceId: "ws_1",
         cwd: env.projectDir,
-        metadata: { [ENGINEER_METADATA_KEY]: { engineerSlug: "fe", engineerName: "Frontend" } },
+        metadata: { [WORKER_METADATA_KEY]: { workerSlug: "fe", workerName: "Frontend" } },
       }),
     );
     assert.match(started.text, /Started Backend \(@be\)/);
     assert.match(callMock.calls.agentsCreate[0].prompt, /\[Message from Frontend \(@fe\) \(workspace: Workspace One, agentId: a_fe\)\]/);
 
-    const messagedCross = await tools.get("engineers_call").execute(
-      { engineer: "be", message: "Cross ping", workspaceId: "ws_2" },
+    const messagedCross = await tools.get("factory_call").execute(
+      { worker: "be", message: "Cross ping", workspaceId: "ws_2" },
       makeToolContext(callMock.paseo, { id: "a_plain", title: "Plain Tab", workspaceId: "ws_1", cwd: env.projectDir }),
     );
     assert.match(messagedCross.text, /Messaged Backend \(@be\) in workspace ws_2/);
     assert.equal(callMock.calls.agentsSend[0].options.activeTurnBehavior, "steer");
     assert.match(callMock.calls.agentsSend[0].text, /from Plain Tab/);
 
-    const messagedInterrupt = await tools.get("engineers_call").execute(
-      { engineer: "be", message: "Stop now", workspaceId: "ws_2", activeTurnBehavior: "interrupt" },
+    const messagedInterrupt = await tools.get("factory_call").execute(
+      { worker: "be", message: "Stop now", workspaceId: "ws_2", activeTurnBehavior: "interrupt" },
       makeToolContext(callMock.paseo, { id: "a_plain", title: "Plain Tab", workspaceId: "ws_1", cwd: env.projectDir }),
     );
     assert.match(messagedInterrupt.text, /Messaged Backend \(@be\) in workspace ws_2/);
     assert.equal(callMock.calls.agentsSend[1].options.activeTurnBehavior, "interrupt");
 
-    assert.equal((await tools.get("engineers_call").execute({ engineer: "fe", message: "Hi" }, makeToolContext(callMock.paseo, { workspaceId: null }))).isError, true);
-    assert.equal((await tools.get("engineers_call").execute({ engineer: "outsider", message: "Hi" }, makeToolContext(callMock.paseo, { workspaceId: "ws_1" }))).isError, true);
+    assert.equal((await tools.get("factory_call").execute({ worker: "fe", message: "Hi" }, makeToolContext(callMock.paseo, { workspaceId: null }))).isError, true);
+    assert.equal((await tools.get("factory_call").execute({ worker: "outsider", message: "Hi" }, makeToolContext(callMock.paseo, { workspaceId: "ws_1" }))).isError, true);
 
-    // 3. engineers_message
+    // 3. factory_message
     const msgMock = createMockPaseo({
       workspaces: [ws1, ws2],
       agents,
@@ -128,91 +128,91 @@ test("engineers_list, engineers_call, engineers_message, engineers_message_guild
         if (agentId === "fail_agent") throw new Error("boom");
       },
     });
-    assert.equal((await tools.get("engineers_message").execute({ message: "Hi" }, makeToolContext(msgMock.paseo))).isError, true);
-    const directOk = await tools.get("engineers_message").execute({ agentId: "a_fe", message: "Reply" }, makeToolContext(msgMock.paseo, { workspaceId: "ws_1" }));
+    assert.equal((await tools.get("factory_message").execute({ message: "Hi" }, makeToolContext(msgMock.paseo))).isError, true);
+    const directOk = await tools.get("factory_message").execute({ agentId: "a_fe", message: "Reply" }, makeToolContext(msgMock.paseo, { workspaceId: "ws_1" }));
     assert.equal(directOk.isError, undefined);
-    assert.match(directOk.text, /Messaged active Engineer tab a_fe/);
-    assert.equal((await tools.get("engineers_message").execute({ agentId: "fail_agent", message: "Reply" }, makeToolContext(msgMock.paseo, { workspaceId: "ws_1" }))).isError, true);
+    assert.match(directOk.text, /Messaged active Worker tab a_fe/);
+    assert.equal((await tools.get("factory_message").execute({ agentId: "fail_agent", message: "Reply" }, makeToolContext(msgMock.paseo, { workspaceId: "ws_1" }))).isError, true);
 
-    assert.equal((await tools.get("engineers_message").execute({ engineer: "fe", message: "Hi" }, makeToolContext(msgMock.paseo, { workspaceId: null }))).isError, true);
-    assert.equal((await tools.get("engineers_message").execute({ engineer: "outsider", message: "Hi" }, makeToolContext(msgMock.paseo, { workspaceId: "ws_1" }))).isError, true);
-    assert.equal((await tools.get("engineers_message").execute({ engineer: "be", message: "Hi" }, makeToolContext(msgMock.paseo, { workspaceId: "ws_1" }))).isError, true);
-    assert.equal((await tools.get("engineers_message").execute({ engineer: "fe", message: "Hi" }, makeToolContext(msgMock.paseo, { id: "a_fe", workspaceId: "ws_1" }))).isError, true);
-    const byHandleOk = await tools.get("engineers_message").execute({ engineer: "ux2", message: "Hi" }, makeToolContext(msgMock.paseo, { id: "a_fe", workspaceId: "ws_1" }));
+    assert.equal((await tools.get("factory_message").execute({ worker: "fe", message: "Hi" }, makeToolContext(msgMock.paseo, { workspaceId: null }))).isError, true);
+    assert.equal((await tools.get("factory_message").execute({ worker: "outsider", message: "Hi" }, makeToolContext(msgMock.paseo, { workspaceId: "ws_1" }))).isError, true);
+    assert.equal((await tools.get("factory_message").execute({ worker: "be", message: "Hi" }, makeToolContext(msgMock.paseo, { workspaceId: "ws_1" }))).isError, true);
+    assert.equal((await tools.get("factory_message").execute({ worker: "fe", message: "Hi" }, makeToolContext(msgMock.paseo, { id: "a_fe", workspaceId: "ws_1" }))).isError, true);
+    const byHandleOk = await tools.get("factory_message").execute({ worker: "ux2", message: "Hi" }, makeToolContext(msgMock.paseo, { id: "a_fe", workspaceId: "ws_1" }));
     assert.match(byHandleOk.text, /Messaged Designer \(@ux2\)/);
 
-    // 4. engineers_message_guild
-    const guildFailMock = createMockPaseo({
+    // 4. factory_message_team
+    const teamFailMock = createMockPaseo({
       workspaces: [ws1],
       agents,
       onAgentSend: async (agentId) => {
         if (agentId === "a_ux2") throw new Error("ux2 down");
       },
     });
-    assert.equal((await tools.get("engineers_message_guild").execute({ guild: "ux", message: "Hi" }, makeToolContext(guildFailMock.paseo, { workspaceId: null }))).isError, true);
-    const guildUnknown = await tools.get("engineers_message_guild").execute({ guild: "missing", message: "Hi" }, makeToolContext(guildFailMock.paseo, { workspaceId: "ws_1" }));
-    assert.equal(guildUnknown.isError, true);
-    const guildPartial = await tools.get("engineers_message_guild").execute({ guild: "ux", message: "Sync" }, makeToolContext(guildFailMock.paseo, { id: "caller", workspaceId: "ws_1" }));
-    assert.equal(guildPartial.isError, false);
-    assert.match(guildPartial.text, /Notified 1 active Engineer/);
-    assert.match(guildPartial.text, /Warning:.*ux2 down/);
+    assert.equal((await tools.get("factory_message_team").execute({ team: "ux", message: "Hi" }, makeToolContext(teamFailMock.paseo, { workspaceId: null }))).isError, true);
+    const teamUnknown = await tools.get("factory_message_team").execute({ team: "missing", message: "Hi" }, makeToolContext(teamFailMock.paseo, { workspaceId: "ws_1" }));
+    assert.equal(teamUnknown.isError, true);
+    const teamPartial = await tools.get("factory_message_team").execute({ team: "ux", message: "Sync" }, makeToolContext(teamFailMock.paseo, { id: "caller", workspaceId: "ws_1" }));
+    assert.equal(teamPartial.isError, false);
+    assert.match(teamPartial.text, /Notified 1 active Worker/);
+    assert.match(teamPartial.text, /Warning:.*ux2 down/);
 
-    // 5. engineers_get_context
+    // 5. factory_get_context
     const ctxMock = createMockPaseo({ workspaces: [ws1], agents });
-    const withMeta = await tools.get("engineers_get_context").execute(
+    const withMeta = await tools.get("factory_get_context").execute(
       {},
       makeToolContext(ctxMock.paseo, {
         id: "a_fe",
         workspaceId: "ws_1",
         cwd: env.projectDir,
-        metadata: { [ENGINEER_METADATA_KEY]: { engineerSlug: "fe" } },
+        metadata: { [WORKER_METADATA_KEY]: { workerSlug: "fe" } },
       }),
     );
-    assert.match(withMeta.text, /Engineer: Frontend \(@fe\)/);
+    assert.match(withMeta.text, /Worker: Frontend \(@fe\)/);
     assert.match(withMeta.text, /Build UI/);
-    assert.match(withMeta.text, /Project Team/);
+    assert.match(withMeta.text, /Project Workforce/);
 
     // Metadata missing -> falls back to agents.ref(id).refresh()
-    const refreshedCtx = await tools.get("engineers_get_context").execute(
+    const refreshedCtx = await tools.get("factory_get_context").execute(
       {},
       makeToolContext(ctxMock.paseo, { id: "a_ux2", workspaceId: "ws_1", cwd: env.projectDir, metadata: {} }),
     );
     assert.equal(ctxMock.calls.agentsRefresh.length, 1);
-    assert.match(refreshedCtx.text, /Engineer: Designer \(@ux2\)/);
+    assert.match(refreshedCtx.text, /Worker: Designer \(@ux2\)/);
 
-    // Non-engineer tab
-    const plainCtx = await tools.get("engineers_get_context").execute(
+    // Non-worker tab
+    const plainCtx = await tools.get("factory_get_context").execute(
       {},
       makeToolContext(ctxMock.paseo, { id: "unknown_plain", workspaceId: "ws_1", cwd: env.projectDir, metadata: {} }),
     );
-    assert.match(plainCtx.text, /not running as a configured Engineer/);
+    assert.match(plainCtx.text, /not running as a configured Worker/);
 
-    // Unassigned global engineer still resolves definition via getEngineer
-    const unassignedCtx = await tools.get("engineers_get_context").execute(
+    // Unassigned global worker still resolves definition via getWorker
+    const unassignedCtx = await tools.get("factory_get_context").execute(
       {},
       makeToolContext(ctxMock.paseo, {
         id: "a_out",
         workspaceId: "ws_1",
         cwd: env.projectDir,
-        metadata: { [ENGINEER_METADATA_KEY]: { engineerSlug: "outsider" } },
+        metadata: { [WORKER_METADATA_KEY]: { workerSlug: "outsider" } },
       }),
     );
-    assert.match(unassignedCtx.text, /Engineer: Outsider \(@outsider\)/);
+    assert.match(unassignedCtx.text, /Worker: Outsider \(@outsider\)/);
   } finally {
     await env.cleanup();
   }
 });
 
-test("index.server.ts hooks preserve inlineContextInjected, skip unnecessary team lookups, debounce lifecycle events, and enforce RPC binding", async () => {
-  const env = await createTempEnv("paseo-engineers-hooks-");
+test("index.server.ts hooks preserve inlineContextInjected, skip unnecessary workforce lookups, debounce lifecycle events, and enforce RPC binding", async () => {
+  const env = await createTempEnv("paseo-factory-hooks-");
   const server = createMockPluginServer();
   const cleanup = contribute(server);
 
   try {
-    await saveEngineer(makeEngineer({ slug: "fe", name: "Frontend Dev", guilds: ["UX"], goal: "Own UI" }));
-    await writeProjectTeam(env.projectDir, {
+    await saveWorker(makeWorker({ slug: "fe", name: "Frontend Dev", teams: ["UX"], goal: "Own UI" }));
+    await writeProjectWorkforce(env.projectDir, {
       version: 1,
-      engineers: { fe: {} },
+      workers: { fe: {} },
     });
 
     const ws = makeWorkspace({ id: "ws_h", projectId: "prj_h", projectDisplayName: "HookProj", projectRootPath: env.projectDir });
@@ -228,20 +228,20 @@ test("index.server.ts hooks preserve inlineContextInjected, skip unnecessary tea
       undefined,
     );
     assert.equal(
-      await server.invokeHook("agent.create.before", { request: { config: {}, metadata: { [ENGINEER_METADATA_KEY]: { bad: true } } } }, { paseo: mock.paseo }),
+      await server.invokeHook("agent.create.before", { request: { config: {}, metadata: { [WORKER_METADATA_KEY]: { bad: true } } } }, { paseo: mock.paseo }),
       undefined,
     );
-    const create = (engineerSlug, workspaceId = ws.id) =>
+    const create = (workerSlug, workspaceId = ws.id) =>
       server.invokeHook(
         "agent.create.before",
-        { request: { workspaceId, config: {}, metadata: { [ENGINEER_METADATA_KEY]: { engineerSlug } } } },
+        { request: { workspaceId, config: {}, metadata: { [WORKER_METADATA_KEY]: { workerSlug } } } },
         { paseo: mock.paseo },
       );
-    await saveEngineer(makeEngineer({ slug: "frontend-dev", name: "Other" }));
+    await saveWorker(makeWorker({ slug: "frontend-dev", name: "Other" }));
     await assert.rejects(create("missing"), /not assigned/);
     await assert.rejects(create("fe", null), /workspace is required/);
     await assert.rejects(create("fe", "unknown"), /not registered/);
-    // An assigned Engineer's display name must never authorize another slug.
+    // An assigned Worker's display name must never authorize another slug.
     await assert.rejects(create("frontend-dev"), /not assigned/);
     const openLabeled = (overrides = {}) =>
       server.invokeHook("agent.open.before", {
@@ -250,19 +250,19 @@ test("index.server.ts hooks preserve inlineContextInjected, skip unnecessary tea
           reason: "create",
           purpose: "interactive",
           provider: "synth-label",
-          labels: { [ENGINEER_LABEL_KEY]: "frontend-dev" },
+          labels: { [WORKER_LABEL_KEY]: "frontend-dev" },
           capabilities: { appendSystemPrompt: false },
           ...overrides,
         },
       }, { paseo: mock.paseo });
-    const metadata = { [ENGINEER_METADATA_KEY]: { engineerSlug: "fe" } };
+    const metadata = { [WORKER_METADATA_KEY]: { workerSlug: "fe" } };
     for (const background of [false, true]) {
-      await assert.rejects(openLabeled({ background }), /require Engineer metadata/);
+      await assert.rejects(openLabeled({ background }), /require Worker metadata/);
       await assert.rejects(
-        openLabeled({ background, labels: { [ENGINEER_LABEL_KEY]: "fe" } }),
-        /require Engineer metadata/,
+        openLabeled({ background, labels: { [WORKER_LABEL_KEY]: "fe" } }),
+        /require Worker metadata/,
       );
-      await assert.rejects(openLabeled({ background, metadata }), /same Engineer/);
+      await assert.rejects(openLabeled({ background, metadata }), /same Worker/);
     }
     const dream = { [DREAM_METADATA_KEY]: "job" };
     await assert.rejects(
@@ -278,20 +278,20 @@ test("index.server.ts hooks preserve inlineContextInjected, skip unnecessary tea
     );
     assert.equal(await openLabeled({ purpose: "history", metadata }), undefined);
     assert.equal(await openLabeled({
-      labels: { [ENGINEER_LABEL_KEY]: "fe" }, metadata, background: true,
+      labels: { [WORKER_LABEL_KEY]: "fe" }, metadata, background: true,
     }), undefined);
 
     // Replies remain possible after removal, without injecting a global or same-name role.
-    await saveEngineer(makeEngineer({ slug: "removed", name: "Removed" }));
-    for (const engineerSlug of ["frontend-dev", "removed"]) {
+    await saveWorker(makeWorker({ slug: "removed", name: "Removed" }));
+    for (const workerSlug of ["frontend-dev", "removed"]) {
       const resumed = await openLabeled({
         reason: "resume",
-        labels: { [ENGINEER_LABEL_KEY]: engineerSlug },
+        labels: { [WORKER_LABEL_KEY]: workerSlug },
         capabilities: { appendSystemPrompt: true },
       });
       assert.equal(resumed.appendSystemPrompt.length, 1);
-      assert.match(resumed.appendSystemPrompt[0], /Project Engineering Team Roster/);
-      assert.doesNotMatch(resumed.appendSystemPrompt[0], /## Engineer Role/);
+      assert.match(resumed.appendSystemPrompt[0], /Project Workforce Roster/);
+      assert.doesNotMatch(resumed.appendSystemPrompt[0], /## Worker Role/);
     }
 
     const enrichedTrue = await server.invokeHook(
@@ -301,8 +301,8 @@ test("index.server.ts hooks preserve inlineContextInjected, skip unnecessary tea
           workspaceId: ws.id,
           config: { title: "   " },
           metadata: {
-            [ENGINEER_METADATA_KEY]: {
-              engineerSlug: "fe",
+            [WORKER_METADATA_KEY]: {
+              workerSlug: "fe",
               inlineContextInjected: true,
             },
           },
@@ -311,9 +311,9 @@ test("index.server.ts hooks preserve inlineContextInjected, skip unnecessary tea
       { paseo: mock.paseo },
     );
     assert.equal(enrichedTrue.config.title, "Frontend Dev");
-    assert.equal(enrichedTrue.metadata[ENGINEER_METADATA_KEY].engineerName, "Frontend Dev");
-    assert.deepEqual(enrichedTrue.metadata[ENGINEER_METADATA_KEY].guilds, ["UX"]);
-    assert.equal(enrichedTrue.metadata[ENGINEER_METADATA_KEY].inlineContextInjected, true);
+    assert.equal(enrichedTrue.metadata[WORKER_METADATA_KEY].workerName, "Frontend Dev");
+    assert.deepEqual(enrichedTrue.metadata[WORKER_METADATA_KEY].teams, ["UX"]);
+    assert.equal(enrichedTrue.metadata[WORKER_METADATA_KEY].inlineContextInjected, true);
 
     const enrichedFalse = await server.invokeHook(
       "agent.create.before",
@@ -322,8 +322,8 @@ test("index.server.ts hooks preserve inlineContextInjected, skip unnecessary tea
           workspaceId: ws.id,
           config: { title: "Custom Title" },
           metadata: {
-            [ENGINEER_METADATA_KEY]: {
-              engineerSlug: "fe",
+            [WORKER_METADATA_KEY]: {
+              workerSlug: "fe",
               inlineContextInjected: false,
             },
           },
@@ -332,7 +332,7 @@ test("index.server.ts hooks preserve inlineContextInjected, skip unnecessary tea
       { paseo: mock.paseo },
     );
     assert.equal(enrichedFalse.config.title, "Custom Title");
-    assert.equal(enrichedFalse.metadata[ENGINEER_METADATA_KEY].inlineContextInjected, false);
+    assert.equal(enrichedFalse.metadata[WORKER_METADATA_KEY].inlineContextInjected, false);
 
     mock.calls.workspacesRefresh.length = 0;
     mock.calls.agentsList.length = 0;
@@ -385,7 +385,7 @@ test("index.server.ts hooks preserve inlineContextInjected, skip unnecessary tea
     );
     assert.equal(mock.calls.workspacesRefresh.length, 0);
 
-    // appendSystemPrompt === false skips listWorkspaceTeam while still attaching tools (minus disabledTools)
+    // appendSystemPrompt === false skips listWorkspaceWorkforce while still attaching tools (minus disabledTools)
     const noPromptRes = await server.invokeHook(
       "agent.open.before",
       {
@@ -398,8 +398,8 @@ test("index.server.ts hooks preserve inlineContextInjected, skip unnecessary tea
           purpose: "interactive",
           background: false,
           labels: {},
-          metadata: { [ENGINEER_METADATA_KEY]: { engineerSlug: "fe" } },
-          capabilities: { tools: true, disabledTools: ["engineers_call"], appendSystemPrompt: false, mcpServers: false },
+          metadata: { [WORKER_METADATA_KEY]: { workerSlug: "fe" } },
+          capabilities: { tools: true, disabledTools: ["factory_call"], appendSystemPrompt: false, mcpServers: false },
           tools: [{ name: "existing_tool" }],
         },
       },
@@ -409,10 +409,10 @@ test("index.server.ts hooks preserve inlineContextInjected, skip unnecessary tea
     assert.equal(mock.calls.agentsList.length, 0);
     assert.equal(noPromptRes.appendSystemPrompt, undefined);
     assert.equal(noPromptRes.tools.some((t) => t.name === "existing_tool"), true);
-    assert.equal(noPromptRes.tools.some((t) => t.name === "engineers_call"), false);
-    assert.equal(noPromptRes.tools.some((t) => t.name === "engineers_list"), true);
+    assert.equal(noPromptRes.tools.some((t) => t.name === "factory_call"), false);
+    assert.equal(noPromptRes.tools.some((t) => t.name === "factory_list"), true);
 
-    // inlineContextInjected === true && reason === "create" skips listWorkspaceTeam
+    // inlineContextInjected === true && reason === "create" skips listWorkspaceWorkforce
     const inlineCreateRes = await server.invokeHook(
       "agent.open.before",
       {
@@ -425,7 +425,7 @@ test("index.server.ts hooks preserve inlineContextInjected, skip unnecessary tea
           purpose: "interactive",
           background: false,
           labels: {},
-          metadata: { [ENGINEER_METADATA_KEY]: { engineerSlug: "fe", inlineContextInjected: true } },
+          metadata: { [WORKER_METADATA_KEY]: { workerSlug: "fe", inlineContextInjected: true } },
           capabilities: { tools: true, disabledTools: [], appendSystemPrompt: true, mcpServers: false },
           tools: [],
         },
@@ -436,7 +436,7 @@ test("index.server.ts hooks preserve inlineContextInjected, skip unnecessary tea
     assert.equal(inlineCreateRes.appendSystemPrompt, undefined);
     assert.equal(inlineCreateRes.tools.length, 6);
 
-    // inlineContextInjected === true && reason === "resume" DOES call listWorkspaceTeam and appends role + roster
+    // inlineContextInjected === true && reason === "resume" DOES call listWorkspaceWorkforce and appends role + roster
     const inlineResumeRes = await server.invokeHook(
       "agent.open.before",
       {
@@ -449,7 +449,7 @@ test("index.server.ts hooks preserve inlineContextInjected, skip unnecessary tea
           purpose: "interactive",
           background: false,
           labels: {},
-          metadata: { [ENGINEER_METADATA_KEY]: { engineerSlug: "fe", inlineContextInjected: true } },
+          metadata: { [WORKER_METADATA_KEY]: { workerSlug: "fe", inlineContextInjected: true } },
           capabilities: { tools: true, disabledTools: [], appendSystemPrompt: true, mcpServers: false },
           appendSystemPrompt: ["Existing prompt"],
           tools: [],
@@ -459,12 +459,12 @@ test("index.server.ts hooks preserve inlineContextInjected, skip unnecessary tea
     );
     assert.equal(mock.calls.workspacesRefresh.length, 1);
     assert.equal(inlineResumeRes.appendSystemPrompt[0], "Existing prompt");
-    assert.match(inlineResumeRes.appendSystemPrompt[1], /## Engineer Role: Frontend Dev/);
-    assert.match(inlineResumeRes.appendSystemPrompt[2], /## Engineer Memory & Decisions/);
-    assert.match(inlineResumeRes.appendSystemPrompt[3], /## Engineer Skills/);
-    assert.match(inlineResumeRes.appendSystemPrompt[4], /## Project Engineering Team Roster/);
+    assert.match(inlineResumeRes.appendSystemPrompt[1], /## Worker Role: Frontend Dev/);
+    assert.match(inlineResumeRes.appendSystemPrompt[2], /## Worker Memory & Decisions/);
+    assert.match(inlineResumeRes.appendSystemPrompt[3], /## Worker Skills/);
+    assert.match(inlineResumeRes.appendSystemPrompt[4], /## Project Workforce Roster/);
 
-    // Non-engineer tab in assigned workspace gets roster prompt + tools
+    // Non-worker tab in assigned workspace gets roster prompt + tools
     const plainOpenRes = await server.invokeHook(
       "agent.open.before",
       {
@@ -485,30 +485,30 @@ test("index.server.ts hooks preserve inlineContextInjected, skip unnecessary tea
       { paseo: mock.paseo },
     );
     assert.equal(plainOpenRes.appendSystemPrompt.length, 1);
-    assert.match(plainOpenRes.appendSystemPrompt[0], /Project Engineering Team Roster/);
+    assert.match(plainOpenRes.appendSystemPrompt[0], /Project Workforce Roster/);
 
-    // 3. RPC binding enforcement + teamChangedSubscription abort
+    // 3. RPC binding enforcement + factoryChangedSubscription abort
     await assert.rejects(
-      () => server.invokeRpc(getProjectTeamRpc, { projectPath: env.root }, { paseo: mock.paseo }),
+      () => server.invokeRpc(getProjectWorkforceRpc, { projectPath: env.root }, { paseo: mock.paseo }),
       /not a registered Paseo project/,
     );
     await assert.rejects(
       () =>
         server.invokeRpc(
-          saveProjectTeamRpc,
-          { projectPath: env.root, config: { version: 1, engineers: {} } },
+          saveProjectWorkforceRpc,
+          { projectPath: env.root, config: { version: 1, workers: {} } },
           { paseo: mock.paseo },
         ),
       /not a registered Paseo project/,
     );
     assert.equal(
-      (await server.invokeRpc(getProjectTeamRpc, { projectPath: env.projectDir }, { paseo: mock.paseo })).exists,
+      (await server.invokeRpc(getProjectWorkforceRpc, { projectPath: env.projectDir }, { paseo: mock.paseo })).exists,
       true,
     );
 
     const events = [];
     const ac = new AbortController();
-    const unsub = server.subscribe(teamChangedSubscription, {}, {
+    const unsub = server.subscribe(factoryChangedSubscription, {}, {
       signal: ac.signal,
       push: async (event) => {
         events.push(event);
@@ -538,7 +538,7 @@ test("index.server.ts hooks preserve inlineContextInjected, skip unnecessary tea
 
     // Abort stops delivery
     ac.abort();
-    emitTeamChange("sync");
+    emitFactoryChange("sync");
     assert.equal(events.length, 2);
     unsub();
 
@@ -553,43 +553,43 @@ test("index.server.ts hooks preserve inlineContextInjected, skip unnecessary tea
 });
 
 test("agent.open.before injects deterministic prompts byte-for-byte across create/resume/refresh while tools keep live status", async () => {
-  const env = await createTempEnv("paseo-engineers-open-det-");
+  const env = await createTempEnv("paseo-factory-open-det-");
   const server = createMockPluginServer();
   const cleanup = contribute(server);
 
   try {
-    const feBase = makeEngineer({
+    const feBase = makeWorker({
       slug: "fe",
       name: "Frontend",
-      guilds: ["UX"],
+      teams: ["UX"],
       goal: "Build responsive UI.",
       whenToCall: "UI changes.",
     });
-    const qaBase = makeEngineer({
+    const qaBase = makeWorker({
       slug: "qa",
       name: "QA",
-      guilds: ["UX", "QA"],
+      teams: ["UX", "QA"],
       goal: "Verify regressions.",
       whenToCall: "After code changes.",
     });
-    const beBase = makeEngineer({
+    const beBase = makeWorker({
       slug: "be",
       name: "Backend",
-      guilds: ["API"],
+      teams: ["API"],
       goal: "Build APIs.",
       whenToCall: "API changes.",
     });
 
-    await Promise.all([saveEngineer(feBase), saveEngineer(qaBase), saveEngineer(beBase)]);
-    const baseTeam = {
+    await Promise.all([saveWorker(feBase), saveWorker(qaBase), saveWorker(beBase)]);
+    const baseWorkforce = {
       version: 1,
-      engineers: {
+      workers: {
         fe: {},
         qa: {},
         be: {},
       },
     };
-    await writeProjectTeam(env.projectDir, baseTeam);
+    await writeProjectWorkforce(env.projectDir, baseWorkforce);
 
     const ws = makeWorkspace({
       id: "ws_det",
@@ -612,28 +612,28 @@ test("agent.open.before injects deterministic prompts byte-for-byte across creat
       workspaces: [ws],
       projects: [projectEntry],
       agents: [
-        makeAgent({ id: "agent_fe_run", workspaceId: "ws_det", status: "running", engineerSlug: "fe", engineerName: "Frontend", engineerGuilds: ["UX"] }),
-        makeAgent({ id: "agent_fe_idle", workspaceId: "ws_det", status: "idle", engineerSlug: "fe", engineerName: "Frontend", engineerGuilds: ["UX"] }),
-        makeAgent({ id: "agent_fe_closed", workspaceId: "ws_det", status: "closed", engineerSlug: "fe", engineerName: "Frontend", engineerGuilds: ["UX"] }),
-        makeAgent({ id: "agent_qa_run", workspaceId: "ws_det", status: "running", engineerSlug: "qa", engineerName: "QA", engineerGuilds: ["UX", "QA"] }),
+        makeAgent({ id: "agent_fe_run", workspaceId: "ws_det", status: "running", workerSlug: "fe", workerName: "Frontend", workerTeams: ["UX"] }),
+        makeAgent({ id: "agent_fe_idle", workspaceId: "ws_det", status: "idle", workerSlug: "fe", workerName: "Frontend", workerTeams: ["UX"] }),
+        makeAgent({ id: "agent_fe_closed", workspaceId: "ws_det", status: "closed", workerSlug: "fe", workerName: "Frontend", workerTeams: ["UX"] }),
+        makeAgent({ id: "agent_qa_run", workspaceId: "ws_det", status: "running", workerSlug: "qa", workerName: "QA", workerTeams: ["UX", "QA"] }),
       ],
     });
     const mockShifted = createMockPaseo({
       workspaces: [ws],
       projects: [projectEntry],
       agents: [
-        makeAgent({ id: "agent_qa_idle", workspaceId: "ws_det", status: "idle", engineerSlug: "qa", engineerName: "QA", engineerGuilds: ["UX", "QA"] }),
+        makeAgent({ id: "agent_qa_idle", workspaceId: "ws_det", status: "idle", workerSlug: "qa", workerName: "QA", workerTeams: ["UX", "QA"] }),
       ],
     });
 
     const expectedToolNames = [
       "prior_plugin_tool",
-      "engineers_list",
-      "engineers_call",
-      "engineers_message",
-      "engineers_message_guild",
-      "engineers_get_context",
-      "engineers_skill_manage",
+      "factory_list",
+      "factory_call",
+      "factory_message",
+      "factory_message_team",
+      "factory_get_context",
+      "factory_skill_manage",
     ];
     const volatileStrings = [
       "agent_fe_run",
@@ -660,7 +660,7 @@ test("agent.open.before injects deterministic prompts byte-for-byte across creat
       purpose: "interactive",
       background: false,
       labels: {},
-      metadata: { [ENGINEER_METADATA_KEY]: { engineerSlug: "fe" } },
+      metadata: { [WORKER_METADATA_KEY]: { workerSlug: "fe" } },
       capabilities: {
         tools: true,
         disabledTools: [],
@@ -695,10 +695,10 @@ test("agent.open.before injects deterministic prompts byte-for-byte across creat
     assert.equal(resCreate.appendSystemPrompt[0], "Prior plugin instruction.");
 
     const injectedText = resCreate.appendSystemPrompt.slice(1).join("\n\n");
-    assert.equal((injectedText.match(/^## Engineer Role:/gm) ?? []).length, 1);
-    assert.equal((injectedText.match(/^## Engineer Memory & Decisions$/gm) ?? []).length, 1);
-    assert.equal((injectedText.match(/^## Engineer Skills$/gm) ?? []).length, 1);
-    assert.equal((injectedText.match(/^## Project Engineering Team Roster$/gm) ?? []).length, 1);
+    assert.equal((injectedText.match(/^## Worker Role:/gm) ?? []).length, 1);
+    assert.equal((injectedText.match(/^## Worker Memory & Decisions$/gm) ?? []).length, 1);
+    assert.equal((injectedText.match(/^## Worker Skills$/gm) ?? []).length, 1);
+    assert.equal((injectedText.match(/^## Project Workforce Roster$/gm) ?? []).length, 1);
     for (const forbidden of volatileStrings) {
       assert.equal(injectedText.includes(forbidden), false, `Unexpected volatile text: ${forbidden}`);
     }
@@ -708,7 +708,7 @@ test("agent.open.before injects deterministic prompts byte-for-byte across creat
     assert.deepEqual(resRefresh.tools.map((t) => t.name), expectedToolNames);
 
     // 2. Real changes (role goal edit and project assignment edit) DO change output deterministically
-    await saveEngineer({ ...feBase, goal: "Build fast accessible UI." });
+    await saveWorker({ ...feBase, goal: "Build fast accessible UI." });
     const afterGoalEmpty = await server.invokeHook(
       "agent.open.before",
       { request: makeOpenReq({ reason: "refresh" }) },
@@ -723,9 +723,9 @@ test("agent.open.before injects deterministic prompts byte-for-byte across creat
     assert.deepEqual(afterGoalPopulated.appendSystemPrompt, afterGoalEmpty.appendSystemPrompt);
     assert.match(afterGoalEmpty.appendSystemPrompt.slice(1).join("\n\n"), /Build fast accessible UI\./);
 
-    await writeProjectTeam(env.projectDir, {
+    await writeProjectWorkforce(env.projectDir, {
       version: 1,
-      engineers: {
+      workers: {
         fe: {},
         qa: {},
       },
@@ -738,35 +738,35 @@ test("agent.open.before injects deterministic prompts byte-for-byte across creat
     assert.notDeepEqual(afterAssign.appendSystemPrompt, afterGoalEmpty.appendSystemPrompt);
     assert.doesNotMatch(afterAssign.appendSystemPrompt.slice(1).join("\n\n"), /@be/);
 
-    // Restore base engineer & team for remaining checks
-    await saveEngineer(feBase);
-    await writeProjectTeam(env.projectDir, baseTeam);
+    // Restore base worker & workforce for remaining checks
+    await saveWorker(feBase);
+    await writeProjectWorkforce(env.projectDir, baseWorkforce);
 
-    // 3. Non-engineer agents get roster only (deterministic), and empty projects get neither
-    const nonEngCreate = await server.invokeHook(
+    // 3. Non-worker agents get roster only (deterministic), and empty projects get neither
+    const nonWorkerCreate = await server.invokeHook(
       "agent.open.before",
       { request: makeOpenReq({ reason: "create", metadata: {}, labels: {} }) },
       { paseo: mockEmpty.paseo },
     );
-    const nonEngResume = await server.invokeHook(
+    const nonWorkerResume = await server.invokeHook(
       "agent.open.before",
       { request: makeOpenReq({ reason: "resume", metadata: {}, labels: {} }) },
       { paseo: mockPopulated.paseo },
     );
-    assert.equal(nonEngCreate.appendSystemPrompt.length, 2);
-    assert.deepEqual(nonEngResume.appendSystemPrompt, nonEngCreate.appendSystemPrompt);
-    assert.equal(nonEngCreate.appendSystemPrompt[0], "Prior plugin instruction.");
-    assert.doesNotMatch(nonEngCreate.appendSystemPrompt[1], /## Engineer Role:/);
-    assert.match(nonEngCreate.appendSystemPrompt[1], /## Project Engineering Team Roster/);
+    assert.equal(nonWorkerCreate.appendSystemPrompt.length, 2);
+    assert.deepEqual(nonWorkerResume.appendSystemPrompt, nonWorkerCreate.appendSystemPrompt);
+    assert.equal(nonWorkerCreate.appendSystemPrompt[0], "Prior plugin instruction.");
+    assert.doesNotMatch(nonWorkerCreate.appendSystemPrompt[1], /## Worker Role:/);
+    assert.match(nonWorkerCreate.appendSystemPrompt[1], /## Project Workforce Roster/);
     for (const forbidden of volatileStrings) {
       assert.equal(
-        nonEngCreate.appendSystemPrompt[1].includes(forbidden),
+        nonWorkerCreate.appendSystemPrompt[1].includes(forbidden),
         false,
-        `Unexpected volatile text in non-engineer roster: ${forbidden}`,
+        `Unexpected volatile text in non-worker roster: ${forbidden}`,
       );
     }
 
-    await writeProjectTeam(env.projectDir, { version: 1, engineers: {} });
+    await writeProjectWorkforce(env.projectDir, { version: 1, workers: {} });
     const emptyProjNoTools = await server.invokeHook(
       "agent.open.before",
       {
@@ -793,8 +793,8 @@ test("agent.open.before injects deterministic prompts byte-for-byte across creat
     assert.deepEqual(emptyProjWithTools.appendSystemPrompt, ["Prior plugin instruction."]);
     assert.deepEqual(emptyProjWithTools.tools.map((t) => t.name), expectedToolNames);
 
-    // Restore base team
-    await writeProjectTeam(env.projectDir, baseTeam);
+    // Restore base workforce
+    await writeProjectWorkforce(env.projectDir, baseWorkforce);
 
     // 4. background and purpose: "history" opens are skipped with zero lookups
     const mockSkipped = createMockPaseo({
@@ -834,7 +834,7 @@ test("agent.open.before injects deterministic prompts byte-for-byte across creat
           provider: "synth-det-noprompt",
           capabilities: {
             tools: true,
-            disabledTools: ["engineers_message_guild"],
+            disabledTools: ["factory_message_team"],
             appendSystemPrompt: false,
             mcpServers: false,
           },
@@ -847,7 +847,7 @@ test("agent.open.before injects deterministic prompts byte-for-byte across creat
     assert.deepEqual(noPromptRes.appendSystemPrompt, ["Prior plugin instruction."]);
     assert.deepEqual(
       noPromptRes.tools.map((t) => t.name),
-      expectedToolNames.filter((name) => name !== "engineers_message_guild"),
+      expectedToolNames.filter((name) => name !== "factory_message_team"),
     );
 
     const inlineCreateRes = await server.invokeHook(
@@ -856,7 +856,7 @@ test("agent.open.before injects deterministic prompts byte-for-byte across creat
         request: makeOpenReq({
           provider: "synth-det-inline",
           reason: "create",
-          metadata: { [ENGINEER_METADATA_KEY]: { engineerSlug: "fe", inlineContextInjected: true } },
+          metadata: { [WORKER_METADATA_KEY]: { workerSlug: "fe", inlineContextInjected: true } },
         }),
       },
       { paseo: mockInline.paseo },
@@ -872,16 +872,16 @@ test("agent.open.before injects deterministic prompts byte-for-byte across creat
         request: makeOpenReq({
           provider: "synth-det-inline",
           reason: "resume",
-          metadata: { [ENGINEER_METADATA_KEY]: { engineerSlug: "fe", inlineContextInjected: true } },
+          metadata: { [WORKER_METADATA_KEY]: { workerSlug: "fe", inlineContextInjected: true } },
         }),
       },
       { paseo: mockPopulated.paseo },
     );
     assert.deepEqual(inlineResumeRes.appendSystemPrompt, resResume.appendSystemPrompt);
 
-    // 6. engineers_list and engineers_get_context STILL report live status, tab IDs/states, and guild activeCount
+    // 6. factory_list and factory_get_context STILL report live status, tab IDs/states, and team activeCount
     const tools = toolsByName();
-    const listRes = await tools.get("engineers_list").execute(
+    const listRes = await tools.get("factory_list").execute(
       {},
       makeToolContext(mockPopulated.paseo, { workspaceId: "ws_det", cwd: env.projectDir }),
     );
@@ -890,7 +890,7 @@ test("agent.open.before injects deterministic prompts byte-for-byte across creat
     assert.match(listRes.text, /agent_fe_closed \(closed\)/);
     assert.match(listRes.text, /agent_qa_run \(running\)/);
     assert.match(listRes.text, /Backend \(@be\).*Active: inactive/);
-    const feEntry = listRes.structuredContent.assigned.find((entry) => entry.engineer.slug === "fe");
+    const feEntry = listRes.structuredContent.assigned.find((entry) => entry.worker.slug === "fe");
     assert.deepEqual(
       feEntry.activeInstances.map((inst) => ({ id: inst.agentId, status: inst.status })),
       [
@@ -899,64 +899,64 @@ test("agent.open.before injects deterministic prompts byte-for-byte across creat
         { id: "agent_fe_closed", status: "closed" },
       ],
     );
-    const listGuildCounts = Object.fromEntries(
-      listRes.structuredContent.guilds.map((g) => [g.slug, g.activeCount]),
+    const listTeamCounts = Object.fromEntries(
+      listRes.structuredContent.teams.map((t) => [t.slug, t.activeCount]),
     );
-    assert.deepEqual(listGuildCounts, { api: 0, qa: 1, ux: 4 });
+    assert.deepEqual(listTeamCounts, { api: 0, qa: 1, ux: 4 });
 
-    const ctxRes = await tools.get("engineers_get_context").execute(
+    const ctxRes = await tools.get("factory_get_context").execute(
       {},
       makeToolContext(mockPopulated.paseo, {
         id: "agent_fe_run",
         workspaceId: "ws_det",
         cwd: env.projectDir,
-        metadata: { [ENGINEER_METADATA_KEY]: { engineerSlug: "fe" } },
+        metadata: { [WORKER_METADATA_KEY]: { workerSlug: "fe" } },
       }),
     );
     assert.match(ctxRes.text, /active \(agent_fe_idle, agent_fe_run, agent_fe_closed\)/);
     assert.match(ctxRes.text, /active \(agent_qa_run\)/);
     assert.match(ctxRes.text, /Backend \(@be\) - inactive/);
-    const ctxGuildCounts = Object.fromEntries(
-      ctxRes.structuredContent.guilds.map((g) => [g.slug, g.activeCount]),
+    const ctxTeamCounts = Object.fromEntries(
+      ctxRes.structuredContent.teams.map((t) => [t.slug, t.activeCount]),
     );
-    assert.deepEqual(ctxGuildCounts, { api: 0, qa: 1, ux: 4 });
+    assert.deepEqual(ctxTeamCounts, { api: 0, qa: 1, ux: 4 });
   } finally {
     cleanup();
     await env.cleanup();
   }
 });
 
-test("engineers_get_context includes Success Criteria after Job Description when non-empty while engineers_list and roster hooks omit it", async () => {
-  const env = await createTempEnv("paseo-engineers-sc-tools-");
+test("factory_get_context includes Success Criteria after Job Description when non-empty while factory_list and roster hooks omit it", async () => {
+  const env = await createTempEnv("paseo-factory-sc-tools-");
   const server = createMockPluginServer();
   const cleanup = contribute(server);
 
   try {
     const criteria = "Zero flaky tests and <50ms p95.\nAll edge cases covered.";
-    const qa = makeEngineer({
+    const qa = makeWorker({
       slug: "qa",
       name: "QA",
-      guilds: ["QA"],
+      teams: ["QA"],
       goal: "Guarantee quality.",
       jobDescription: "Write thorough tests.",
       successCriteria: criteria,
       whenToCall: "After implementation.",
       whatNotToDo: "Do not add slop tests.",
     });
-    const ops = makeEngineer({
+    const ops = makeWorker({
       slug: "ops",
       name: "Ops",
-      guilds: ["Ops"],
+      teams: ["Ops"],
       goal: "Keep daemons healthy.",
       jobDescription: "Monitor hosts.",
       successCriteria: "",
       whenToCall: "On outage.",
       whatNotToDo: "",
     });
-    await Promise.all([saveEngineer(qa), saveEngineer(ops)]);
-    await writeProjectTeam(env.projectDir, {
+    await Promise.all([saveWorker(qa), saveWorker(ops)]);
+    await writeProjectWorkforce(env.projectDir, {
       version: 1,
-      engineers: {
+      workers: {
         qa: {},
         ops: {},
       },
@@ -970,8 +970,8 @@ test("engineers_get_context includes Success Criteria after Job Description when
       projectRootPath: env.projectDir,
     });
     const agents = [
-      makeAgent({ id: "a_qa", workspaceId: "ws_sc", status: "idle", engineerSlug: "qa", engineerName: "QA", engineerGuilds: ["QA"] }),
-      makeAgent({ id: "a_ops", workspaceId: "ws_sc", status: "idle", engineerSlug: "ops", engineerName: "Ops", engineerGuilds: ["Ops"] }),
+      makeAgent({ id: "a_qa", workspaceId: "ws_sc", status: "idle", workerSlug: "qa", workerName: "QA", workerTeams: ["QA"] }),
+      makeAgent({ id: "a_ops", workspaceId: "ws_sc", status: "idle", workerSlug: "ops", workerName: "Ops", workerTeams: ["Ops"] }),
     ];
     const mock = createMockPaseo({
       workspaces: [ws],
@@ -980,14 +980,14 @@ test("engineers_get_context includes Success Criteria after Job Description when
     });
     const tools = toolsByName();
 
-    // engineers_get_context includes Success Criteria right after Job Description
-    const qaCtx = await tools.get("engineers_get_context").execute(
+    // factory_get_context includes Success Criteria right after Job Description
+    const qaCtx = await tools.get("factory_get_context").execute(
       {},
       makeToolContext(mock.paseo, {
         id: "a_qa",
         workspaceId: "ws_sc",
         cwd: env.projectDir,
-        metadata: { [ENGINEER_METADATA_KEY]: { engineerSlug: "qa" } },
+        metadata: { [WORKER_METADATA_KEY]: { workerSlug: "qa" } },
       }),
     );
     assert.ok(qaCtx.text.includes(`Success Criteria:\n${criteria}`));
@@ -995,23 +995,23 @@ test("engineers_get_context includes Success Criteria after Job Description when
     const scIdx = qaCtx.text.indexOf("Success Criteria:");
     const callIdx = qaCtx.text.indexOf("When to Call:");
     assert.ok(jobIdx !== -1 && jobIdx < scIdx && scIdx < callIdx);
-    assert.equal(qaCtx.structuredContent.engineer.successCriteria, criteria);
+    assert.equal(qaCtx.structuredContent.worker.successCriteria, criteria);
 
-    // engineers_get_context omits Success Criteria when empty
-    const opsCtx = await tools.get("engineers_get_context").execute(
+    // factory_get_context omits Success Criteria when empty
+    const opsCtx = await tools.get("factory_get_context").execute(
       {},
       makeToolContext(mock.paseo, {
         id: "a_ops",
         workspaceId: "ws_sc",
         cwd: env.projectDir,
-        metadata: { [ENGINEER_METADATA_KEY]: { engineerSlug: "ops" } },
+        metadata: { [WORKER_METADATA_KEY]: { workerSlug: "ops" } },
       }),
     );
     assert.equal(opsCtx.text.includes("Success Criteria:"), false);
     assert.equal(opsCtx.text.includes("Zero flaky tests"), false);
 
-    // engineers_list omits Success Criteria in both workspace and all_workspaces scopes
-    const wsList = await tools.get("engineers_list").execute(
+    // factory_list omits Success Criteria in both workspace and all_workspaces scopes
+    const wsList = await tools.get("factory_list").execute(
       {},
       makeToolContext(mock.paseo, { workspaceId: "ws_sc", cwd: env.projectDir }),
     );
@@ -1020,15 +1020,15 @@ test("engineers_get_context includes Success Criteria after Job Description when
     assert.equal(wsList.text.includes("Success Criteria"), false);
     assert.equal(wsList.text.includes("Zero flaky tests"), false);
 
-    const allWsList = await tools.get("engineers_list").execute(
+    const allWsList = await tools.get("factory_list").execute(
       { scope: "all_workspaces" },
       makeToolContext(mock.paseo, { workspaceId: null }),
     );
     assert.equal(allWsList.text.includes("Success Criteria"), false);
     assert.equal(allWsList.text.includes("Zero flaky tests"), false);
 
-    // agent.open.before: engineer role prompt includes Success Criteria, roster prompt omits it
-    const engOpenRes = await server.invokeHook(
+    // agent.open.before: worker role prompt includes Success Criteria, roster prompt omits it
+    const workerOpenRes = await server.invokeHook(
       "agent.open.before",
       {
         request: {
@@ -1040,17 +1040,17 @@ test("engineers_get_context includes Success Criteria after Job Description when
           purpose: "interactive",
           background: false,
           labels: {},
-          metadata: { [ENGINEER_METADATA_KEY]: { engineerSlug: "qa" } },
+          metadata: { [WORKER_METADATA_KEY]: { workerSlug: "qa" } },
           capabilities: { tools: true, disabledTools: [], appendSystemPrompt: true, mcpServers: false },
           tools: [],
         },
       },
       { paseo: mock.paseo },
     );
-    assert.equal(engOpenRes.appendSystemPrompt.length, 4);
-    const [rolePrompt, memoryPrompt, skillsPrompt, rosterPrompt] = engOpenRes.appendSystemPrompt;
-    assert.match(memoryPrompt, /^## Engineer Memory & Decisions/m);
-    assert.match(skillsPrompt, /^## Engineer Skills/m);
+    assert.equal(workerOpenRes.appendSystemPrompt.length, 4);
+    const [rolePrompt, memoryPrompt, skillsPrompt, rosterPrompt] = workerOpenRes.appendSystemPrompt;
+    assert.match(memoryPrompt, /^## Worker Memory & Decisions/m);
+    assert.match(skillsPrompt, /^## Worker Skills/m);
     assert.ok(rolePrompt.includes(`### Success Criteria\n\n${criteria}`));
     assert.ok(
       rolePrompt.indexOf("### Job Description") < rolePrompt.indexOf("### Success Criteria") &&
@@ -1059,7 +1059,7 @@ test("engineers_get_context includes Success Criteria after Job Description when
     assert.equal(rosterPrompt.includes("Success Criteria"), false);
     assert.equal(rosterPrompt.includes("Zero flaky tests"), false);
 
-    // Plain (non-engineer) tab gets roster prompt without Success Criteria
+    // Plain (non-worker) tab gets roster prompt without Success Criteria
     const plainOpenRes = await server.invokeHook(
       "agent.open.before",
       {
@@ -1091,9 +1091,9 @@ test("engineers_get_context includes Success Criteria after Job Description when
 test("messaging tools reject queue in schema, describe steering defaults, and coerce non-interrupt activeTurnBehavior to steer at runtime", async () => {
   const tools = toolsByName();
   const schemaCases = [
-    { name: "engineers_call", base: { engineer: "fe", message: "Check status" } },
-    { name: "engineers_message", base: { agentId: "a_fe", message: "Check status" } },
-    { name: "engineers_message_guild", base: { guild: "ux", message: "Check status" } },
+    { name: "factory_call", base: { worker: "fe", message: "Check status" } },
+    { name: "factory_message", base: { agentId: "a_fe", message: "Check status" } },
+    { name: "factory_message_team", base: { team: "ux", message: "Check status" } },
   ];
 
   for (const { name, base } of schemaCases) {
@@ -1134,14 +1134,14 @@ test("messaging tools reject queue in schema, describe steering defaults, and co
     assert.match(paramDesc, /interrupt/i, `${name}.activeTurnBehavior description should mention interrupt`);
   }
 
-  const env = await createTempEnv("paseo-engineers-steer-enforce-");
+  const env = await createTempEnv("paseo-factory-steer-enforce-");
   try {
-    const fe = makeEngineer({ slug: "fe", name: "Frontend", guilds: ["UX"] });
-    const ux2 = makeEngineer({ slug: "ux2", name: "Designer", guilds: ["UX"] });
-    await Promise.all([saveEngineer(fe), saveEngineer(ux2)]);
-    await writeProjectTeam(env.projectDir, {
+    const fe = makeWorker({ slug: "fe", name: "Frontend", teams: ["UX"] });
+    const ux2 = makeWorker({ slug: "ux2", name: "Designer", teams: ["UX"] });
+    await Promise.all([saveWorker(fe), saveWorker(ux2)]);
+    await writeProjectWorkforce(env.projectDir, {
       version: 1,
-      engineers: {
+      workers: {
         fe: {},
         ux2: {},
       },
@@ -1157,17 +1157,17 @@ test("messaging tools reject queue in schema, describe steering defaults, and co
         id: "a_fe",
         workspaceId: "ws_steer",
         status: "running",
-        engineerSlug: "fe",
-        engineerName: "Frontend",
-        engineerGuilds: ["UX"],
+        workerSlug: "fe",
+        workerName: "Frontend",
+        workerTeams: ["UX"],
       }),
       makeAgent({
         id: "a_ux2",
         workspaceId: "ws_steer",
         status: "running",
-        engineerSlug: "ux2",
-        engineerName: "Designer",
-        engineerGuilds: ["UX"],
+        workerSlug: "ux2",
+        workerName: "Designer",
+        workerTeams: ["UX"],
       }),
     ];
     const mock = createMockPaseo({ projects: [ws], workspaces: [ws], agents });
@@ -1188,63 +1188,63 @@ test("messaging tools reject queue in schema, describe steering defaults, and co
     for (const testCase of matrix) {
       const extra = testCase.includeKey ? { activeTurnBehavior: testCase.value } : {};
 
-      // 1. engineers_call
+      // 1. factory_call
       let before = mock.calls.agentsSend.length;
-      const callRes = await tools.get("engineers_call").execute(
-        { engineer: "fe", message: "Ping", ...extra },
+      const callRes = await tools.get("factory_call").execute(
+        { worker: "fe", message: "Ping", ...extra },
         ctx,
       );
-      assert.equal(callRes.isError, undefined, `engineers_call (${testCase.label}) should succeed`);
+      assert.equal(callRes.isError, undefined, `factory_call (${testCase.label}) should succeed`);
       let sent = mock.calls.agentsSend.slice(before);
-      assert.equal(sent.length, 1, `engineers_call (${testCase.label}) should send once`);
+      assert.equal(sent.length, 1, `factory_call (${testCase.label}) should send once`);
       assert.equal(sent[0].agentId, "a_fe");
       assert.equal(
         sent[0].options.activeTurnBehavior,
         testCase.expected,
-        `engineers_call (${testCase.label}) should send ${testCase.expected}`,
+        `factory_call (${testCase.label}) should send ${testCase.expected}`,
       );
 
-      // 2. engineers_message (direct agentId)
+      // 2. factory_message (direct agentId)
       before = mock.calls.agentsSend.length;
-      const directRes = await tools.get("engineers_message").execute(
+      const directRes = await tools.get("factory_message").execute(
         { agentId: "a_fe", message: "Direct ping", ...extra },
         ctx,
       );
-      assert.equal(directRes.isError, undefined, `engineers_message agentId (${testCase.label}) should succeed`);
+      assert.equal(directRes.isError, undefined, `factory_message agentId (${testCase.label}) should succeed`);
       sent = mock.calls.agentsSend.slice(before);
-      assert.equal(sent.length, 1, `engineers_message agentId (${testCase.label}) should send once`);
+      assert.equal(sent.length, 1, `factory_message agentId (${testCase.label}) should send once`);
       assert.equal(sent[0].agentId, "a_fe");
       assert.equal(
         sent[0].options.activeTurnBehavior,
         testCase.expected,
-        `engineers_message agentId (${testCase.label}) should send ${testCase.expected}`,
+        `factory_message agentId (${testCase.label}) should send ${testCase.expected}`,
       );
 
-      // 3. engineers_message (by engineer handle)
+      // 3. factory_message (by worker handle)
       before = mock.calls.agentsSend.length;
-      const handleRes = await tools.get("engineers_message").execute(
-        { engineer: "fe", message: "Handle ping", ...extra },
+      const handleRes = await tools.get("factory_message").execute(
+        { worker: "fe", message: "Handle ping", ...extra },
         ctx,
       );
-      assert.equal(handleRes.isError, undefined, `engineers_message handle (${testCase.label}) should succeed`);
+      assert.equal(handleRes.isError, undefined, `factory_message handle (${testCase.label}) should succeed`);
       sent = mock.calls.agentsSend.slice(before);
-      assert.equal(sent.length, 1, `engineers_message handle (${testCase.label}) should send once`);
+      assert.equal(sent.length, 1, `factory_message handle (${testCase.label}) should send once`);
       assert.equal(sent[0].agentId, "a_fe");
       assert.equal(
         sent[0].options.activeTurnBehavior,
         testCase.expected,
-        `engineers_message handle (${testCase.label}) should send ${testCase.expected}`,
+        `factory_message handle (${testCase.label}) should send ${testCase.expected}`,
       );
 
-      // 4. engineers_message_guild
+      // 4. factory_message_team
       before = mock.calls.agentsSend.length;
-      const guildRes = await tools.get("engineers_message_guild").execute(
-        { guild: "ux", message: "Guild ping", ...extra },
+      const teamRes = await tools.get("factory_message_team").execute(
+        { team: "ux", message: "Team ping", ...extra },
         ctx,
       );
-      assert.equal(guildRes.isError, false, `engineers_message_guild (${testCase.label}) should succeed`);
+      assert.equal(teamRes.isError, false, `factory_message_team (${testCase.label}) should succeed`);
       sent = mock.calls.agentsSend.slice(before);
-      assert.equal(sent.length, 2, `engineers_message_guild (${testCase.label}) should send to both UX tabs`);
+      assert.equal(sent.length, 2, `factory_message_team (${testCase.label}) should send to both UX tabs`);
       assert.deepEqual(
         sent.map((entry) => entry.agentId).sort(),
         ["a_fe", "a_ux2"],
@@ -1253,7 +1253,7 @@ test("messaging tools reject queue in schema, describe steering defaults, and co
         assert.equal(
           entry.options.activeTurnBehavior,
           testCase.expected,
-          `engineers_message_guild (${testCase.label}) to ${entry.agentId} should send ${testCase.expected}`,
+          `factory_message_team (${testCase.label}) to ${entry.agentId} should send ${testCase.expected}`,
         );
       }
     }
@@ -1263,23 +1263,23 @@ test("messaging tools reject queue in schema, describe steering defaults, and co
 });
 
 test("startOnly first-user-turn inline role context covers known inline, unknown non-native, native override, pre-injected prompt, archive, and teardown", async () => {
-  const env = await createTempEnv("paseo-engineers-first-turn-");
+  const env = await createTempEnv("paseo-factory-first-turn-");
   const server = createMockPluginServer();
   const cleanup = contribute(server);
   let cleanedUp = false;
 
   try {
     recordProviderAppendPromptSupport("synth-hook-inline", false);
-    const engineers = [
-      makeEngineer({ slug: "be", name: "Backend", provider: "synth-hook-inline" }),
-      makeEngineer({ slug: "unk", name: "Mystery", provider: "synth-mystery-provider" }),
-      makeEngineer({ slug: "nat", name: "Native", provider: "synth-guessed-acp" }),
-      makeEngineer({ slug: "pre", name: "PreInjected", provider: "synth-hook-inline" }),
+    const workers = [
+      makeWorker({ slug: "be", name: "Backend", provider: "synth-hook-inline" }),
+      makeWorker({ slug: "unk", name: "Mystery", provider: "synth-mystery-provider" }),
+      makeWorker({ slug: "nat", name: "Native", provider: "synth-guessed-acp" }),
+      makeWorker({ slug: "pre", name: "PreInjected", provider: "synth-hook-inline" }),
     ];
-    await Promise.all(engineers.map((eng) => saveEngineer(eng)));
-    await writeProjectTeam(env.projectDir, {
+    await Promise.all(workers.map((worker) => saveWorker(worker)));
+    await writeProjectWorkforce(env.projectDir, {
       version: 1,
-      engineers: {
+      workers: {
         be: {},
         unk: {},
         nat: {},
@@ -1314,16 +1314,16 @@ test("startOnly first-user-turn inline role context covers known inline, unknown
     });
 
     // 1. Known inline provider: delivers once on first user turn via steer send.
-    const beRes = await startOrMessageEngineer(mock.paseo, {
+    const beRes = await startOrMessageWorker(mock.paseo, {
       workspaceId: "ws_first",
-      engineerSlug: "be",
+      workerSlug: "be",
       startOnly: true,
       source: "ui",
     });
     const beCreate = mock.calls.agentsCreate.at(-1);
     assert.equal(beCreate.prompt, undefined);
-    assert.equal(beCreate.metadata[ENGINEER_METADATA_KEY].inlineContextInjected, false);
-    assert.equal(beCreate.metadata[ENGINEER_METADATA_KEY].pendingInlineContext, true);
+    assert.equal(beCreate.metadata[WORKER_METADATA_KEY].inlineContextInjected, false);
+    assert.equal(beCreate.metadata[WORKER_METADATA_KEY].pendingInlineContext, true);
 
     const beOpen = await server.invokeHook(
       "agent.open.before",
@@ -1341,8 +1341,8 @@ test("startOnly first-user-turn inline role context covers known inline, unknown
     assert.equal(mock.calls.agentsSend.length, 1);
     assert.equal(mock.calls.agentsSend[0].agentId, beRes.agentId);
     assert.equal(mock.calls.agentsSend[0].options.activeTurnBehavior, "steer");
-    assert.match(mock.calls.agentsSend[0].text, /\[Engineering Team Context\][\s\S]*Backend \(@be\)[\s\S]*\[\/Engineering Team Context\]/);
-    const beMeta = mock.calls.agentsSetMetadata.findLast((c) => c.agentId === beRes.agentId)?.metadata[ENGINEER_METADATA_KEY];
+    assert.match(mock.calls.agentsSend[0].text, /\[Factory Workforce Context\][\s\S]*Backend \(@be\)[\s\S]*\[\/Factory Workforce Context\]/);
+    const beMeta = mock.calls.agentsSetMetadata.findLast((c) => c.agentId === beRes.agentId)?.metadata[WORKER_METADATA_KEY];
     assert.equal(beMeta.inlineContextInjected, true);
     assert.equal(beMeta.pendingInlineContext, false);
     assert.ok(beMeta.contextFingerprint);
@@ -1355,15 +1355,15 @@ test("startOnly first-user-turn inline role context covers known inline, unknown
     assert.equal(mock.calls.agentsSend.length, 1);
 
     // 2. Unknown provider lacking appendSystemPrompt: startOnly persists pendingInlineContext so agent.open.before races stay safe.
-    const unkRes = await startOrMessageEngineer(mock.paseo, {
+    const unkRes = await startOrMessageWorker(mock.paseo, {
       workspaceId: "ws_first",
-      engineerSlug: "unk",
+      workerSlug: "unk",
       startOnly: true,
       source: "ui",
     });
     const unkCreate = mock.calls.agentsCreate.at(-1);
-    assert.equal(unkCreate.metadata[ENGINEER_METADATA_KEY].inlineContextInjected, false);
-    assert.equal(unkCreate.metadata[ENGINEER_METADATA_KEY].pendingInlineContext, true);
+    assert.equal(unkCreate.metadata[WORKER_METADATA_KEY].inlineContextInjected, false);
+    assert.equal(unkCreate.metadata[WORKER_METADATA_KEY].pendingInlineContext, true);
 
     const unkOpen = await server.invokeHook(
       "agent.open.before",
@@ -1386,19 +1386,19 @@ test("startOnly first-user-turn inline role context covers known inline, unknown
     assert.equal(mock.calls.agentsSend[1].agentId, unkRes.agentId);
     assert.equal(mock.calls.agentsSend[1].options.activeTurnBehavior, "steer");
     assert.match(mock.calls.agentsSend[1].text, /Mystery \(@unk\)/);
-    const unkDoneMeta = mock.calls.agentsSetMetadata.findLast((c) => c.agentId === unkRes.agentId)?.metadata[ENGINEER_METADATA_KEY];
+    const unkDoneMeta = mock.calls.agentsSetMetadata.findLast((c) => c.agentId === unkRes.agentId)?.metadata[WORKER_METADATA_KEY];
     assert.equal(unkDoneMeta.inlineContextInjected, true);
     assert.equal(unkDoneMeta.pendingInlineContext, false);
 
     // 3. Heuristic-inline provider turning out native: injects appendSystemPrompt, clears pending without awaiting, skips turn steer.
-    const natRes = await startOrMessageEngineer(mock.paseo, {
+    const natRes = await startOrMessageWorker(mock.paseo, {
       workspaceId: "ws_first",
-      engineerSlug: "nat",
+      workerSlug: "nat",
       startOnly: true,
       source: "ui",
     });
     const natCreate = mock.calls.agentsCreate.at(-1);
-    assert.equal(natCreate.metadata[ENGINEER_METADATA_KEY].pendingInlineContext, true);
+    assert.equal(natCreate.metadata[WORKER_METADATA_KEY].pendingInlineContext, true);
 
     hangSetMetadata = true;
     const natOpen = await server.invokeHook(
@@ -1407,7 +1407,7 @@ test("startOnly first-user-turn inline role context covers known inline, unknown
       { paseo: mock.paseo },
     );
     assert.match((natOpen?.appendSystemPrompt ?? []).join("\n"), /Native \(@nat\)/);
-    const natOpenMeta = mock.calls.agentsSetMetadata.findLast((c) => c.agentId === natRes.agentId)?.metadata[ENGINEER_METADATA_KEY];
+    const natOpenMeta = mock.calls.agentsSetMetadata.findLast((c) => c.agentId === natRes.agentId)?.metadata[WORKER_METADATA_KEY];
     assert.equal(natOpenMeta.inlineContextInjected, false);
     assert.equal(natOpenMeta.pendingInlineContext, false);
 
@@ -1419,10 +1419,10 @@ test("startOnly first-user-turn inline role context covers known inline, unknown
     );
     assert.equal(mock.calls.agentsSend.length, 2);
 
-    // 4. First user prompt already containing [Engineering Team Context] skips duplicate steer and clears pending.
-    const preRes = await startOrMessageEngineer(mock.paseo, {
+    // 4. First user prompt already containing [Factory Workforce Context] skips duplicate steer and clears pending.
+    const preRes = await startOrMessageWorker(mock.paseo, {
       workspaceId: "ws_first",
-      engineerSlug: "pre",
+      workerSlug: "pre",
       startOnly: true,
       source: "ui",
     });
@@ -1432,7 +1432,7 @@ test("startOnly first-user-turn inline role context covers known inline, unknown
         turnId: "t_pre",
         item: {
           type: "user_message",
-          text: "[Engineering Team Context]\nAlready injected\n[/Engineering Team Context]\nContinue",
+          text: "[Factory Workforce Context]\nAlready injected\n[/Factory Workforce Context]\nContinue",
         },
       },
     ]);
@@ -1442,7 +1442,7 @@ test("startOnly first-user-turn inline role context covers known inline, unknown
       { paseo: mock.paseo },
     );
     assert.equal(mock.calls.agentsSend.length, 2);
-    const preDoneMeta = mock.calls.agentsSetMetadata.findLast((c) => c.agentId === preRes.agentId)?.metadata[ENGINEER_METADATA_KEY];
+    const preDoneMeta = mock.calls.agentsSetMetadata.findLast((c) => c.agentId === preRes.agentId)?.metadata[WORKER_METADATA_KEY];
     assert.equal(preDoneMeta.inlineContextInjected, true);
     assert.equal(preDoneMeta.pendingInlineContext, false);
 

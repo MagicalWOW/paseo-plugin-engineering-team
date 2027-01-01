@@ -3,8 +3,8 @@ import type { AgentToolContext, PluginHandlerContext } from "@getpaseo/plugin/se
 import {
   isGlobalSkillsEnabled,
   isProjectSkillsEnabled,
-  type EngineerConfig,
-  type ProjectEngineerAssignment,
+  type ProjectWorkerAssignment,
+  type WorkerConfig,
 } from "../shared/types";
 import {
   assertRevisionMatches,
@@ -47,15 +47,15 @@ export interface ResolvedActiveSkill {
 }
 
 /**
- * Resolve active skills for an Engineer with precedence `project > global`.
+ * Resolve active skills for a Worker with precedence `project > global`.
  * Excludes disabled scopes.
  */
-export async function resolveActiveSkillsForEngineer(input: {
-  engineer: EngineerConfig;
-  assignment: ProjectEngineerAssignment | null;
+export async function resolveActiveSkillsForWorker(input: {
+  worker: WorkerConfig;
+  assignment: ProjectWorkerAssignment | null;
   projectPath: string | null;
 }): Promise<ResolvedActiveSkill[]> {
-  const globalEnabled = isGlobalSkillsEnabled(input.engineer);
+  const globalEnabled = isGlobalSkillsEnabled(input.worker);
   const projectEnabled = Boolean(
     input.projectPath && input.assignment && isProjectSkillsEnabled(input.assignment),
   );
@@ -64,8 +64,8 @@ export async function resolveActiveSkillsForEngineer(input: {
     globalEnabled
       ? loadSkillsInScope(
           getGlobalKnowledgeRoot(),
-          { scope: "global", engineerSlug: input.engineer.slug },
-          { skipErrors: true, logLabel: `global ("${input.engineer.slug}")` },
+          { scope: "global", workerSlug: input.worker.slug },
+          { skipErrors: true, logLabel: `global ("${input.worker.slug}")` },
         )
       : Promise.resolve([]),
     projectEnabled
@@ -74,9 +74,9 @@ export async function resolveActiveSkillsForEngineer(input: {
           {
             scope: "project",
             projectPath: path.resolve(input.projectPath!),
-            engineerSlug: input.engineer.slug,
+            workerSlug: input.worker.slug,
           },
-          { skipErrors: true, logLabel: `project ("${input.engineer.slug}")` },
+          { skipErrors: true, logLabel: `project ("${input.worker.slug}")` },
         )
       : Promise.resolve([]),
   ]);
@@ -107,7 +107,7 @@ export async function resolveActiveSkillsForEngineer(input: {
 }
 
 // ============================================================================
-// engineers_skill_manage tool implementation
+// factory_skill_manage tool implementation
 // ============================================================================
 
 export interface SkillManageInput {
@@ -137,27 +137,27 @@ function resolveSkillScopeTargetForCaller(
     if (!isProjectSkillsEnabled(caller.assignment)) {
       throw knowledgeError(
         "DISABLED",
-        `Project skills are disabled for @${caller.engineer.slug} in this project. Do not spill over to global scope.`,
+        `Project skills are disabled for @${caller.worker.slug} in this project. Do not spill over to global scope.`,
       );
     }
     return buildBoundKnowledgeTarget({
       scope: "project",
       projectPath: caller.bound.projectPath,
-      engineerSlug: caller.engineer.slug,
-      engineer: caller.engineer,
+      workerSlug: caller.worker.slug,
+      worker: caller.worker,
       assignment: caller.assignment,
       projectRootPath: caller.bound.projectRootPath,
       projectName: caller.bound.projectName,
     });
   }
 
-  if (!isGlobalSkillsEnabled(caller.engineer)) {
-    throw knowledgeError("DISABLED", `Global skills are disabled for @${caller.engineer.slug}.`);
+  if (!isGlobalSkillsEnabled(caller.worker)) {
+    throw knowledgeError("DISABLED", `Global skills are disabled for @${caller.worker.slug}.`);
   }
   return buildBoundKnowledgeTarget({
     scope: "global",
-    engineerSlug: caller.engineer.slug,
-    engineer: caller.engineer,
+    workerSlug: caller.worker.slug,
+    worker: caller.worker,
   });
 }
 
@@ -202,7 +202,7 @@ export async function executeSkillManage(
   const caller = await resolveAssignedAgentFromContext(
     context.paseo,
     context.agent,
-    "Background and dream agents cannot manage Engineer skills.",
+    "Background and dream agents cannot manage Worker skills.",
   );
   const scope = input.scope ?? "project";
   const resolved = resolveSkillScopeTargetForCaller(caller, scope);
@@ -557,7 +557,7 @@ export async function triggerLearnInAgent(
     instructions: string;
   },
 ): Promise<{ sent: boolean }> {
-  const { engineer, assignment } = await resolveAssignedAgentById(
+  const { worker, assignment } = await resolveAssignedAgentById(
     paseo,
     input.workspaceId,
     input.agentId,
@@ -567,24 +567,24 @@ export async function triggerLearnInAgent(
   if (input.scope === "project" && !isProjectSkillsEnabled(assignment)) {
     throw knowledgeError(
       "DISABLED",
-      `Project skills are disabled for @${engineer.slug} in this project. Enable project skills first.`,
+      `Project skills are disabled for @${worker.slug} in this project. Enable project skills first.`,
     );
   }
-  if (input.scope === "global" && !isGlobalSkillsEnabled(engineer)) {
+  if (input.scope === "global" && !isGlobalSkillsEnabled(worker)) {
     throw knowledgeError(
       "DISABLED",
-      `Global skills are disabled for @${engineer.slug}. Enable global skills first.`,
+      `Global skills are disabled for @${worker.slug}. Enable global skills first.`,
     );
   }
 
   const extraInstructions = input.instructions.trim();
   const promptLines = [
-    `[Engineer Skill Capture - scope: ${input.scope}]`,
+    `[Worker Skill Capture - scope: ${input.scope}]`,
     "",
-    `Capture the reusable procedural knowledge from this session into a skill in \`scope: "${input.scope}"\` using \`engineers_skill_manage\`.`,
+    `Capture the reusable procedural knowledge from this session into a skill in \`scope: "${input.scope}"\` using \`factory_skill_manage\`.`,
     "",
     "Steps:",
-    `1. Call \`engineers_skill_manage\` with \`{ action: "list", scope: "${input.scope}" }\` first to check existing skills.`,
+    `1. Call \`factory_skill_manage\` with \`{ action: "list", scope: "${input.scope}" }\` first to check existing skills.`,
     '2. If an existing skill already covers this procedure, read it and refine it with `action: "patch"` rather than duplicating it. Otherwise create a concise new skill with `action: "create"`.',
     "3. Write `SKILL.md` with YAML frontmatter (`name`, `description`), clear trigger conditions, ordered executable steps, verification criteria, and negative boundaries (what not to do).",
     `4. Stay strictly in \`scope: "${input.scope}"\`; do not write to another scope.`,

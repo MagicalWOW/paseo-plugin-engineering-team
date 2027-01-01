@@ -23,52 +23,52 @@ import {
   useState,
 } from "react";
 import {
-  deleteEngineerRpc,
-  getProjectTeamRpc,
-  listEngineersRpc,
+  deleteWorkerRpc,
+  factoryChangedSubscription,
+  getProjectWorkforceRpc,
   listProjectSummariesRpc,
-  listWorkspaceTeamRpc,
-  messageGuildRpc,
-  saveEngineerRpc,
-  saveProjectTeamRpc,
-  startOrMessageEngineerRpc,
-  teamChangedSubscription,
+  listWorkersRpc,
+  listWorkspaceWorkforceRpc,
+  messageTeamRpc,
+  saveProjectWorkforceRpc,
+  saveWorkerRpc,
+  startOrMessageWorkerRpc,
 } from "../shared/rpc";
 import {
-  type EngineerConfig,
   formatProviderModelSpec,
   type ProviderOptionValue,
+  type WorkerConfig,
 } from "../shared/types";
-import { defaultEnglishT, type TeamTranslator } from "./i18n";
+import { defaultEnglishT, type FactoryTranslator } from "./i18n";
 
-export const TEAM_QUERY_ROOT = ["paseo-engineers"] as const;
-export const TEAM_DATA_ROOT = ["paseo-engineers", "data"] as const;
-export const TEAM_CATALOG_ROOT = ["paseo-engineers", "catalog"] as const;
-export const TEAM_KNOWLEDGE_ROOT = [...TEAM_DATA_ROOT, "knowledge"] as const;
-export const TEAM_JOURNAL_ROOT = [...TEAM_DATA_ROOT, "journal"] as const;
-export const TEAM_DREAM_SETTINGS_ROOT = [...TEAM_DATA_ROOT, "dream-settings"] as const;
-export const TEAM_DRIFT_ROOT = [...TEAM_DATA_ROOT, "context-drift"] as const;
-export const TEAM_ROLE_PREVIEW_ROOT = [...TEAM_DATA_ROOT, "role-preview"] as const;
+export const FACTORY_QUERY_ROOT = ["factory"] as const;
+export const FACTORY_DATA_ROOT = ["factory", "data"] as const;
+export const FACTORY_CATALOG_ROOT = ["factory", "catalog"] as const;
+export const FACTORY_KNOWLEDGE_ROOT = [...FACTORY_DATA_ROOT, "knowledge"] as const;
+export const FACTORY_JOURNAL_ROOT = [...FACTORY_DATA_ROOT, "journal"] as const;
+export const FACTORY_DREAM_SETTINGS_ROOT = [...FACTORY_DATA_ROOT, "dream-settings"] as const;
+export const FACTORY_DRIFT_ROOT = [...FACTORY_DATA_ROOT, "context-drift"] as const;
+export const FACTORY_ROLE_PREVIEW_ROOT = [...FACTORY_DATA_ROOT, "role-preview"] as const;
 
-export const TEAM_QUERY_KEYS = {
-  engineers: [...TEAM_DATA_ROOT, "engineers"] as const,
-  projectSummaries: [...TEAM_DATA_ROOT, "project-summaries"] as const,
-  projectTeams: [...TEAM_DATA_ROOT, "project-team"] as const,
-  projectTeam: (projectPath: string) =>
-    [...TEAM_DATA_ROOT, "project-team", projectPath] as const,
-  workspaceTeams: [...TEAM_DATA_ROOT, "workspace-team"] as const,
-  workspaceTeam: (workspaceId: string) =>
-    [...TEAM_DATA_ROOT, "workspace-team", workspaceId] as const,
+export const FACTORY_QUERY_KEYS = {
+  workers: [...FACTORY_DATA_ROOT, "workers"] as const,
+  projectSummaries: [...FACTORY_DATA_ROOT, "project-summaries"] as const,
+  projectWorkforces: [...FACTORY_DATA_ROOT, "project-workforce"] as const,
+  projectWorkforce: (projectPath: string) =>
+    [...FACTORY_DATA_ROOT, "project-workforce", projectPath] as const,
+  workspaceWorkforces: [...FACTORY_DATA_ROOT, "workspace-workforce"] as const,
+  workspaceWorkforce: (workspaceId: string) =>
+    [...FACTORY_DATA_ROOT, "workspace-workforce", workspaceId] as const,
 
-  projects: (hostId = "") => [...TEAM_CATALOG_ROOT, hostId, "projects"] as const,
+  projects: (hostId = "") => [...FACTORY_CATALOG_ROOT, hostId, "projects"] as const,
   agentProfiles: (hostId = "") =>
-    [...TEAM_CATALOG_ROOT, hostId, "agent-profiles"] as const,
+    [...FACTORY_CATALOG_ROOT, hostId, "agent-profiles"] as const,
   providers: (hostId = "") =>
-    [...TEAM_CATALOG_ROOT, hostId, "providers"] as const,
+    [...FACTORY_CATALOG_ROOT, hostId, "providers"] as const,
   providerModels: (provider: string, cwd: string, hostId = "") =>
-    [...TEAM_CATALOG_ROOT, hostId, "provider-models", provider, cwd] as const,
+    [...FACTORY_CATALOG_ROOT, hostId, "provider-models", provider, cwd] as const,
   providerModes: (provider: string, cwd: string, hostId = "") =>
-    [...TEAM_CATALOG_ROOT, hostId, "provider-modes", provider, cwd] as const,
+    [...FACTORY_CATALOG_ROOT, hostId, "provider-modes", provider, cwd] as const,
   providerControls: (
     provider: string,
     model: string,
@@ -79,7 +79,7 @@ export const TEAM_QUERY_KEYS = {
     hostId = "",
   ) =>
     [
-      ...TEAM_CATALOG_ROOT,
+      ...FACTORY_CATALOG_ROOT,
       hostId,
       "provider-controls",
       provider,
@@ -93,55 +93,55 @@ export const TEAM_QUERY_KEYS = {
 
 const EMPTY_INPUT = {} as const;
 
-export type TeamChangeEvent = SubscriptionEvent<typeof teamChangedSubscription>;
+export type FactoryChangeEvent = SubscriptionEvent<typeof factoryChangedSubscription>;
 
-export interface TeamSyncHub {
-  subscribe(listener: (event: TeamChangeEvent) => void): () => void;
+export interface FactorySyncHub {
+  subscribe(listener: (event: FactoryChangeEvent) => void): () => void;
   attachQueryClient(queryClient: QueryClient): () => void;
   dispose(): void;
 }
 
 const KNOWLEDGE_INVALIDATIONS = [
-  TEAM_KNOWLEDGE_ROOT,
-  TEAM_JOURNAL_ROOT,
-  TEAM_DRIFT_ROOT,
-  TEAM_ROLE_PREVIEW_ROOT,
+  FACTORY_KNOWLEDGE_ROOT,
+  FACTORY_JOURNAL_ROOT,
+  FACTORY_DRIFT_ROOT,
+  FACTORY_ROLE_PREVIEW_ROOT,
 ] as const;
 
-const TEAM_EVENT_INVALIDATIONS: Record<string, readonly (readonly unknown[])[]> = {
-  engineers: [
-    TEAM_QUERY_KEYS.engineers,
-    TEAM_QUERY_KEYS.workspaceTeams,
-    TEAM_KNOWLEDGE_ROOT,
-    TEAM_DRIFT_ROOT,
-    TEAM_ROLE_PREVIEW_ROOT,
+const FACTORY_EVENT_INVALIDATIONS: Record<string, readonly (readonly unknown[])[]> = {
+  workers: [
+    FACTORY_QUERY_KEYS.workers,
+    FACTORY_QUERY_KEYS.workspaceWorkforces,
+    FACTORY_KNOWLEDGE_ROOT,
+    FACTORY_DRIFT_ROOT,
+    FACTORY_ROLE_PREVIEW_ROOT,
   ],
   project: [
-    TEAM_QUERY_KEYS.projectTeams,
-    TEAM_QUERY_KEYS.projectSummaries,
-    TEAM_QUERY_KEYS.workspaceTeams,
-    TEAM_KNOWLEDGE_ROOT,
-    TEAM_DRIFT_ROOT,
-    TEAM_ROLE_PREVIEW_ROOT,
+    FACTORY_QUERY_KEYS.projectWorkforces,
+    FACTORY_QUERY_KEYS.projectSummaries,
+    FACTORY_QUERY_KEYS.workspaceWorkforces,
+    FACTORY_KNOWLEDGE_ROOT,
+    FACTORY_DRIFT_ROOT,
+    FACTORY_ROLE_PREVIEW_ROOT,
   ],
   knowledge: KNOWLEDGE_INVALIDATIONS,
   dream: KNOWLEDGE_INVALIDATIONS,
-  settings: [TEAM_DREAM_SETTINGS_ROOT, TEAM_KNOWLEDGE_ROOT, TEAM_DRIFT_ROOT],
+  settings: [FACTORY_DREAM_SETTINGS_ROOT, FACTORY_KNOWLEDGE_ROOT, FACTORY_DRIFT_ROOT],
 };
 
-export function invalidateQueriesForTeamEvent(
+export function invalidateQueriesForFactoryEvent(
   queryClient: QueryClient,
-  event: TeamChangeEvent,
+  event: FactoryChangeEvent,
 ): void {
   const keys =
     event.reason === "agent_lifecycle"
       ? [
           event.workspaceId
-            ? TEAM_QUERY_KEYS.workspaceTeam(event.workspaceId)
-            : TEAM_QUERY_KEYS.workspaceTeams,
-          TEAM_DRIFT_ROOT,
+            ? FACTORY_QUERY_KEYS.workspaceWorkforce(event.workspaceId)
+            : FACTORY_QUERY_KEYS.workspaceWorkforces,
+          FACTORY_DRIFT_ROOT,
         ]
-      : (TEAM_EVENT_INVALIDATIONS[event.reason] ?? [TEAM_DATA_ROOT]);
+      : (FACTORY_EVENT_INVALIDATIONS[event.reason] ?? [FACTORY_DATA_ROOT]);
   for (const queryKey of keys) {
     void queryClient.invalidateQueries({ queryKey });
   }
@@ -151,11 +151,11 @@ const RECONNECT_BASE_MS = 1_000;
 const RECONNECT_MAX_MS = 30_000;
 
 /**
- * Per-host ref-counted hub that keeps at most one `teamChangedSubscription`
+ * Per-host ref-counted hub that keeps at most one `factoryChangedSubscription`
  * open for all mounted React hooks and slash-command listeners on that host.
  */
-export function createTeamSyncHub(client: PluginClientContext): TeamSyncHub {
-  const listeners = new Set<(event: TeamChangeEvent) => void>();
+export function createFactorySyncHub(client: PluginClientContext): FactorySyncHub {
+  const listeners = new Set<(event: FactoryChangeEvent) => void>();
   const queryClientRefs = new Map<
     QueryClient,
     { count: number; unsubscribe: () => void }
@@ -166,7 +166,7 @@ export function createTeamSyncHub(client: PluginClientContext): TeamSyncHub {
   let needsSyncOnConnect = false;
   let disposed = false;
 
-  function dispatchEvent(event: TeamChangeEvent) {
+  function dispatchEvent(event: FactoryChangeEvent) {
     for (const listener of Array.from(listeners)) {
       try {
         listener(event);
@@ -219,7 +219,7 @@ export function createTeamSyncHub(client: PluginClientContext): TeamSyncHub {
     let handle: PluginSubscriptionHandle;
     try {
       handle = client.subscribe(
-        teamChangedSubscription,
+        factoryChangedSubscription,
         EMPTY_INPUT,
         dispatchEvent,
         {
@@ -256,7 +256,7 @@ export function createTeamSyncHub(client: PluginClientContext): TeamSyncHub {
     );
   }
 
-  function subscribe(listener: (event: TeamChangeEvent) => void): () => void {
+  function subscribe(listener: (event: FactoryChangeEvent) => void): () => void {
     if (disposed) return () => {};
     listeners.add(listener);
     ensureSubscribed();
@@ -280,7 +280,7 @@ export function createTeamSyncHub(client: PluginClientContext): TeamSyncHub {
       entry = {
         count: 0,
         unsubscribe: subscribe((event) =>
-          invalidateQueriesForTeamEvent(queryClient, event),
+          invalidateQueriesForFactoryEvent(queryClient, event),
         ),
       };
       queryClientRefs.set(queryClient, entry);
@@ -314,26 +314,26 @@ export function createTeamSyncHub(client: PluginClientContext): TeamSyncHub {
   return { subscribe, attachQueryClient, dispose };
 }
 
-const TeamSyncHubContext = createContext<TeamSyncHub | null>(null);
+const FactorySyncHubContext = createContext<FactorySyncHub | null>(null);
 
-export function withTeamSyncHub<Props extends object>(
-  hub: TeamSyncHub,
+export function withFactorySyncHub<Props extends object>(
+  hub: FactorySyncHub,
   Component: ComponentType<Props>,
 ): ComponentType<Props> {
-  function TeamSyncWrapped(props: Props) {
+  function FactorySyncWrapped(props: Props) {
     return createElement(
-      TeamSyncHubContext.Provider,
+      FactorySyncHubContext.Provider,
       { value: hub },
       createElement(Component, props),
     );
   }
-  TeamSyncWrapped.displayName = `WithTeamSyncHub(${Component.displayName || Component.name || "Component"})`;
-  return TeamSyncWrapped;
+  FactorySyncWrapped.displayName = `WithFactorySyncHub(${Component.displayName || Component.name || "Component"})`;
+  return FactorySyncWrapped;
 }
 
-/** Attach the current QueryClient to the host's single shared teamChangedSubscription. */
-export function useTeamChangedSync(enabled = true) {
-  const hub = useContext(TeamSyncHubContext);
+/** Attach the current QueryClient to the host's single shared factoryChangedSubscription. */
+export function useFactoryChangedSync(enabled = true) {
+  const hub = useContext(FactorySyncHubContext);
   const queryClient = useQueryClient();
 
   useEffect(() => {
@@ -399,41 +399,41 @@ export interface ProviderControlsData {
   effectiveOptions: Record<string, unknown>;
 }
 
-export function useEngineersList(enabled = true) {
-  useTeamChangedSync(enabled);
-  const listEngineers = useRpc(listEngineersRpc);
+export function useWorkersQuery(enabled = true) {
+  useFactoryChangedSync(enabled);
+  const listWorkers = useRpc(listWorkersRpc);
 
   return useQuery({
-    queryKey: TEAM_QUERY_KEYS.engineers,
+    queryKey: FACTORY_QUERY_KEYS.workers,
     enabled,
     staleTime: 10_000,
-    queryFn: () => listEngineers(EMPTY_INPUT),
+    queryFn: () => listWorkers(EMPTY_INPUT),
   });
 }
 
-function invalidateEngineerQueries(queryClient: QueryClient) {
-  void queryClient.invalidateQueries({ queryKey: TEAM_QUERY_KEYS.engineers });
-  void queryClient.invalidateQueries({ queryKey: TEAM_QUERY_KEYS.workspaceTeams });
+function invalidateWorkerQueries(queryClient: QueryClient) {
+  void queryClient.invalidateQueries({ queryKey: FACTORY_QUERY_KEYS.workers });
+  void queryClient.invalidateQueries({ queryKey: FACTORY_QUERY_KEYS.workspaceWorkforces });
 }
 
-export function useSaveEngineer() {
+export function useSaveWorker() {
   const queryClient = useQueryClient();
-  const saveEngineer = useRpc(saveEngineerRpc);
+  const saveWorker = useRpc(saveWorkerRpc);
 
   return useMutation({
-    mutationFn: (input: { engineer: EngineerConfig; previousSlug?: string }) =>
-      saveEngineer(input),
-    onSuccess: () => invalidateEngineerQueries(queryClient),
+    mutationFn: (input: { worker: WorkerConfig; previousSlug?: string }) =>
+      saveWorker(input),
+    onSuccess: () => invalidateWorkerQueries(queryClient),
   });
 }
 
-export function useDeleteEngineer() {
+export function useDeleteWorker() {
   const queryClient = useQueryClient();
-  const deleteEngineer = useRpc(deleteEngineerRpc);
+  const deleteWorker = useRpc(deleteWorkerRpc);
 
   return useMutation({
-    mutationFn: (slug: string) => deleteEngineer({ slug }),
-    onSuccess: () => invalidateEngineerQueries(queryClient),
+    mutationFn: (slug: string) => deleteWorker({ slug }),
+    onSuccess: () => invalidateWorkerQueries(queryClient),
   });
 }
 
@@ -441,7 +441,7 @@ export function useProjectsList(enabled = true, hostId = "") {
   const paseo = usePaseo();
 
   return useQuery({
-    queryKey: TEAM_QUERY_KEYS.projects(hostId),
+    queryKey: FACTORY_QUERY_KEYS.projects(hostId),
     enabled,
     staleTime: 15_000,
     queryFn: async (): Promise<ProjectOption[]> => {
@@ -458,58 +458,58 @@ export function useProjectsList(enabled = true, hostId = "") {
 }
 
 export function useProjectSummaries(enabled = true) {
-  useTeamChangedSync(enabled);
+  useFactoryChangedSync(enabled);
   const listProjectSummaries = useRpc(listProjectSummariesRpc);
 
   return useQuery({
-    queryKey: TEAM_QUERY_KEYS.projectSummaries,
+    queryKey: FACTORY_QUERY_KEYS.projectSummaries,
     enabled,
     staleTime: 15_000,
     queryFn: () => listProjectSummaries(EMPTY_INPUT),
   });
 }
 
-export function useProjectTeam(projectPath: string | null | undefined, enabled = true) {
+export function useProjectWorkforceQuery(projectPath: string | null | undefined, enabled = true) {
   const cleanPath = projectPath?.trim() ?? "";
   const isEnabled = enabled && cleanPath.length > 0;
-  useTeamChangedSync(isEnabled);
-  const getProjectTeam = useRpc(getProjectTeamRpc);
+  useFactoryChangedSync(isEnabled);
+  const getProjectWorkforce = useRpc(getProjectWorkforceRpc);
 
   return useQuery({
-    queryKey: TEAM_QUERY_KEYS.projectTeam(cleanPath),
+    queryKey: FACTORY_QUERY_KEYS.projectWorkforce(cleanPath),
     enabled: isEnabled,
     staleTime: 10_000,
-    queryFn: () => getProjectTeam({ projectPath: cleanPath }),
+    queryFn: () => getProjectWorkforce({ projectPath: cleanPath }),
   });
 }
 
-export function useSaveProjectTeam() {
+export function useSaveProjectWorkforce() {
   const queryClient = useQueryClient();
-  const saveProjectTeam = useRpc(saveProjectTeamRpc);
+  const saveProjectWorkforce = useRpc(saveProjectWorkforceRpc);
 
   return useMutation({
-    mutationFn: saveProjectTeam,
+    mutationFn: saveProjectWorkforce,
     onSuccess: (_data, variables) => {
       void queryClient.invalidateQueries({
-        queryKey: TEAM_QUERY_KEYS.projectTeam(variables.projectPath.trim()),
+        queryKey: FACTORY_QUERY_KEYS.projectWorkforce(variables.projectPath.trim()),
       });
-      void queryClient.invalidateQueries({ queryKey: TEAM_QUERY_KEYS.projectSummaries });
-      void queryClient.invalidateQueries({ queryKey: TEAM_QUERY_KEYS.workspaceTeams });
+      void queryClient.invalidateQueries({ queryKey: FACTORY_QUERY_KEYS.projectSummaries });
+      void queryClient.invalidateQueries({ queryKey: FACTORY_QUERY_KEYS.workspaceWorkforces });
     },
   });
 }
 
-export function useWorkspaceTeam(workspaceId: string | null | undefined, enabled = true) {
+export function useWorkspaceWorkforceQuery(workspaceId: string | null | undefined, enabled = true) {
   const cleanWorkspaceId = workspaceId?.trim() ?? "";
   const isEnabled = enabled && cleanWorkspaceId.length > 0;
-  useTeamChangedSync(isEnabled);
-  const listWorkspaceTeam = useRpc(listWorkspaceTeamRpc);
+  useFactoryChangedSync(isEnabled);
+  const listWorkspaceWorkforce = useRpc(listWorkspaceWorkforceRpc);
 
   return useQuery({
-    queryKey: TEAM_QUERY_KEYS.workspaceTeam(cleanWorkspaceId),
+    queryKey: FACTORY_QUERY_KEYS.workspaceWorkforce(cleanWorkspaceId),
     enabled: isEnabled,
     staleTime: 5_000,
-    queryFn: () => listWorkspaceTeam({ workspaceId: cleanWorkspaceId }),
+    queryFn: () => listWorkspaceWorkforce({ workspaceId: cleanWorkspaceId }),
   });
 }
 
@@ -517,7 +517,7 @@ export function useAgentProfiles(enabled = true, hostId = "") {
   const paseo = usePaseo();
 
   return useQuery({
-    queryKey: TEAM_QUERY_KEYS.agentProfiles(hostId),
+    queryKey: FACTORY_QUERY_KEYS.agentProfiles(hostId),
     enabled,
     staleTime: 15_000,
     queryFn: async (): Promise<AgentProfileOption[]> => {
@@ -545,7 +545,7 @@ export function useAvailableProviders(enabled = true, hostId = "") {
   const paseo = usePaseo();
 
   return useQuery({
-    queryKey: TEAM_QUERY_KEYS.providers(hostId),
+    queryKey: FACTORY_QUERY_KEYS.providers(hostId),
     enabled,
     staleTime: 30_000,
     queryFn: async (): Promise<string[]> => {
@@ -571,7 +571,7 @@ export function useProviderModels(
   const cleanProvider = provider.trim();
 
   return useQuery({
-    queryKey: TEAM_QUERY_KEYS.providerModels(cleanProvider, cwd ?? "", hostId),
+    queryKey: FACTORY_QUERY_KEYS.providerModels(cleanProvider, cwd ?? "", hostId),
     enabled: enabled && cleanProvider.length > 0,
     staleTime: 30_000,
     queryFn: async (): Promise<ProviderModelOption[]> => {
@@ -598,7 +598,7 @@ export function useProviderModes(
   const cleanProvider = provider.trim();
 
   return useQuery({
-    queryKey: TEAM_QUERY_KEYS.providerModes(cleanProvider, cwd ?? "", hostId),
+    queryKey: FACTORY_QUERY_KEYS.providerModes(cleanProvider, cwd ?? "", hostId),
     enabled: enabled && cleanProvider.length > 0,
     staleTime: 30_000,
     queryFn: async (): Promise<ProviderModeOption[]> => {
@@ -647,7 +647,7 @@ export function useProviderControls(
   const { providerOptions, serialized } = normalizeProviderOptions(options);
 
   return useQuery({
-    queryKey: TEAM_QUERY_KEYS.providerControls(
+    queryKey: FACTORY_QUERY_KEYS.providerControls(
       cleanProvider,
       cleanModel,
       cleanMode,
@@ -702,7 +702,7 @@ export function useProviderControls(
   });
 }
 
-function useWorkspaceTeamMutation<
+function useWorkspaceWorkforceMutation<
   TInput extends { workspaceId: string },
   TResult,
 >(mutationFn: (input: TInput) => Promise<TResult>) {
@@ -711,18 +711,18 @@ function useWorkspaceTeamMutation<
     mutationFn,
     onSuccess: (_data, variables) => {
       void queryClient.invalidateQueries({
-        queryKey: TEAM_QUERY_KEYS.workspaceTeam(variables.workspaceId.trim()),
+        queryKey: FACTORY_QUERY_KEYS.workspaceWorkforce(variables.workspaceId.trim()),
       });
     },
   });
 }
 
-export function useStartOrMessageEngineer() {
-  return useWorkspaceTeamMutation(useRpc(startOrMessageEngineerRpc));
+export function useStartOrMessageWorker() {
+  return useWorkspaceWorkforceMutation(useRpc(startOrMessageWorkerRpc));
 }
 
-export function useMessageGuild() {
-  return useWorkspaceTeamMutation(useRpc(messageGuildRpc));
+export function useMessageTeam() {
+  return useWorkspaceWorkforceMutation(useRpc(messageTeamRpc));
 }
 
 function revealAgentTab(
@@ -755,21 +755,21 @@ function revealAgentTab(
   return location;
 }
 
-export interface WorkspaceEngineerActionsOptions {
+export interface WorkspaceWorkerActionsOptions {
   toast: Pick<ToastApi, "show" | "error">;
-  t?: TeamTranslator;
+  t?: FactoryTranslator;
   onFocused?: () => void;
 }
 
-export function useWorkspaceEngineerActions(
+export function useWorkspaceWorkerActions(
   workspaceId: string | null | undefined,
   workspaceLayout: PluginWorkspaceLayout,
-  options: WorkspaceEngineerActionsOptions,
+  options: WorkspaceWorkerActionsOptions,
 ) {
   const { toast, onFocused } = options;
   const t = options.t ?? defaultEnglishT;
-  const startOrMessage = useStartOrMessageEngineer();
-  const messageGuild = useMessageGuild();
+  const startOrMessage = useStartOrMessageWorker();
+  const messageTeam = useMessageTeam();
   const [pendingSlug, setPendingSlug] = useState<string | null>(null);
 
   useEffect(() => {
@@ -787,8 +787,8 @@ export function useWorkspaceEngineerActions(
     }
   }
 
-  async function runEngineerAction(
-    engineerSlug: string,
+  async function runWorkerAction(
+    workerSlug: string,
     payload: { forceNew?: boolean; message?: string },
     opts: {
       trackPending: boolean;
@@ -799,10 +799,10 @@ export function useWorkspaceEngineerActions(
     const cleanWorkspaceId = workspaceId?.trim();
     if (!cleanWorkspaceId) return false;
     try {
-      if (opts.trackPending) setPendingSlug(engineerSlug);
+      if (opts.trackPending) setPendingSlug(workerSlug);
       const result = await startOrMessage.mutateAsync({
         workspaceId: cleanWorkspaceId,
-        engineerSlug,
+        workerSlug,
         ...payload,
         source: "ui",
       });
@@ -811,7 +811,7 @@ export function useWorkspaceEngineerActions(
           result.action === "started"
             ? "workspacePanel.startedToast"
             : opts.existingToastKey,
-          { name: result.engineerName },
+          { name: result.workerName },
         ),
         { variant: "success" },
       );
@@ -827,12 +827,12 @@ export function useWorkspaceEngineerActions(
     }
   }
 
-  function handleStartEngineer(
-    engineerSlug: string,
+  function handleStartWorker(
+    workerSlug: string,
     forceNew = false,
   ): Promise<boolean> {
-    return runEngineerAction(
-      engineerSlug,
+    return runWorkerAction(
+      workerSlug,
       { forceNew },
       {
         trackPending: true,
@@ -842,13 +842,13 @@ export function useWorkspaceEngineerActions(
     );
   }
 
-  function handleMessageEngineer(
-    engineerSlug: string,
+  function handleMessageWorker(
+    workerSlug: string,
     message = "",
   ): Promise<boolean> {
     const cleanMessage = message.trim();
-    return runEngineerAction(
-      engineerSlug,
+    return runWorkerAction(
+      workerSlug,
       cleanMessage ? { message: cleanMessage } : {},
       {
         trackPending: false,
@@ -858,11 +858,11 @@ export function useWorkspaceEngineerActions(
     );
   }
 
-  async function handleSendGuildMessage(
-    guildSlug: string,
+  async function handleSendTeamMessage(
+    teamSlug: string,
     message: string,
     opts?: {
-      guildLabel?: string;
+      teamLabel?: string;
       warnOnEmpty?: boolean;
       showWarningsWithDeliveries?: boolean;
     },
@@ -872,24 +872,24 @@ export function useWorkspaceEngineerActions(
     const cleanMessage = message.trim();
     if (!cleanMessage) {
       if (opts?.warnOnEmpty) {
-        toast.show(t("workspacePanel.enterGuildMessageWarning"), {
+        toast.show(t("workspacePanel.enterTeamMessageWarning"), {
           variant: "warning",
         });
       }
       return false;
     }
     try {
-      const result = await messageGuild.mutateAsync({
+      const result = await messageTeam.mutateAsync({
         workspaceId: cleanWorkspaceId,
-        guild: guildSlug,
+        team: teamSlug,
         message: cleanMessage,
         source: "ui",
       });
       if (result.deliveries.length > 0) {
         toast.show(
-          t("workspacePanel.notifiedGuildToast", {
+          t("workspacePanel.notifiedTeamToast", {
             count: result.deliveries.length,
-            guild: opts?.guildLabel ?? result.guild,
+            team: opts?.teamLabel ?? result.team,
           }),
           { variant: "success" },
         );
@@ -910,12 +910,12 @@ export function useWorkspaceEngineerActions(
   return {
     pendingSlug,
     isStarting: startOrMessage.isPending,
-    isMessagingGuild: messageGuild.isPending,
-    isBusy: startOrMessage.isPending || messageGuild.isPending,
+    isMessagingTeam: messageTeam.isPending,
+    isBusy: startOrMessage.isPending || messageTeam.isPending,
     focusAgentTab,
-    handleStartEngineer,
-    handleMessageEngineer,
-    handleSendGuildMessage,
+    handleStartWorker,
+    handleMessageWorker,
+    handleSendTeamMessage,
   };
 }
 
@@ -964,28 +964,28 @@ export function getErrorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-export interface EngineerModelSummary {
+export interface WorkerModelSummary {
   provider: string;
   label: string;
 }
 
-export function resolveEngineerModelSummary(
-  engineer: EngineerConfig,
+export function resolveWorkerModelSummary(
+  worker: WorkerConfig,
   profiles?: readonly AgentProfileOption[],
-  t: TeamTranslator = defaultEnglishT,
-): EngineerModelSummary {
-  if (engineer.modelConfigMode === "profile") {
-    const profile = profiles?.find((entry) => entry.id === engineer.agentProfileId);
+  t: FactoryTranslator = defaultEnglishT,
+): WorkerModelSummary {
+  if (worker.modelConfigMode === "profile") {
+    const profile = profiles?.find((entry) => entry.id === worker.agentProfileId);
     if (profile) {
       return {
         provider: profile.provider,
         label: formatAgentProfileOptionLabel(profile),
       };
     }
-    if (engineer.agentProfileId) {
+    if (worker.agentProfileId) {
       return {
-        provider: engineer.provider,
-        label: t("common.profilePrefix", { id: engineer.agentProfileId }),
+        provider: worker.provider,
+        label: t("common.profilePrefix", { id: worker.agentProfileId }),
       };
     }
     return {
@@ -994,7 +994,7 @@ export function resolveEngineerModelSummary(
     };
   }
 
-  if (!engineer.provider.trim()) {
+  if (!worker.provider.trim()) {
     return {
       provider: "",
       label: t("common.defaultProvider"),
@@ -1002,13 +1002,13 @@ export function resolveEngineerModelSummary(
   }
 
   const parts = [
-    formatProviderModelSpec(engineer.provider, engineer.model || undefined),
-    engineer.thinkingOptionId || null,
-    engineer.modeId || null,
+    formatProviderModelSpec(worker.provider, worker.model || undefined),
+    worker.thinkingOptionId || null,
+    worker.modeId || null,
   ].filter((part): part is string => Boolean(part));
 
   return {
-    provider: engineer.provider,
+    provider: worker.provider,
     label: parts.join(" · "),
   };
 }

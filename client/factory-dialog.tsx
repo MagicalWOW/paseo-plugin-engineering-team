@@ -3,7 +3,7 @@ import type { PluginHostProps } from "@getpaseo/plugin/client";
 import { Icon, Modal, ScrollView } from "@getpaseo/plugin/client/ui";
 import { type ComponentType, type ReactNode, type RefAttributes, useEffect, useRef } from "react";
 import { ActivityIndicator, Pressable, StyleSheet, Text, View, type ViewProps } from "react-native";
-import { useTeamTranslation } from "./i18n";
+import { useFactoryTranslation } from "./i18n";
 
 type HostPlatform = PluginHostProps["layout"]["platform"];
 
@@ -21,12 +21,12 @@ const KeyAwareView = View as unknown as ComponentType<
   ViewProps & { onKeyDown?: (event: WebKeyDownEvent) => void } & RefAttributes<FocusableViewHandle>
 >;
 
-/** Returns true when TeamDialog renders its wide pane-scoped web/Electron overlay. */
-export function shouldUseWideTeamDialog(compact: boolean, platform: HostPlatform): boolean {
+/** Returns true when FactoryDialog renders its wide pane-scoped web/Electron overlay. */
+export function shouldUseWideFactoryDialog(compact: boolean, platform: HostPlatform): boolean {
   return !compact && platform === "web";
 }
 
-export interface TeamDialogProps {
+export interface FactoryDialogProps {
   title: string;
   subtitle?: string;
   icon?: ReactNode;
@@ -46,7 +46,7 @@ export interface TeamDialogProps {
   fullHeight?: boolean;
 }
 
-export function TeamDialog({
+export function FactoryDialog({
   title,
   subtitle,
   icon,
@@ -61,10 +61,10 @@ export function TeamDialog({
   confirmation,
   maxWidth = 1040,
   fullHeight = false,
-}: TeamDialogProps) {
-  const { t } = useTeamTranslation();
+}: FactoryDialogProps) {
+  const { t } = useFactoryTranslation();
   const visible = open && !suspended;
-  const useWideOverlay = shouldUseWideTeamDialog(compact, platform);
+  const useWideOverlay = shouldUseWideFactoryDialog(compact, platform);
   const isConfirming = Boolean(confirmation);
   const dialogRef = useRef<FocusableViewHandle | null>(null);
 
@@ -259,7 +259,7 @@ export function DiscardConfirmation({
   onDiscard,
   onSave,
 }: DiscardConfirmationProps) {
-  const { t } = useTeamTranslation();
+  const { t } = useFactoryTranslation();
   const isSaveDisabled = busy || saveDisabled;
 
   const actions: ConfirmActionItem[] = [

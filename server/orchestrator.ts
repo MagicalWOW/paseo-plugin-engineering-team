@@ -1,25 +1,25 @@
 import * as path from "node:path";
 import type { PluginHandlerContext, PluginHookAgent } from "@getpaseo/plugin/server";
 import {
-  ENGINEER_GUILDS_LABEL_KEY,
-  ENGINEER_LABEL_KEY,
-  ENGINEER_METADATA_KEY,
-  ENGINEER_NAME_LABEL_KEY,
-  engineerGuildSlugs,
+  WORKER_LABEL_KEY,
+  WORKER_METADATA_KEY,
+  WORKER_NAME_LABEL_KEY,
+  WORKER_TEAMS_LABEL_KEY,
   formatProviderModelSpec,
   slugify,
-  type ActiveEngineerInstance,
-  type EngineerConfig,
-  type GuildSummary,
+  workerTeamSlugs,
+  type ActiveWorkerInstance,
   type ModelConfigMode,
-  type ProjectEngineerAssignment,
+  type ProjectWorkerAssignment,
   type RoutingDelivery,
-  type WorkspaceEngineerEntry,
+  type TeamSummary,
+  type WorkerConfig,
+  type WorkspaceWorkerEntry,
 } from "../shared/types";
-import { recordAgentContextFingerprint, resolveEngineerContext } from "./context-resolver";
+import { recordAgentContextFingerprint, resolveWorkerContext } from "./context-resolver";
 import {
-  extractAgentEngineerMetadata,
-  extractAgentEngineerSlug,
+  extractAgentWorkerMetadata,
+  extractAgentWorkerSlug,
   isDreamAgent,
   mergeProfileOptions,
   resolveAgentProfile,
@@ -33,10 +33,10 @@ import {
 } from "./project-binding";
 import {
   INLINE_CONTEXT_PREFIX,
-  aggregateAssignedGuilds,
+  aggregateAssignedTeams,
   formatAttributedMessage,
 } from "./prompts";
-import { listEngineers, readProjectTeam } from "./storage";
+import { listWorkers, readProjectWorkforce } from "./storage";
 
 type PaseoApi = PluginHandlerContext["paseo"];
 type JsonValue = PluginHookAgent["metadata"][string];
@@ -46,11 +46,11 @@ type PaseoAgentConfig = Parameters<
   ReturnType<PaseoApi["workspaces"]["ref"]>["agents"]["create"]
 >[0]["config"];
 
-export { extractAgentEngineerMetadata, extractAgentEngineerSlug };
+export { extractAgentWorkerMetadata, extractAgentWorkerSlug };
 
 const MAX_DELIVERED_INLINE_CONTEXT_AGENTS = 2000;
 const providerAppendPromptSupport = new Map<string, boolean>();
-const inFlightStartOnlyByKey = new Map<string, Promise<StartOrMessageEngineerResult>>();
+const inFlightStartOnlyByKey = new Map<string, Promise<StartOrMessageWorkerResult>>();
 const deliveredInlineContextAgents = new Set<string>();
 const inFlightPendingInlineContextAgents = new Set<string>();
 
@@ -90,7 +90,7 @@ export interface WorkspaceContextInfo {
   projectRootPath: string | null;
 }
 
-export interface WorkspaceTeamSnapshot {
+export interface WorkspaceWorkforceSnapshot {
   workspaceId: string;
   workspaceName: string | null;
   workspace: PaseoWorkspace | null;
@@ -99,19 +99,19 @@ export interface WorkspaceTeamSnapshot {
   projectName: string | null;
   projectPath: string | null;
   projectRootPath: string | null;
-  assignments: Record<string, ProjectEngineerAssignment>;
-  assigned: WorkspaceEngineerEntry[];
-  guilds: GuildSummary[];
-  allEngineers: EngineerConfig[];
+  assignments: Record<string, ProjectWorkerAssignment>;
+  assigned: WorkspaceWorkerEntry[];
+  teams: TeamSummary[];
+  allWorkers: WorkerConfig[];
   activeAgents: PaseoAgent[];
   parseError?: string;
 }
 
-export interface CrossWorkspaceEngineerInstance {
-  engineerSlug: string;
-  engineerName: string;
-  guilds: string[];
-  instance: ActiveEngineerInstance;
+export interface CrossWorkspaceWorkerInstance {
+  workerSlug: string;
+  workerName: string;
+  teams: string[];
+  instance: ActiveWorkerInstance;
 }
 
 function isPathInside(childPath: string, parentPath: string): boolean {
@@ -209,7 +209,7 @@ const INSTANCE_STATUS_PRIORITY: Record<string, number> = {
   error: 4,
 };
 
-function sortActiveInstances(instances: ActiveEngineerInstance[]): ActiveEngineerInstance[] {
+function sortActiveInstances(instances: ActiveWorkerInstance[]): ActiveWorkerInstance[] {
   return [...instances].sort(
     (a, b) => (INSTANCE_STATUS_PRIORITY[a.status] ?? 99) - (INSTANCE_STATUS_PRIORITY[b.status] ?? 99),
   );
@@ -219,7 +219,7 @@ function toActiveInstance(
   agent: PaseoAgent,
   workspaceId: string,
   workspaceName?: string | null,
-): ActiveEngineerInstance {
+): ActiveWorkerInstance {
   return {
     agentId: agent.id,
     workspaceId: agent.workspaceId ?? workspaceId,
@@ -231,20 +231,20 @@ function toActiveInstance(
   };
 }
 
-export async function listWorkspaceTeam(
+export async function listWorkspaceWorkforce(
   paseo: PaseoApi,
   workspaceId: string,
   fallbackCwd?: string | null,
   options?: { includeActiveAgents?: boolean },
-): Promise<WorkspaceTeamSnapshot> {
+): Promise<WorkspaceWorkforceSnapshot> {
   const includeActiveAgents = options?.includeActiveAgents !== false;
-  const [ctx, allEngineers, activeAgents] = await Promise.all([
+  const [ctx, allWorkers, activeAgents] = await Promise.all([
     resolveWorkspaceContext(paseo, workspaceId, fallbackCwd),
-    listEngineers(),
+    listWorkers(),
     includeActiveAgents
       ? listActiveAgents(paseo, workspaceId).catch((error) => {
           console.error(
-            `[paseo-engineers] Failed to list active agents for workspace "${workspaceId}":`,
+            `[factory] Failed to list active agents for workspace "${workspaceId}":`,
             error,
           );
           return [] as PaseoAgent[];
@@ -263,44 +263,46 @@ export async function listWorkspaceTeam(
       ? canonicalizeExistingPath(ctx.cwd).catch(() => null)
       : Promise.resolve(null),
   ]);
-  const canonicalCwd =
-    canonicalWorkspaceDir ? null : (canonicalCwdRaw ?? (ctx.cwd ? await canonicalizeExistingPath(ctx.cwd).catch(() => null) : null));
+  const canonicalCwd = canonicalWorkspaceDir
+    ? null
+    : (canonicalCwdRaw ??
+      (ctx.cwd ? await canonicalizeExistingPath(ctx.cwd).catch(() => null) : null));
   const canonicalProjectRoot = ctx.projectRootPath
     ? (canonicalRootRaw ?? path.resolve(ctx.projectRootPath))
     : null;
 
   const primaryProjectPath =
     canonicalWorkspaceDir ?? canonicalCwd ?? canonicalProjectRoot ?? ctx.cwd ?? ctx.projectRootPath;
-  const teamRead = primaryProjectPath
-    ? await readProjectTeam(primaryProjectPath, canonicalProjectRoot ?? ctx.projectRootPath)
+  const workforceRead = primaryProjectPath
+    ? await readProjectWorkforce(primaryProjectPath, canonicalProjectRoot ?? ctx.projectRootPath)
     : null;
 
-  const activeBySlug = new Map<string, ActiveEngineerInstance[]>();
+  const activeBySlug = new Map<string, ActiveWorkerInstance[]>();
   for (const agent of activeAgents) {
-    const slug = extractAgentEngineerSlug(agent);
+    const slug = extractAgentWorkerSlug(agent);
     if (!slug) continue;
     const list = activeBySlug.get(slug) ?? [];
     list.push(toActiveInstance(agent, workspaceId, ctx.workspaceName));
     activeBySlug.set(slug, list);
   }
 
-  const assignedMap = teamRead?.config.engineers ?? {};
-  const assigned: WorkspaceEngineerEntry[] = [];
-  for (const engineer of allEngineers) {
-    if (!Object.hasOwn(assignedMap, engineer.slug)) continue;
-    const assignment = assignedMap[engineer.slug];
+  const assignedMap = workforceRead?.config.workers ?? {};
+  const assigned: WorkspaceWorkerEntry[] = [];
+  for (const worker of allWorkers) {
+    if (!Object.hasOwn(assignedMap, worker.slug)) continue;
+    const assignment = assignedMap[worker.slug];
     if (!assignment) continue;
     assigned.push({
-      engineer,
+      worker,
       isDefault: assignment.default === true,
-      activeInstances: sortActiveInstances(activeBySlug.get(engineer.slug) ?? []),
+      activeInstances: sortActiveInstances(activeBySlug.get(worker.slug) ?? []),
     });
   }
 
   const resolvedProjectPath =
     canonicalWorkspaceDir ??
     canonicalProjectRoot ??
-    (teamRead?.exists ? path.dirname(path.dirname(teamRead.configPath)) : primaryProjectPath);
+    (workforceRead?.exists ? path.dirname(path.dirname(workforceRead.configPath)) : primaryProjectPath);
 
   return {
     workspaceId,
@@ -311,62 +313,62 @@ export async function listWorkspaceTeam(
     projectName: ctx.projectName,
     projectPath: resolvedProjectPath,
     projectRootPath: canonicalProjectRoot ?? ctx.projectRootPath,
-    assignments: teamRead && !teamRead.parseError ? teamRead.config.engineers : {},
+    assignments: workforceRead && !workforceRead.parseError ? workforceRead.config.workers : {},
     assigned,
-    guilds: aggregateAssignedGuilds(assigned),
-    allEngineers,
+    teams: aggregateAssignedTeams(assigned),
+    allWorkers,
     activeAgents,
-    ...(teamRead?.parseError ? { parseError: teamRead.parseError } : {}),
+    ...(workforceRead?.parseError ? { parseError: workforceRead.parseError } : {}),
   };
 }
 
 function findByHandle<T>(
   items: readonly T[],
   handle: string,
-  getEngineerConfig: (item: T) => EngineerConfig,
+  getWorkerConfig: (item: T) => WorkerConfig,
 ): T | null {
   const targetSlug = slugify(handle.trim().replace(/^@+/, ""));
   if (!targetSlug) return null;
   return (
-    items.find((item) => getEngineerConfig(item).slug === targetSlug) ??
-    items.find((item) => slugify(getEngineerConfig(item).name) === targetSlug) ??
+    items.find((item) => getWorkerConfig(item).slug === targetSlug) ??
+    items.find((item) => slugify(getWorkerConfig(item).name) === targetSlug) ??
     null
   );
 }
 
-export function findEngineerByHandle(
-  assigned: WorkspaceEngineerEntry[],
+export function findWorkerByHandle(
+  assigned: WorkspaceWorkerEntry[],
   handle: string,
-): WorkspaceEngineerEntry | null {
-  return findByHandle(assigned, handle, (entry) => entry.engineer);
+): WorkspaceWorkerEntry | null {
+  return findByHandle(assigned, handle, (entry) => entry.worker);
 }
 
-export function findGlobalEngineerByHandle(
-  engineers: EngineerConfig[],
+export function findGlobalWorkerByHandle(
+  workers: WorkerConfig[],
   handle: string,
-): EngineerConfig | null {
-  return findByHandle(engineers, handle, (engineer) => engineer);
+): WorkerConfig | null {
+  return findByHandle(workers, handle, (worker) => worker);
 }
 
-export function findGuildByHandle(
-  assigned: WorkspaceEngineerEntry[],
+export function findTeamByHandle(
+  assigned: WorkspaceWorkerEntry[],
   handle: string,
-): { guildName: string; guildSlug: string; members: WorkspaceEngineerEntry[] } | null {
+): { teamName: string; teamSlug: string; members: WorkspaceWorkerEntry[] } | null {
   const targetSlug = slugify(handle.trim().replace(/^@+/, ""));
   if (!targetSlug) return null;
 
-  const members: WorkspaceEngineerEntry[] = [];
-  let guildName: string | null = null;
+  const members: WorkspaceWorkerEntry[] = [];
+  let teamName: string | null = null;
 
   for (const entry of assigned) {
-    const matchingGuild = entry.engineer.guilds.find((g) => slugify(g) === targetSlug);
-    if (matchingGuild) {
-      guildName ??= matchingGuild;
+    const matchingTeam = entry.worker.teams.find((t) => slugify(t) === targetSlug);
+    if (matchingTeam) {
+      teamName ??= matchingTeam;
       members.push(entry);
     }
   }
 
-  return members.length > 0 && guildName ? { guildName, guildSlug: targetSlug, members } : null;
+  return members.length > 0 && teamName ? { teamName, teamSlug: targetSlug, members } : null;
 }
 
 type ProviderSnapshotEntry = Awaited<
@@ -490,7 +492,7 @@ async function resolveProviderModelSpec(
 }
 
 export interface PreviewRoleContextInput {
-  engineerSlug: string;
+  workerSlug: string;
   projectPath?: string;
   workspaceId?: string;
   provider?: string;
@@ -501,7 +503,7 @@ export interface PreviewRoleContextInput {
 export interface PreviewRoleContextResult {
   needsInlineContext: boolean;
   contextBlock: string;
-  engineerSlug: string;
+  workerSlug: string;
   assigned: boolean;
   contextFingerprint: string;
 }
@@ -510,104 +512,104 @@ export async function previewRoleContext(
   paseo: PaseoApi,
   input: PreviewRoleContextInput,
 ): Promise<PreviewRoleContextResult> {
-  const [bound, allEngineers] = await Promise.all([
+  const [bound, allWorkers] = await Promise.all([
     resolveBoundTarget(paseo, { projectPath: input.projectPath, workspaceId: input.workspaceId }),
-    listEngineers(),
+    listWorkers(),
   ]);
-  const teamRead = await readProjectTeam(bound.projectPath, bound.projectRootPath);
-  const assignments = !teamRead.parseError ? teamRead.config.engineers : {};
-  const assigned: WorkspaceEngineerEntry[] = [];
-  for (const engineer of allEngineers) {
-    if (!Object.hasOwn(assignments, engineer.slug)) continue;
-    const assignment = assignments[engineer.slug];
+  const workforceRead = await readProjectWorkforce(bound.projectPath, bound.projectRootPath);
+  const assignments = !workforceRead.parseError ? workforceRead.config.workers : {};
+  const assigned: WorkspaceWorkerEntry[] = [];
+  for (const worker of allWorkers) {
+    if (!Object.hasOwn(assignments, worker.slug)) continue;
+    const assignment = assignments[worker.slug];
     if (assignment) {
-      assigned.push({ engineer, isDefault: assignment.default === true, activeInstances: [] });
+      assigned.push({ worker, isDefault: assignment.default === true, activeInstances: [] });
     }
   }
 
-  const assignedEntry = findEngineerByHandle(assigned, input.engineerSlug);
+  const assignedEntry = findWorkerByHandle(assigned, input.workerSlug);
   if (!assignedEntry) {
-    const normalizedSlug = slugify(input.engineerSlug.replace(/^@+/, "")) || input.engineerSlug.trim();
-    const resolved = await resolveEngineerContext({
+    const normalizedSlug = slugify(input.workerSlug.replace(/^@+/, "")) || input.workerSlug.trim();
+    const resolved = await resolveWorkerContext({
       paseo,
-      engineer: null,
+      worker: null,
       assigned,
       assignment: null,
       projectPath: null,
       projectName: bound.projectName,
-      isAssignedEngineer: false,
+      isAssignedWorker: false,
     });
     return {
       needsInlineContext: false,
       contextBlock: "",
-      engineerSlug: normalizedSlug,
+      workerSlug: normalizedSlug,
       assigned: false,
       contextFingerprint: resolved.contextFingerprint,
     };
   }
 
-  const engineer = assignedEntry.engineer;
-  const effectiveMode = input.modelConfigMode ?? engineer.modelConfigMode;
+  const worker = assignedEntry.worker;
+  const effectiveMode = input.modelConfigMode ?? worker.modelConfigMode;
   let rawProvider = extractProviderId(input.provider);
 
   if (!rawProvider && effectiveMode === "profile") {
-    const effectiveProfileId = input.profileId?.trim() || engineer.agentProfileId.trim();
+    const effectiveProfileId = input.profileId?.trim() || worker.agentProfileId.trim();
     if (effectiveProfileId) {
       const profile = await resolveAgentProfile(paseo, effectiveProfileId).catch(() => null);
       rawProvider = extractProviderId(profile?.provider);
     }
   }
-  if (!rawProvider) rawProvider = extractProviderId(engineer.provider);
+  if (!rawProvider) rawProvider = extractProviderId(worker.provider);
 
   const [needsInlineContext, resolvedContext] = await Promise.all([
     rawProvider ? inferNeedsInlineContext(paseo, rawProvider, bound.projectPath) : Promise.resolve(false),
-    resolveEngineerContext({
+    resolveWorkerContext({
       paseo,
-      engineer,
+      worker,
       assigned,
-      assignment: assignments[engineer.slug] ?? {},
+      assignment: assignments[worker.slug] ?? {},
       projectPath: bound.projectPath,
       projectName: bound.projectName,
-      isAssignedEngineer: true,
+      isAssignedWorker: true,
     }),
   ]);
 
   return {
     needsInlineContext,
     contextBlock: needsInlineContext ? resolvedContext.buildInlinePrompt() : "",
-    engineerSlug: engineer.slug,
+    workerSlug: worker.slug,
     assigned: true,
     contextFingerprint: resolvedContext.contextFingerprint,
   };
 }
 
-export async function resolveEngineerAgentConfig(
+export async function resolveWorkerAgentConfig(
   paseo: PaseoApi,
-  engineer: EngineerConfig,
+  worker: WorkerConfig,
   cwd?: string | null,
 ): Promise<{
   config: PaseoAgentConfig;
   rawProvider: string;
   needsInlineContext: boolean;
 }> {
-  if (engineer.modelConfigMode === "profile") {
-    const profileId = engineer.agentProfileId.trim();
+  if (worker.modelConfigMode === "profile") {
+    const profileId = worker.agentProfileId.trim();
     if (!profileId) {
       throw new Error(
-        `Engineer "${engineer.name}" (@${engineer.slug}) uses profile mode but has no Paseo agent profile selected.`,
+        `Worker "${worker.name}" (@${worker.slug}) uses profile mode but has no Paseo agent profile selected.`,
       );
     }
     const profile = await resolveAgentProfile(paseo, profileId);
     if (!profile) {
       throw new Error(
-        `Agent profile "${profileId}" configured for Engineer "${engineer.name}" (@${engineer.slug}) was not found in Paseo config.`,
+        `Agent profile "${profileId}" configured for Worker "${worker.name}" (@${worker.slug}) was not found in Paseo config.`,
       );
     }
 
     const rawProvider = profile.provider.trim();
     if (!rawProvider) {
       throw new Error(
-        `Agent profile "${profile.name}" for Engineer "${engineer.name}" has no provider configured.`,
+        `Agent profile "${profile.name}" for Worker "${worker.name}" has no provider configured.`,
       );
     }
 
@@ -616,7 +618,7 @@ export async function resolveEngineerAgentConfig(
       rawProvider,
       profile.model,
       cwd,
-      `Agent profile "${profile.name}" for Engineer "${engineer.name}" (@${engineer.slug})`,
+      `Agent profile "${profile.name}" for Worker "${worker.name}" (@${worker.slug})`,
     );
 
     const mergedOptions = mergeProfileOptions(profile);
@@ -632,29 +634,29 @@ export async function resolveEngineerAgentConfig(
     return { config, rawProvider: providerId, needsInlineContext };
   }
 
-  const rawProvider = engineer.provider.trim();
+  const rawProvider = worker.provider.trim();
   if (!rawProvider) {
     throw new Error(
-      `Engineer "${engineer.name}" (@${engineer.slug}) has no provider configured. Set a provider or select a Paseo agent profile.`,
+      `Worker "${worker.name}" (@${worker.slug}) has no provider configured. Set a provider or select a Paseo agent profile.`,
     );
   }
 
   const { providerSpec, providerId, snapshotEntry } = await resolveProviderModelSpec(
     paseo,
     rawProvider,
-    engineer.model,
+    worker.model,
     cwd,
-    `Engineer "${engineer.name}" (@${engineer.slug})`,
+    `Worker "${worker.name}" (@${worker.slug})`,
   );
 
   const config: PaseoAgentConfig = {
     provider: providerSpec,
-    ...(engineer.modeId.trim() ? { modeId: engineer.modeId.trim() } : {}),
-    ...(engineer.thinkingOptionId.trim()
-      ? { thinkingOptionId: engineer.thinkingOptionId.trim() }
+    ...(worker.modeId.trim() ? { modeId: worker.modeId.trim() } : {}),
+    ...(worker.thinkingOptionId.trim()
+      ? { thinkingOptionId: worker.thinkingOptionId.trim() }
       : {}),
-    ...(Object.keys(engineer.providerOptions).length > 0
-      ? { options: { ...engineer.providerOptions } }
+    ...(Object.keys(worker.providerOptions).length > 0
+      ? { options: { ...worker.providerOptions } }
       : {}),
   };
 
@@ -664,9 +666,9 @@ export async function resolveEngineerAgentConfig(
 
 export type ActiveTurnBehaviorOption = "steer" | "queue" | "interrupt";
 
-export interface StartOrMessageEngineerInput {
+export interface StartOrMessageWorkerInput {
   workspaceId: string;
-  engineerSlug: string;
+  workerSlug: string;
   message?: string;
   fromAgentId?: string | null;
   fromLabel?: string | null;
@@ -676,57 +678,60 @@ export interface StartOrMessageEngineerInput {
   source?: "mention" | "slash" | "tool" | "ui";
   skipAgentId?: string | null;
   activeTurnBehavior?: ActiveTurnBehaviorOption;
-  team?: WorkspaceTeamSnapshot;
+  workforce?: WorkspaceWorkforceSnapshot;
 }
 
-export interface StartOrMessageEngineerResult<
+export interface StartOrMessageWorkerResult<
   Action extends "started" | "messaged" | "existing" = "started" | "messaged" | "existing",
 > {
   action: Action;
   agentId: string;
-  engineerSlug: string;
-  engineerName: string;
+  workerSlug: string;
+  workerName: string;
   workspaceId: string;
 }
 
-export async function resolveBoundTeam(paseo: PaseoApi, team: WorkspaceTeamSnapshot) {
-  if (!team.workspace || team.workspace.id !== team.workspaceId) {
-    throw new Error("Cannot verify the workspace for this Engineer roster.");
+export async function resolveBoundWorkforce(
+  paseo: PaseoApi,
+  workforce: WorkspaceWorkforceSnapshot,
+) {
+  if (!workforce.workspace || workforce.workspace.id !== workforce.workspaceId) {
+    throw new Error("Cannot verify the workspace for this Worker roster.");
   }
-  const bound = await resolveBoundWorkspace(paseo, team.workspaceId, team.workspace);
+  const bound = await resolveBoundWorkspace(paseo, workforce.workspaceId, workforce.workspace);
   if (
-    bound.projectPath !== team.projectPath ||
-    bound.projectRootPath !== team.projectRootPath ||
-    (team.projectId !== null && bound.projectId !== team.projectId)
+    bound.projectPath !== workforce.projectPath ||
+    bound.projectRootPath !== workforce.projectRootPath ||
+    (workforce.projectId !== null && bound.projectId !== workforce.projectId)
   ) {
-    throw new Error("Engineer roster does not match the workspace project.");
+    throw new Error("Worker roster does not match the workspace project.");
   }
   return bound;
 }
 
-async function startOrMessageEngineerInternal(
+async function startOrMessageWorkerInternal(
   paseo: PaseoApi,
-  input: StartOrMessageEngineerInput,
-): Promise<StartOrMessageEngineerResult> {
-  const team = input.team ?? (await listWorkspaceTeam(paseo, input.workspaceId));
+  input: StartOrMessageWorkerInput,
+): Promise<StartOrMessageWorkerResult> {
+  const workforce = input.workforce ?? (await listWorkspaceWorkforce(paseo, input.workspaceId));
 
-  const assignedEntry = findEngineerByHandle(team.assigned, input.engineerSlug);
-  const projectLabel = team.projectName ? ` "${team.projectName}"` : "";
-  const assignedHandles = team.assigned.map((entry) => `@${entry.engineer.slug}`).join(", ");
+  const assignedEntry = findWorkerByHandle(workforce.assigned, input.workerSlug);
+  const projectLabel = workforce.projectName ? ` "${workforce.projectName}"` : "";
+  const assignedHandles = workforce.assigned.map((entry) => `@${entry.worker.slug}`).join(", ");
 
   if (!assignedEntry) {
-    const globalMatch = findGlobalEngineerByHandle(team.allEngineers, input.engineerSlug);
+    const globalMatch = findGlobalWorkerByHandle(workforce.allWorkers, input.workerSlug);
     if (globalMatch) {
       throw new Error(
-        `Engineer "${globalMatch.name}" (@${globalMatch.slug}) is not assigned to project${projectLabel}. You may only work with Engineers assigned to this project: ${assignedHandles || "none"}.`,
+        `Worker "${globalMatch.name}" (@${globalMatch.slug}) is not assigned to project${projectLabel}. You may only work with Workers assigned to this project: ${assignedHandles || "none"}.`,
       );
     }
     throw new Error(
-      `Engineer "${input.engineerSlug}" is not assigned to project${projectLabel}. Assigned Engineers: ${assignedHandles || "none"}.`,
+      `Worker "${input.workerSlug}" is not assigned to project${projectLabel}. Assigned Workers: ${assignedHandles || "none"}.`,
     );
   }
 
-  const globalEngineer = assignedEntry.engineer;
+  const globalWorker = assignedEntry.worker;
   const candidateInstances = input.skipAgentId
     ? assignedEntry.activeInstances.filter((inst) => inst.agentId !== input.skipAgentId)
     : assignedEntry.activeInstances;
@@ -735,26 +740,26 @@ async function startOrMessageEngineerInternal(
   const isStartOnly = input.startOnly === true && trimmedMessage.length === 0;
 
   if (!input.forceNew && candidateInstances.length > 0) {
-    if (input.source === "tool") await resolveBoundTeam(paseo, team);
+    if (input.source === "tool") await resolveBoundWorkforce(paseo, workforce);
     const targetInstance = candidateInstances[0]!;
     if (isStartOnly) {
       return {
         action: "existing",
         agentId: targetInstance.agentId,
-        engineerSlug: globalEngineer.slug,
-        engineerName: globalEngineer.name,
+        workerSlug: globalWorker.slug,
+        workerName: globalWorker.name,
         workspaceId: input.workspaceId,
       };
     }
 
     const rawText =
-      trimmedMessage || `Checking in - you were called in this workspace as ${globalEngineer.name}.`;
+      trimmedMessage || `Checking in - you were called in this workspace as ${globalWorker.name}.`;
     const formattedText = input.fromLabel
       ? formatAttributedMessage({
           message: rawText,
           fromLabel: input.fromLabel,
           fromAgentId: input.fromAgentId,
-          fromWorkspaceName: input.fromWorkspaceName ?? team.workspaceName,
+          fromWorkspaceName: input.fromWorkspaceName ?? workforce.workspaceName,
         })
       : rawText;
 
@@ -766,17 +771,17 @@ async function startOrMessageEngineerInternal(
     return {
       action: "messaged",
       agentId: targetInstance.agentId,
-      engineerSlug: globalEngineer.slug,
-      engineerName: globalEngineer.name,
+      workerSlug: globalWorker.slug,
+      workerName: globalWorker.name,
       workspaceId: input.workspaceId,
     };
   }
 
-  const bound = await resolveBoundTeam(paseo, team);
-  const { config, needsInlineContext } = await resolveEngineerAgentConfig(
+  const bound = await resolveBoundWorkforce(paseo, workforce);
+  const { config, needsInlineContext } = await resolveWorkerAgentConfig(
     paseo,
-    globalEngineer,
-    team.cwd,
+    globalWorker,
+    workforce.cwd,
   );
 
   let inlineContextBlock: string | undefined;
@@ -789,47 +794,47 @@ async function startOrMessageEngineerInternal(
           message: trimmedMessage,
           fromLabel: input.fromLabel,
           fromAgentId: input.fromAgentId,
-          fromWorkspaceName: input.fromWorkspaceName ?? team.workspaceName,
+          fromWorkspaceName: input.fromWorkspaceName ?? workforce.workspaceName,
         })
       : trimmedMessage
     : "";
 
   if (shouldInjectInlineContext) {
-    const resolvedContext = await resolveEngineerContext({
+    const resolvedContext = await resolveWorkerContext({
       paseo,
-      engineer: globalEngineer,
-      assigned: team.assigned,
-      assignment: team.assignments[globalEngineer.slug] ?? {},
+      worker: globalWorker,
+      assigned: workforce.assigned,
+      assignment: workforce.assignments[globalWorker.slug] ?? {},
       projectPath: bound.projectPath,
-      projectName: team.projectName,
-      isAssignedEngineer: true,
+      projectName: workforce.projectName,
+      isAssignedWorker: true,
     });
     inlineContextFingerprint = resolvedContext.contextFingerprint;
     inlineContextBlock = resolvedContext.buildInlinePrompt(
       formattedUserMessage ||
-        `You have joined this workspace as ${globalEngineer.name}. Acknowledge briefly and wait for instructions.`,
+        `You have joined this workspace as ${globalWorker.name}. Acknowledge briefly and wait for instructions.`,
     );
   }
 
   const created = await paseo.workspaces.ref(input.workspaceId).agents.create({
     config,
-    title: globalEngineer.name,
+    title: globalWorker.name,
     ...(shouldInjectInlineContext
       ? { prompt: inlineContextBlock }
       : formattedUserMessage
         ? { prompt: formattedUserMessage }
         : {}),
     labels: {
-      [ENGINEER_LABEL_KEY]: globalEngineer.slug,
-      [ENGINEER_NAME_LABEL_KEY]: globalEngineer.name,
-      [ENGINEER_GUILDS_LABEL_KEY]: engineerGuildSlugs(globalEngineer).join(","),
+      [WORKER_LABEL_KEY]: globalWorker.slug,
+      [WORKER_NAME_LABEL_KEY]: globalWorker.name,
+      [WORKER_TEAMS_LABEL_KEY]: workerTeamSlugs(globalWorker).join(","),
     },
     metadata: {
-      [ENGINEER_METADATA_KEY]: {
-        engineerSlug: globalEngineer.slug,
-        engineerName: globalEngineer.name,
-        guilds: globalEngineer.guilds,
-        projectId: team.projectId,
+      [WORKER_METADATA_KEY]: {
+        workerSlug: globalWorker.slug,
+        workerName: globalWorker.name,
+        teams: globalWorker.teams,
+        projectId: workforce.projectId,
         inlineContextInjected: shouldInjectInlineContext,
         ...(isStartOnly ? { pendingInlineContext: true } : {}),
         ...(shouldInjectInlineContext && inlineContextFingerprint
@@ -842,7 +847,7 @@ async function startOrMessageEngineerInternal(
   if (shouldInjectInlineContext && inlineContextFingerprint) {
     await recordAgentContextFingerprint(
       created.id,
-      globalEngineer.slug,
+      globalWorker.slug,
       inlineContextFingerprint,
     ).catch(() => {});
   }
@@ -850,42 +855,42 @@ async function startOrMessageEngineerInternal(
   return {
     action: "started",
     agentId: created.id,
-    engineerSlug: globalEngineer.slug,
-    engineerName: globalEngineer.name,
+    workerSlug: globalWorker.slug,
+    workerName: globalWorker.name,
     workspaceId: input.workspaceId,
   };
 }
 
-export async function startOrMessageEngineer(
+export async function startOrMessageWorker(
   paseo: PaseoApi,
-  input: StartOrMessageEngineerInput & { startOnly?: false },
-): Promise<StartOrMessageEngineerResult<"started" | "messaged">>;
-export async function startOrMessageEngineer(
+  input: StartOrMessageWorkerInput & { startOnly?: false },
+): Promise<StartOrMessageWorkerResult<"started" | "messaged">>;
+export async function startOrMessageWorker(
   paseo: PaseoApi,
-  input: StartOrMessageEngineerInput,
-): Promise<StartOrMessageEngineerResult>;
-export async function startOrMessageEngineer(
+  input: StartOrMessageWorkerInput,
+): Promise<StartOrMessageWorkerResult>;
+export async function startOrMessageWorker(
   paseo: PaseoApi,
-  input: StartOrMessageEngineerInput,
-): Promise<StartOrMessageEngineerResult> {
-  if (input.team && input.team.workspaceId !== input.workspaceId) {
-    throw new Error("Engineer roster does not match the requested workspace.");
+  input: StartOrMessageWorkerInput,
+): Promise<StartOrMessageWorkerResult> {
+  if (input.workforce && input.workforce.workspaceId !== input.workspaceId) {
+    throw new Error("Worker roster does not match the requested workspace.");
   }
 
   const isDedupableStartOnly =
     input.startOnly === true && !input.forceNew && (input.message?.trim() ?? "").length === 0;
   if (!isDedupableStartOnly) {
-    return startOrMessageEngineerInternal(paseo, input);
+    return startOrMessageWorkerInternal(paseo, input);
   }
 
-  const normalizedHandle = slugify(input.engineerSlug.trim().replace(/^@+/, ""));
-  if (!normalizedHandle) return startOrMessageEngineerInternal(paseo, input);
+  const normalizedHandle = slugify(input.workerSlug.trim().replace(/^@+/, ""));
+  if (!normalizedHandle) return startOrMessageWorkerInternal(paseo, input);
 
   const dedupKey = `${input.workspaceId.trim()}::${normalizedHandle}`;
   const existingPromise = inFlightStartOnlyByKey.get(dedupKey);
   if (existingPromise) return existingPromise;
 
-  const promise = startOrMessageEngineerInternal(paseo, input).finally(() => {
+  const promise = startOrMessageWorkerInternal(paseo, input).finally(() => {
     if (inFlightStartOnlyByKey.get(dedupKey) === promise) {
       inFlightStartOnlyByKey.delete(dedupKey);
     }
@@ -915,9 +920,9 @@ export async function deliverPendingInlineContextOnFirstTurn(
     return false;
   }
 
-  const engineerMeta = extractAgentEngineerMetadata({ metadata: agent.metadata });
-  if (!engineerMeta?.pendingInlineContext) return false;
-  if (engineerMeta.inlineContextInjected) {
+  const workerMeta = extractAgentWorkerMetadata({ metadata: agent.metadata });
+  if (!workerMeta?.pendingInlineContext) return false;
+  if (workerMeta.inlineContextInjected) {
     markInlineContextDelivered(agent.id);
     return false;
   }
@@ -939,15 +944,15 @@ export async function deliverPendingInlineContextOnFirstTurn(
         await paseo.agents
           .ref(agent.id)
           .setMetadata({
-            [ENGINEER_METADATA_KEY]: {
-              engineerSlug: engineerMeta.engineerSlug,
-              ...(engineerMeta.engineerName ? { engineerName: engineerMeta.engineerName } : {}),
-              guilds: engineerMeta.guilds,
-              ...(engineerMeta.projectId !== undefined ? { projectId: engineerMeta.projectId } : {}),
+            [WORKER_METADATA_KEY]: {
+              workerSlug: workerMeta.workerSlug,
+              ...(workerMeta.workerName ? { workerName: workerMeta.workerName } : {}),
+              teams: workerMeta.teams,
+              ...(workerMeta.projectId !== undefined ? { projectId: workerMeta.projectId } : {}),
               inlineContextInjected: true,
               pendingInlineContext: false,
-              ...(engineerMeta.contextFingerprint
-                ? { contextFingerprint: engineerMeta.contextFingerprint }
+              ...(workerMeta.contextFingerprint
+                ? { contextFingerprint: workerMeta.contextFingerprint }
                 : {}),
             },
           })
@@ -956,26 +961,26 @@ export async function deliverPendingInlineContextOnFirstTurn(
       }
     }
 
-    const team = await listWorkspaceTeam(paseo, agent.workspaceId, agent.cwd, {
+    const workforce = await listWorkspaceWorkforce(paseo, agent.workspaceId, agent.cwd, {
       includeActiveAgents: false,
     }).catch(() => null);
-    if (!team) return false;
-    const assignedEntry = team.assigned.find(
-      ({ engineer }) => engineer.slug === engineerMeta.engineerSlug,
+    if (!workforce) return false;
+    const assignedEntry = workforce.assigned.find(
+      ({ worker }) => worker.slug === workerMeta.workerSlug,
     );
     if (!assignedEntry) return false;
-    const bound = await resolveBoundTeam(paseo, team).catch(() => null);
+    const bound = await resolveBoundWorkforce(paseo, workforce).catch(() => null);
     if (!bound) return false;
 
-    const { engineer } = assignedEntry;
-    const resolvedContext = await resolveEngineerContext({
+    const { worker } = assignedEntry;
+    const resolvedContext = await resolveWorkerContext({
       paseo,
-      engineer,
-      assigned: team.assigned,
-      assignment: team.assignments[engineer.slug] ?? {},
+      worker,
+      assigned: workforce.assigned,
+      assignment: workforce.assignments[worker.slug] ?? {},
       projectPath: bound.projectPath,
-      projectName: team.projectName ?? bound.projectName,
-      isAssignedEngineer: true,
+      projectName: workforce.projectName ?? bound.projectName,
+      isAssignedWorker: true,
     });
 
     const contextBlock = resolvedContext.buildInlinePrompt();
@@ -989,17 +994,17 @@ export async function deliverPendingInlineContextOnFirstTurn(
     markInlineContextDelivered(agent.id);
 
     await Promise.all([
-      recordAgentContextFingerprint(agent.id, engineer.slug, resolvedContext.contextFingerprint).catch(
+      recordAgentContextFingerprint(agent.id, worker.slug, resolvedContext.contextFingerprint).catch(
         () => {},
       ),
       paseo.agents
         .ref(agent.id)
         .setMetadata({
-          [ENGINEER_METADATA_KEY]: {
-            engineerSlug: engineer.slug,
-            engineerName: engineer.name,
-            guilds: engineer.guilds,
-            ...(engineerMeta.projectId !== undefined ? { projectId: engineerMeta.projectId } : {}),
+          [WORKER_METADATA_KEY]: {
+            workerSlug: worker.slug,
+            workerName: worker.name,
+            teams: worker.teams,
+            ...(workerMeta.projectId !== undefined ? { projectId: workerMeta.projectId } : {}),
             inlineContextInjected: true,
             pendingInlineContext: false,
             contextFingerprint: resolvedContext.contextFingerprint,
@@ -1014,9 +1019,9 @@ export async function deliverPendingInlineContextOnFirstTurn(
   }
 }
 
-export interface MessageGuildInput {
+export interface MessageTeamInput {
   workspaceId: string;
-  guild: string;
+  team: string;
   message: string;
   fromAgentId?: string | null;
   fromLabel?: string | null;
@@ -1024,29 +1029,29 @@ export interface MessageGuildInput {
   source?: "mention" | "slash" | "tool" | "ui";
   alreadyNotifiedAgentIds?: Set<string>;
   activeTurnBehavior?: ActiveTurnBehaviorOption;
-  team?: WorkspaceTeamSnapshot;
+  workforce?: WorkspaceWorkforceSnapshot;
 }
 
-export interface MessageGuildResult {
-  guild: string;
+export interface MessageTeamResult {
+  team: string;
   deliveries: RoutingDelivery[];
   warnings: string[];
 }
 
-export async function messageGuild(
+export async function messageTeam(
   paseo: PaseoApi,
-  input: MessageGuildInput,
-): Promise<MessageGuildResult> {
-  const team = input.team ?? (await listWorkspaceTeam(paseo, input.workspaceId));
-  const found = findGuildByHandle(team.assigned, input.guild);
+  input: MessageTeamInput,
+): Promise<MessageTeamResult> {
+  const workforce = input.workforce ?? (await listWorkspaceWorkforce(paseo, input.workspaceId));
+  const found = findTeamByHandle(workforce.assigned, input.team);
 
   if (!found) {
-    const knownGuilds = team.guilds.map((g) => `@${g.slug}`).join(", ");
+    const knownTeams = workforce.teams.map((t) => `@${t.slug}`).join(", ");
     return {
-      guild: input.guild.replace(/^@+/, ""),
+      team: input.team.replace(/^@+/, ""),
       deliveries: [],
       warnings: [
-        `No guild matching "${input.guild}" is assigned to this project.${knownGuilds ? ` Available guilds: ${knownGuilds}.` : ""}`,
+        `No team matching "${input.team}" is assigned to this project.${knownTeams ? ` Available teams: ${knownTeams}.` : ""}`,
       ],
     };
   }
@@ -1054,20 +1059,20 @@ export async function messageGuild(
   const trimmedMessage = input.message.trim();
   if (!trimmedMessage) {
     return {
-      guild: found.guildName,
+      team: found.teamName,
       deliveries: [],
-      warnings: [`Cannot message guild @${found.guildSlug} with an empty message.`],
+      warnings: [`Cannot message team @${found.teamSlug} with an empty message.`],
     };
   }
 
-  const targets: Array<{ agentId: string; engineerSlug: string; engineerName: string }> = [];
+  const targets: Array<{ agentId: string; workerSlug: string; workerName: string }> = [];
   const seenAgentIds = new Set<string>(input.alreadyNotifiedAgentIds ?? []);
   if (input.fromAgentId) seenAgentIds.add(input.fromAgentId);
 
   const inactiveMembers: string[] = [];
   for (const member of found.members) {
     if (member.activeInstances.length === 0) {
-      inactiveMembers.push(`@${member.engineer.slug}`);
+      inactiveMembers.push(`@${member.worker.slug}`);
       continue;
     }
     for (const instance of member.activeInstances) {
@@ -1075,8 +1080,8 @@ export async function messageGuild(
       seenAgentIds.add(instance.agentId);
       targets.push({
         agentId: instance.agentId,
-        engineerSlug: member.engineer.slug,
-        engineerName: member.engineer.name,
+        workerSlug: member.worker.slug,
+        workerName: member.worker.name,
       });
     }
   }
@@ -1084,13 +1089,13 @@ export async function messageGuild(
   if (targets.length === 0) {
     const inactiveHint =
       inactiveMembers.length > 0
-        ? ` Inactive members: ${inactiveMembers.join(", ")}. Call an Engineer directly to start them.`
+        ? ` Inactive members: ${inactiveMembers.join(", ")}. Call a Worker directly to start them.`
         : "";
     return {
-      guild: found.guildName,
+      team: found.teamName,
       deliveries: [],
       warnings: [
-        `No other active Engineers in guild "${found.guildName}" (@${found.guildSlug}) in this workspace.${inactiveHint}`,
+        `No other active Workers in team "${found.teamName}" (@${found.teamSlug}) in this workspace.${inactiveHint}`,
       ],
     };
   }
@@ -1100,8 +1105,8 @@ export async function messageGuild(
         message: trimmedMessage,
         fromLabel: input.fromLabel,
         fromAgentId: input.fromAgentId,
-        fromWorkspaceName: input.fromWorkspaceName ?? team.workspaceName,
-        guildTarget: found.guildSlug,
+        fromWorkspaceName: input.fromWorkspaceName ?? workforce.workspaceName,
+        teamTarget: found.teamSlug,
       })
     : trimmedMessage;
 
@@ -1122,22 +1127,22 @@ export async function messageGuild(
     const target = targets[i]!;
     if (result.status === "fulfilled") {
       deliveries.push({
-        targetType: "guild",
-        targetHandle: `@${found.guildSlug}`,
-        engineerSlug: target.engineerSlug,
-        engineerName: target.engineerName,
+        targetType: "team",
+        targetHandle: `@${found.teamSlug}`,
+        workerSlug: target.workerSlug,
+        workerName: target.workerName,
         agentId: target.agentId,
         action: "messaged",
       });
     } else {
       const reason = result.reason instanceof Error ? result.reason.message : String(result.reason);
       warnings.push(
-        `Failed to notify ${target.engineerName} (@${target.engineerSlug}, ${target.agentId}): ${reason}`,
+        `Failed to notify ${target.workerName} (@${target.workerSlug}, ${target.agentId}): ${reason}`,
       );
     }
   }
 
-  return { guild: found.guildName, deliveries, warnings };
+  return { team: found.teamName, deliveries, warnings };
 }
 
 export interface DispatchTargetInput {
@@ -1162,101 +1167,101 @@ export async function dispatchTarget(
   input: DispatchTargetInput,
 ): Promise<DispatchTargetResult> {
   const cleanTarget = input.target.trim().replace(/^@+/, "");
-  const team = await listWorkspaceTeam(paseo, input.workspaceId);
+  const workforce = await listWorkspaceWorkforce(paseo, input.workspaceId);
 
-  const assignedEngineer = findEngineerByHandle(team.assigned, cleanTarget);
-  if (assignedEngineer) {
-    const result = await startOrMessageEngineer(paseo, {
+  const assignedWorker = findWorkerByHandle(workforce.assigned, cleanTarget);
+  if (assignedWorker) {
+    const result = await startOrMessageWorker(paseo, {
       workspaceId: input.workspaceId,
-      engineerSlug: assignedEngineer.engineer.slug,
+      workerSlug: assignedWorker.worker.slug,
       message: input.message,
       fromAgentId: input.fromAgentId,
       fromLabel: input.fromLabel,
       fromWorkspaceName: input.fromWorkspaceName,
       forceNew: input.forceNew,
       source: input.source,
-      team,
+      workforce,
     });
     const action = result.action === "started" ? "started" : "messaged";
     return {
       deliveries: [
         {
-          targetType: "engineer",
-          targetHandle: `@${result.engineerSlug}`,
-          engineerSlug: result.engineerSlug,
-          engineerName: result.engineerName,
+          targetType: "worker",
+          targetHandle: `@${result.workerSlug}`,
+          workerSlug: result.workerSlug,
+          workerName: result.workerName,
           agentId: result.agentId,
           action,
         },
       ],
       warnings: [],
-      summary: `${action === "started" ? "Started" : "Messaged"} ${result.engineerName} (@${result.engineerSlug})`,
+      summary: `${action === "started" ? "Started" : "Messaged"} ${result.workerName} (@${result.workerSlug})`,
     };
   }
 
-  const guildMatch = findGuildByHandle(team.assigned, cleanTarget);
-  if (guildMatch) {
+  const teamMatch = findTeamByHandle(workforce.assigned, cleanTarget);
+  if (teamMatch) {
     const message = input.message?.trim() ?? "";
     if (!message) {
-      const warning = `Provide a message when notifying guild @${guildMatch.guildSlug}.`;
+      const warning = `Provide a message when notifying team @${teamMatch.teamSlug}.`;
       return { deliveries: [], warnings: [warning], summary: warning };
     }
-    const result = await messageGuild(paseo, {
+    const result = await messageTeam(paseo, {
       workspaceId: input.workspaceId,
-      guild: guildMatch.guildSlug,
+      team: teamMatch.teamSlug,
       message,
       fromAgentId: input.fromAgentId,
       fromLabel: input.fromLabel,
       fromWorkspaceName: input.fromWorkspaceName,
       source: input.source,
-      team,
+      workforce,
     });
     const summary =
       result.deliveries.length > 0
-        ? `Messaged ${result.deliveries.length} Engineer${result.deliveries.length === 1 ? "" : "s"} in @${guildMatch.guildSlug}: ${result.deliveries.map((d) => d.engineerName).join(", ")}`
-        : (result.warnings[0] ?? `No active Engineers notified in @${guildMatch.guildSlug}.`);
+        ? `Messaged ${result.deliveries.length} Worker${result.deliveries.length === 1 ? "" : "s"} in @${teamMatch.teamSlug}: ${result.deliveries.map((d) => d.workerName).join(", ")}`
+        : (result.warnings[0] ?? `No active Workers notified in @${teamMatch.teamSlug}.`);
     return { deliveries: result.deliveries, warnings: result.warnings, summary };
   }
 
-  const projectLabel = team.projectName ? ` "${team.projectName}"` : "";
+  const projectLabel = workforce.projectName ? ` "${workforce.projectName}"` : "";
   const availableList = [
-    ...team.assigned.map((e) => `@${e.engineer.slug}`),
-    ...team.guilds.map((g) => `@${g.slug}`),
+    ...workforce.assigned.map((e) => `@${e.worker.slug}`),
+    ...workforce.teams.map((t) => `@${t.slug}`),
   ].join(", ");
 
-  const globalEngineer = findGlobalEngineerByHandle(team.allEngineers, cleanTarget);
-  if (globalEngineer) {
+  const globalWorker = findGlobalWorkerByHandle(workforce.allWorkers, cleanTarget);
+  if (globalWorker) {
     throw new Error(
-      `Engineer "${globalEngineer.name}" (@${globalEngineer.slug}) is not assigned to project${projectLabel}. You may only work with Engineers assigned to this project: ${availableList || "none"}.`,
+      `Worker "${globalWorker.name}" (@${globalWorker.slug}) is not assigned to project${projectLabel}. You may only work with Workers assigned to this project: ${availableList || "none"}.`,
     );
   }
   throw new Error(
-    `No assigned Engineer or guild matching "@${cleanTarget}" in project${projectLabel}.${availableList ? ` Assigned targets: ${availableList}.` : " No Engineers are assigned to this project."}`,
+    `No assigned Worker or team matching "@${cleanTarget}" in project${projectLabel}.${availableList ? ` Assigned targets: ${availableList}.` : " No Workers are assigned to this project."}`,
   );
 }
 
-export async function listAllWorkspacesActiveEngineers(
+export async function listAllWorkspacesActiveWorkers(
   paseo: PaseoApi,
-): Promise<CrossWorkspaceEngineerInstance[]> {
-  const [workspaces, agents, engineers] = await Promise.all([
+): Promise<CrossWorkspaceWorkerInstance[]> {
+  const [workspaces, agents, workers] = await Promise.all([
     listAllWorkspaces(paseo).catch(() => [] as PaseoWorkspace[]),
     listActiveAgents(paseo),
-    listEngineers(),
+    listWorkers(),
   ]);
 
   const workspaceNames = new Map(workspaces.map((ws) => [ws.id, ws.title || ws.name]));
-  const engineersBySlug = new Map(engineers.map((eng) => [eng.slug, eng]));
+  const workersBySlug = new Map(workers.map((w) => [w.slug, w]));
 
-  const results: CrossWorkspaceEngineerInstance[] = [];
+  const results: CrossWorkspaceWorkerInstance[] = [];
   for (const agent of agents) {
-    const meta = extractAgentEngineerMetadata(agent);
+    const meta = extractAgentWorkerMetadata(agent);
     if (!meta) continue;
-    const globalConfig = engineersBySlug.get(meta.engineerSlug);
+    const globalConfig = workersBySlug.get(meta.workerSlug);
     const workspaceId = agent.workspaceId ?? "";
     results.push({
-      engineerSlug: meta.engineerSlug,
-      engineerName: globalConfig?.name ?? meta.engineerName ?? agent.title ?? meta.engineerSlug,
-      guilds: globalConfig?.guilds ?? meta.guilds,
+      workerSlug: meta.workerSlug,
+      workerName: globalConfig?.name ?? meta.workerName ?? agent.title ?? meta.workerSlug,
+      teams: globalConfig?.teams ?? meta.teams,
       instance: toActiveInstance(
         agent,
         workspaceId,

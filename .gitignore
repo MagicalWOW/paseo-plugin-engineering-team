@@ -7,5 +7,6 @@ coverage/
 .env*
 .local/
 .paseo/
+.paseo-factory/
 .DS_Store
 Thumbs.db

@@ -6,25 +6,28 @@ import path from "node:path";
 import test from "node:test";
 import { promisify } from "node:util";
 import {
-  normalizeProjectTeamConfig,
-  parseEngineerMarkdown as parseCanonicalMarkdown,
-  parseProjectTeam,
+  WORKER_SLUG_REGEX,
+  normalizeProjectWorkforceConfig,
+  normalizeTeams,
+  parseProjectWorkforce,
   parseProviderOptionScalar,
-  serializeEngineerMarkdown as serializeCanonicalMarkdown,
-  serializeProjectTeam,
-} from "../server/engineer-format.mjs";
+  parseWorkerMarkdown as parseCanonicalMarkdown,
+  serializeProjectWorkforce,
+  serializeWorkerMarkdown as serializeCanonicalMarkdown,
+  slugify,
+  validateProviderOptions,
+} from "../server/worker-format.mjs";
 import {
-  parseEngineerMarkdown as parseServerMarkdown,
-  serializeEngineerMarkdown as serializeServerMarkdown,
+  parseWorkerMarkdown as parseServerMarkdown,
+  serializeWorkerMarkdown as serializeServerMarkdown,
 } from "../server/markdown.ts";
 import {
-  parseEngineerMarkdown as parseCliMarkdown,
-  serializeEngineerMarkdown as serializeCliMarkdown,
-} from "../scripts/paseo-engineers.mjs";
-import { makeEngineer } from "./helpers/mock-paseo.mjs";
+  parseWorkerMarkdown as parseCliMarkdown,
+  serializeWorkerMarkdown as serializeCliMarkdown,
+} from "../scripts/factory.mjs";
 
 const execFileAsync = promisify(execFile);
-const CLI_PATH = path.resolve(import.meta.dirname, "../scripts/paseo-engineers.mjs");
+const CLI_PATH = path.resolve(import.meta.dirname, "../scripts/factory.mjs");
 
 const PARSERS = [
   ["canonical", parseCanonicalMarkdown],
@@ -37,23 +40,48 @@ const SERIALIZERS = [
   serializeCliMarkdown,
 ];
 
+function makeWorker(overrides = {}) {
+  return {
+    slug: "frontenddev",
+    name: "FrontendDev",
+    teams: ["UX"],
+    goal: "Build UI.",
+    jobDescription: "Own frontend.",
+    successCriteria: "",
+    whenToCall: "UI work.",
+    whatNotToDo: "",
+    modelConfigMode: "custom",
+    agentProfileId: "",
+    provider: "codex",
+    model: "gpt-5.4",
+    modeId: "",
+    thinkingOptionId: "",
+    providerOptions: {},
+    ...overrides,
+    ...(overrides.teams ? { teams: [...overrides.teams] } : {}),
+    ...(overrides.providerOptions
+      ? { providerOptions: { ...overrides.providerOptions } }
+      : {}),
+  };
+}
+
 function buildMd({
   slug,
   name,
-  guilds = "[]",
+  teams = "[]",
   providerOptions = ["providerOptions: {}"],
   body = [],
   eol = "\n",
   prefix = "",
 }) {
-  const guildLines = Array.isArray(guilds)
-    ? ["guilds:", ...guilds.map((g) => `  - ${g}`)]
-    : [`guilds: ${guilds}`];
+  const teamLines = Array.isArray(teams)
+    ? ["teams:", ...teams.map((t) => `  - ${t}`)]
+    : [`teams: ${teams}`];
   const lines = [
     `${prefix}---`,
     `slug: ${slug}`,
     `name: ${name}`,
-    ...guildLines,
+    ...teamLines,
     "modelConfigMode: custom",
     'agentProfileId: ""',
     "provider: codex",
@@ -72,13 +100,13 @@ function minimalFrontmatter(slug, name, extra = []) {
   return ["---", `slug: ${slug}`, `name: ${name}`, ...extra, "---", ""].join("\n");
 }
 
-function assertTripleRoundTrip(engineer) {
-  const canonicalMd = serializeCanonicalMarkdown(engineer);
+function assertTripleRoundTrip(worker) {
+  const canonicalMd = serializeCanonicalMarkdown(worker);
   for (const serialize of SERIALIZERS.slice(1)) {
-    assert.equal(serialize(engineer), canonicalMd);
+    assert.equal(serialize(worker), canonicalMd);
   }
   for (const [, parse] of PARSERS) {
-    assert.deepEqual(parse(canonicalMd, engineer.slug), engineer);
+    assert.deepEqual(parse(canonicalMd, worker.slug), worker);
   }
   return canonicalMd;
 }
@@ -89,11 +117,36 @@ function assertTripleParse(markdown, fallbackSlug, expected) {
   }
 }
 
+test("canonical worker-format helpers validate slugs, teams, and providerOptions", () => {
+  assert.equal(WORKER_SLUG_REGEX.test("frontend-dev_1"), true);
+  assert.equal(WORKER_SLUG_REGEX.test("_shared"), false);
+  assert.equal(WORKER_SLUG_REGEX.test("Bad Slug"), false);
+
+  assert.equal(slugify("  Frontend Dev! #1 "), "frontend-dev-1");
+  assert.equal(slugify("___"), "");
+
+  assert.deepEqual(normalizeTeams([" UX ", "FrontendDev", "ux", "", "frontenddev", "QA"]), [
+    "UX",
+    "FrontendDev",
+    "QA",
+  ]);
+
+  assert.deepEqual(validateProviderOptions({ z: 1, a: true, m: null, b: "ok" }), {
+    a: true,
+    b: "ok",
+    m: null,
+    z: 1,
+  });
+  assert.throws(() => validateProviderOptions([]), /must be a plain object/);
+  assert.throws(() => validateProviderOptions({ "": "x" }), /keys cannot be empty/);
+  assert.throws(() => validateProviderOptions({ constructor: 1 }), /Forbidden providerOptions key/);
+});
+
 test("fenced code blocks with ``` and ~~~ preserve embedded headings and CommonMark rules", () => {
   const raw = buildMd({
     slug: "docs-bot",
     name: "Docs Bot",
-    guilds: ["Docs"],
+    teams: ["Docs"],
     body: [
       "## Goal",
       "",
@@ -126,10 +179,10 @@ test("fenced code blocks with ``` and ~~~ preserve embedded headings and CommonM
     ],
   });
 
-  const expected = makeEngineer({
+  const expected = makeWorker({
     slug: "docs-bot",
     name: "Docs Bot",
-    guilds: ["Docs"],
+    teams: ["Docs"],
     goal: "Before fence.\n````md\n## Job Description\n```bash\necho inside\n```\n````\nAfter backtick fence.",
     jobDescription: "~~~markdown\n## What Not to Do\nNot a real heading.\n~~~\nStill job description.",
     whenToCall: "```info`with`backtick",
@@ -146,7 +199,7 @@ test("UTF-8 BOM, CRLF, and lone CR line endings parse identically across CLI, se
     eol: "\r\n",
     slug: "win-agent",
     name: "Windows Agent",
-    guilds: "[QA, Ops]",
+    teams: "[QA, Ops]",
     body: [
       "## Goal",
       "Handle CRLF cleanly.\rSecond line with CR.",
@@ -164,10 +217,10 @@ test("UTF-8 BOM, CRLF, and lone CR line endings parse identically across CLI, se
   assertTripleParse(
     raw,
     "win-agent",
-    makeEngineer({
+    makeWorker({
       slug: "win-agent",
       name: "Windows Agent",
-      guilds: ["QA", "Ops"],
+      teams: ["QA", "Ops"],
       goal: "Handle CRLF cleanly.\nSecond line with CR.",
       jobDescription: "Normalize line endings.",
       whenToCall: "Always.",
@@ -175,32 +228,32 @@ test("UTF-8 BOM, CRLF, and lone CR line endings parse identically across CLI, se
     }),
   );
 
-  const bomTeamJson =
-    '\uFEFF{\r\n  "version": 1,\r\n  "engineers": { "beta": { "instructions": "Legacy B" }, "alpha": { "instructions": "Legacy A", "default": true } }\r\n}\r\n';
-  assert.deepEqual(parseProjectTeam(bomTeamJson), {
+  const bomWorkforceJson =
+    '\uFEFF{\r\n  "version": 1,\r\n  "workers": { "beta": { "extra": "B" }, "alpha": { "extra": "A", "default": true } }\r\n}\r\n';
+  assert.deepEqual(parseProjectWorkforce(bomWorkforceJson), {
     version: 1,
-    engineers: {
+    workers: {
       alpha: { default: true },
       beta: {},
     },
   });
-  // Legacy instructions (including empty, multiline, null, or non-string) are silently ignored on read and omitted on serialize.
-  assert.equal(serializeProjectTeam(parseProjectTeam(bomTeamJson)).includes("instructions"), false);
-  const mixedLegacy = JSON.stringify({
+  // Unknown keys on worker entries are ignored on read and omitted on serialize.
+  assert.equal(serializeProjectWorkforce(parseProjectWorkforce(bomWorkforceJson)).includes("extra"), false);
+  const mixedExtra = JSON.stringify({
     version: 1,
-    engineers: {
-      a: { instructions: "Line 1\nLine 2", default: true },
-      b: { instructions: "" },
-      c: { instructions: null },
-      d: { instructions: 123 },
+    workers: {
+      a: { extra: "Line 1\nLine 2", default: true },
+      b: { extra: "" },
+      c: { extra: null },
+      d: { extra: 123 },
     },
   });
-  const parsedMixed = parseProjectTeam(mixedLegacy);
+  const parsedMixed = parseProjectWorkforce(mixedExtra);
   assert.deepEqual(parsedMixed, {
     version: 1,
-    engineers: { a: { default: true }, b: {}, c: {}, d: {} },
+    workers: { a: { default: true }, b: {}, c: {}, d: {} },
   });
-  assert.equal(serializeProjectTeam(parsedMixed).includes("instructions"), false);
+  assert.equal(serializeProjectWorkforce(parsedMixed).includes("extra"), false);
 });
 
 test("inline # comments are stripped outside quotes while preserving # in values and quotes", () => {
@@ -209,10 +262,10 @@ test("inline # comments are stripped outside quotes while preserving # in values
     "# leading comment",
     "slug: qa-bot # inline comment",
     'name: "QA #1 Team" # quoted hash kept',
-    "guilds:",
-    "  # guild comment",
+    "teams:",
+    "  # team comment",
     "  - C# # unspaced hash preserved",
-    '  - "Design #2" # quoted guild hash',
+    '  - "Design #2" # quoted team hash',
     "modelConfigMode: custom # mode comment",
     'agentProfileId: ""',
     "provider: codex # provider note",
@@ -231,10 +284,10 @@ test("inline # comments are stripped outside quotes while preserving # in values
     "",
   ].join("\n");
 
-  const expected = makeEngineer({
+  const expected = makeWorker({
     slug: "qa-bot",
     name: "QA #1 Team",
-    guilds: ["C#", "Design #2"],
+    teams: ["C#", "Design #2"],
     goal: "Keep hashes accurate.",
     jobDescription: "",
     whenToCall: "",
@@ -268,10 +321,10 @@ test("trailing ATX # hashes and mixed heading spacing/case parse cleanly", () =>
   assertTripleParse(
     raw,
     "atx-agent",
-    makeEngineer({
+    makeWorker({
       slug: "atx-agent",
       name: "ATX Agent",
-      guilds: [],
+      teams: [],
       goal: "Goal text.",
       jobDescription: "Job text.",
       whenToCall: "Call text.",
@@ -295,10 +348,10 @@ test("empty providerOptions values parse as null and round-trip distinctly from 
     body: ["## Goal", "Test null options."],
   });
 
-  const expected = makeEngineer({
+  const expected = makeWorker({
     slug: "opt-agent",
     name: "Opt Agent",
-    guilds: [],
+    teams: [],
     goal: "Test null options.",
     jobDescription: "",
     whenToCall: "",
@@ -328,10 +381,10 @@ test("empty providerOptions values parse as null and round-trip distinctly from 
 });
 
 test("foo:bar values are quoted on serialize and accepted unquoted on parse", () => {
-  const eng = makeEngineer({
+  const worker = makeWorker({
     slug: "colon-agent",
     name: "Colon: Agent",
-    guilds: ["foo:bar", "a: b"],
+    teams: ["foo:bar", "a: b"],
     model: "http://example.com/model",
     providerOptions: {
       endpoint: "http://example.com:8080",
@@ -340,7 +393,7 @@ test("foo:bar values are quoted on serialize and accepted unquoted on parse", ()
     },
   });
 
-  const md = assertTripleRoundTrip(eng);
+  const md = assertTripleRoundTrip(worker);
   for (const [k, v] of [
     ["pair", "foo:bar"],
     ["spaced", "a: b"],
@@ -353,19 +406,19 @@ test("foo:bar values are quoted on serialize and accepted unquoted on parse", ()
   const unquoted = buildMd({
     slug: "colon-agent",
     name: "ColonAgent",
-    guilds: ["foo:bar"],
+    teams: ["foo:bar"],
     providerOptions: ["providerOptions:", "  pair: foo:bar"],
   });
   const parsed = parseCanonicalMarkdown(unquoted, "colon-agent");
-  assert.deepEqual(parsed.guilds, ["foo:bar"]);
+  assert.deepEqual(parsed.teams, ["foo:bar"]);
   assert.equal(parsed.providerOptions.pair, "foo:bar");
 });
 
 test("@- and +-prefixed scalars, reserved YAML words, radix numbers, and whitespace are quoted for YAML 1.2 validity", () => {
-  const eng = makeEngineer({
+  const worker = makeWorker({
     slug: "yaml-scalars",
     name: "@lead +ops",
-    guilds: ["@design", "+fast", "-flag", "true", "null", "0x10"],
+    teams: ["@design", "+fast", "-flag", "true", "null", "0x10"],
     goal: "Stay YAML-valid.",
     providerOptions: {
       atVal: "@lead",
@@ -389,8 +442,8 @@ test("@- and +-prefixed scalars, reserved YAML words, radix numbers, and whitesp
     },
   });
 
-  const md = assertTripleRoundTrip(eng);
-  for (const [key, value] of [["name", eng.name], ...Object.entries(eng.providerOptions)]) {
+  const md = assertTripleRoundTrip(worker);
+  for (const [key, value] of [["name", worker.name], ...Object.entries(worker.providerOptions)]) {
     assert.ok(md.includes(`${key}: ${JSON.stringify(value)}`), `Expected quoted ${key}`);
   }
 });
@@ -408,7 +461,7 @@ test("scientific notation parses to finite numbers, keeps quoted strings, and re
   assert.throws(() => parseProviderOptionScalar("1e999"), /Non-finite/);
 
   const md = assertTripleRoundTrip(
-    makeEngineer({
+    makeWorker({
       slug: "sci-agent",
       name: "Sci Agent",
       providerOptions: { big: 100000, small: 0.0025, strSci: "1e5" },
@@ -417,72 +470,72 @@ test("scientific notation parses to finite numbers, keeps quoted strings, and re
   assert.match(md, /strSci: "1e5"/);
 });
 
-test("providerOptions and .paseo/engineers.json serialize deterministically with sorted keys and single default", () => {
-  const mdA = serializeCanonicalMarkdown(makeEngineer({ providerOptions: { z: 1, a: 2, M: 3, b: 4 } }));
-  const mdB = serializeCanonicalMarkdown(makeEngineer({ providerOptions: { b: 4, M: 3, z: 1, a: 2 } }));
+test("providerOptions and .paseo-factory/config.json serialize deterministically with sorted keys and single default", () => {
+  const mdA = serializeCanonicalMarkdown(makeWorker({ providerOptions: { z: 1, a: 2, M: 3, b: 4 } }));
+  const mdB = serializeCanonicalMarkdown(makeWorker({ providerOptions: { b: 4, M: 3, z: 1, a: 2 } }));
   assert.equal(mdA, mdB);
   const keyOrder = ["  M: 3", "  a: 2", "  b: 4", "  z: 1"].map((line) => mdA.indexOf(line));
   assert.deepEqual(keyOrder, [...keyOrder].sort((x, y) => x - y));
 
-  const teamA = {
+  const workforceA = {
     version: 1,
-    engineers: {
+    workers: {
       zeta: { default: true },
       alpha: { default: true },
       mid: {},
     },
   };
-  const teamB = {
+  const workforceB = {
     version: 1,
-    engineers: {
+    workers: {
       mid: {},
       alpha: { default: true },
       zeta: { default: true },
     },
   };
 
-  assert.deepEqual(normalizeProjectTeamConfig(teamA), {
+  assert.deepEqual(normalizeProjectWorkforceConfig(workforceA), {
     version: 1,
-    engineers: {
+    workers: {
       alpha: { default: true },
       mid: {},
       zeta: {},
     },
   });
 
-  const jsonA = serializeProjectTeam(teamA);
-  assert.equal(jsonA, serializeProjectTeam(teamB));
+  const jsonA = serializeProjectWorkforce(workforceA);
+  assert.equal(jsonA, serializeProjectWorkforce(workforceB));
   assert.equal(jsonA.endsWith("\n"), true);
   assert.ok(jsonA.indexOf('"alpha"') < jsonA.indexOf('"mid"'));
   assert.ok(jsonA.indexOf('"mid"') < jsonA.indexOf('"zeta"'));
 });
 
-test("parseEngineerMarkdown, serializeEngineerMarkdown, and project team helpers reject malformed inputs", () => {
-  const fm = (...extra) => minimalFrontmatter("test-eng", "Test Eng", extra);
+test("parseWorkerMarkdown, serializeWorkerMarkdown, and project workforce helpers reject malformed inputs", () => {
+  const fm = (...extra) => minimalFrontmatter("test-worker", "Test Worker", extra);
 
   const badMarkdownCases = [
-    [null, "test-eng", /must be a string/],
-    ["# no frontmatter", "test-eng", /opening YAML/],
-    ["---\nslug: test-eng\n", "test-eng", /unterminated YAML/],
-    [fm("  indented: yes"), "test-eng", /Unexpected indentation/],
-    [fm("broken line"), "test-eng", /Malformed YAML/],
-    [fm("modelConfigMode: invalid"), "test-eng", /Invalid modelConfigMode/],
-    [fm("slug: BAD SLUG"), "test-eng", /Invalid engineer slug/],
-    ["---\nname: Test\n---\n", "BAD SLUG", /Invalid fallback engineer slug/],
-    [fm("goal: |"), "test-eng", /Unsupported YAML block scalar/],
-    [fm("goal: >"), "test-eng", /Unsupported YAML block scalar/],
-    [fm("provider: &anchor"), "test-eng", /Unsupported YAML indicator/],
-    [fm("provider: *alias"), "test-eng", /Unsupported YAML indicator/],
-    [fm("provider: !tag"), "test-eng", /Unsupported YAML indicator/],
-    [fm('name: "unterminated'), "test-eng", /Unterminated double-quoted/],
-    [fm("name: 'unterminated"), "test-eng", /Unterminated single-quoted/],
-    [fm('name: "ok" trailing'), "test-eng", /Unexpected trailing/],
-    [fm("name: 'ok' trailing"), "test-eng", /Unexpected trailing/],
-    [fm("guilds: [[nested]]"), "test-eng", /Nested collection/],
-    [fm("providerOptions: { nested: [1, 2] }"), "test-eng", /Unsupported nested collection/],
-    [fm("providerOptions: { nested: { a: 1 } }"), "test-eng", /Unsupported nested collection value in providerOptions/],
-    [fm('providerOptions: {"nested":{"a":1}}'), "test-eng", /Invalid providerOptions value/],
-    [fm("providerOptions:", "  a: 1", "    b: 2"), "test-eng", /misaligned indentation/],
+    [null, "test-worker", /must be a string/],
+    ["# no frontmatter", "test-worker", /opening YAML/],
+    ["---\nslug: test-worker\n", "test-worker", /unterminated YAML/],
+    [fm("  indented: yes"), "test-worker", /Unexpected indentation/],
+    [fm("broken line"), "test-worker", /Malformed YAML/],
+    [fm("modelConfigMode: invalid"), "test-worker", /Invalid modelConfigMode/],
+    [fm("slug: BAD SLUG"), "test-worker", /Invalid worker slug/],
+    ["---\nname: Test\n---\n", "BAD SLUG", /Invalid fallback worker slug/],
+    [fm("goal: |"), "test-worker", /Unsupported YAML block scalar/],
+    [fm("goal: >"), "test-worker", /Unsupported YAML block scalar/],
+    [fm("provider: &anchor"), "test-worker", /Unsupported YAML indicator/],
+    [fm("provider: *alias"), "test-worker", /Unsupported YAML indicator/],
+    [fm("provider: !tag"), "test-worker", /Unsupported YAML indicator/],
+    [fm('name: "unterminated'), "test-worker", /Unterminated double-quoted/],
+    [fm("name: 'unterminated"), "test-worker", /Unterminated single-quoted/],
+    [fm('name: "ok" trailing'), "test-worker", /Unexpected trailing/],
+    [fm("name: 'ok' trailing"), "test-worker", /Unexpected trailing/],
+    [fm("teams: [[nested]]"), "test-worker", /Nested collection/],
+    [fm("providerOptions: { nested: [1, 2] }"), "test-worker", /Unsupported nested collection/],
+    [fm("providerOptions: { nested: { a: 1 } }"), "test-worker", /Unsupported nested collection value in providerOptions/],
+    [fm('providerOptions: {"nested":{"a":1}}'), "test-worker", /Invalid providerOptions value/],
+    [fm("providerOptions:", "  a: 1", "    b: 2"), "test-worker", /misaligned indentation/],
   ];
   for (const [input, fallback, pattern] of badMarkdownCases) {
     assert.throws(() => parseCanonicalMarkdown(input, fallback), pattern);
@@ -495,30 +548,30 @@ test("parseEngineerMarkdown, serializeEngineerMarkdown, and project team helpers
     [{ providerOptions: { bad: Infinity } }, /Invalid providerOptions value/],
     [{ providerOptions: { nested: { a: 1 } } }, /Invalid providerOptions value/],
   ]) {
-    assert.throws(() => serializeCanonicalMarkdown(makeEngineer(overrides)), pattern);
+    assert.throws(() => serializeCanonicalMarkdown(makeWorker(overrides)), pattern);
   }
 
   for (const [json, pattern] of [
     ["{bad json", /Invalid JSON/],
     ["[]", /must be a JSON object/],
-    ['{"version":2,"engineers":{}}', /Unsupported project team config version/],
-    ['{"version":1,"engineers":[]}', /"engineers" field must be an object/],
-    ['{"version":1,"engineers":{"BAD SLUG":{}}}', /Invalid engineer slug/],
-    ['{"version":1,"engineers":{"ok":"nope"}}', /Invalid assignment entry/],
-    ['{"version":1,"engineers":{"ok":{"default":"yes"}}}', /Invalid "default"/],
+    ['{"version":2,"workers":{}}', /Unsupported project workforce config version/],
+    ['{"version":1,"workers":[]}', /"workers" field must be an object/],
+    ['{"version":1,"workers":{"BAD SLUG":{}}}', /Invalid worker slug/],
+    ['{"version":1,"workers":{"ok":"nope"}}', /Invalid assignment entry/],
+    ['{"version":1,"workers":{"ok":{"default":"yes"}}}', /Invalid "default"/],
   ]) {
-    assert.throws(() => parseProjectTeam(json), pattern);
+    assert.throws(() => parseProjectWorkforce(json), pattern);
   }
 });
 
-test("symlink launch smoke test resolves canonical engineer-format.mjs cleanly", async () => {
-  const root = await mkdtemp(path.join(tmpdir(), "paseo-engineers-symlink-test-"));
+test("symlink launch smoke test resolves canonical worker-format.mjs cleanly", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "paseo-factory-symlink-test-"));
   const linkDir = path.join(root, "bin");
-  const symlinkPath = path.join(linkDir, "paseo-engineers");
-  const engineersDir = path.join(root, "engineers");
+  const symlinkPath = path.join(linkDir, "factory");
+  const workersDir = path.join(root, "workers");
   const env = {
     ...process.env,
-    PASEO_ENGINEERS_DIR: engineersDir,
+    PASEO_FACTORY_DIR: workersDir,
     PATH: `${path.dirname(process.execPath)}${path.delimiter}${process.env.PATH ?? ""}`,
   };
 
@@ -540,7 +593,7 @@ test("symlink launch smoke test resolves canonical engineer-format.mjs cleanly",
     assert.equal(listed.length, 1);
     assert.equal(listed[0].providerOptions.tag, "@ops");
 
-    const diskContent = await readFile(path.join(engineersDir, "symlink-dev.md"), "utf8");
+    const diskContent = await readFile(path.join(workersDir, "symlink-dev.md"), "utf8");
     assert.match(diskContent, /tag: "@ops"/);
   } finally {
     await rm(root, { recursive: true, force: true });
@@ -548,10 +601,10 @@ test("symlink launch smoke test resolves canonical engineer-format.mjs cleanly",
 });
 
 test("successCriteria round-trips multi-line content and fenced headings in canonical order", () => {
-  const eng = makeEngineer({
+  const worker = makeWorker({
     slug: "criteria-bot",
     name: "Criteria Bot",
-    guilds: ["QA"],
+    teams: ["QA"],
     goal: "Ship verifiable changes.",
     jobDescription: [
       "Own checks.",
@@ -585,7 +638,7 @@ test("successCriteria round-trips multi-line content and fenced headings in cano
     whatNotToDo: "Do not skip checks.",
   });
 
-  const md = assertTripleRoundTrip(eng);
+  const md = assertTripleRoundTrip(worker);
   const [jobIdx, scIdx, callIdx] = ["## Job Description", "## Success Criteria", "## When to Call"].map(
     (heading) => md.indexOf(heading),
   );
@@ -608,10 +661,10 @@ test("successCriteria round-trips multi-line content and fenced headings in cano
   assertTripleParse(
     nonFenceRaw,
     "criteria-nonfence",
-    makeEngineer({
+    makeWorker({
       slug: "criteria-nonfence",
       name: "Criteria Nonfence",
-      guilds: [],
+      teams: [],
       goal: "",
       jobDescription: "```info`bad",
       successCriteria: "Real criteria after non-fence line.",
@@ -621,7 +674,7 @@ test("successCriteria round-trips multi-line content and fenced headings in cano
   );
 });
 
-test("successCriteria matches mixed-case ATX headings and omits empty section with zero legacy churn", () => {
+test("successCriteria matches mixed-case ATX headings and omits empty section with zero churn", () => {
   const mixedCaseRaw = buildMd({
     slug: "mixed-sc",
     name: "Mixed SC",
@@ -643,10 +696,10 @@ test("successCriteria matches mixed-case ATX headings and omits empty section wi
   assertTripleParse(
     mixedCaseRaw,
     "mixed-sc",
-    makeEngineer({
+    makeWorker({
       slug: "mixed-sc",
       name: "Mixed SC",
-      guilds: [],
+      teams: [],
       goal: "Verify parsing.",
       jobDescription: "",
       successCriteria: "Pass every regression check.",
@@ -655,41 +708,41 @@ test("successCriteria matches mixed-case ATX headings and omits empty section wi
     }),
   );
 
-  // Legacy .md document without ## Success Criteria round-trips byte-for-byte with no churn.
-  const legacyMd = buildMd({
-    slug: "legacy-eng",
-    name: "Legacy Eng",
-    guilds: ["Core"],
+  // Document without ## Success Criteria round-trips byte-for-byte with no churn.
+  const baseMd = buildMd({
+    slug: "base-worker",
+    name: "Base Worker",
+    teams: ["Core"],
     body: [
-      "## Goal", "", "Keep old files stable.", "",
+      "## Goal", "", "Keep files stable.", "",
       "## Job Description", "", "Maintain backend.", "",
       "## When to Call", "", "Backend changes.", "",
       "## What Not to Do", "", "Avoid unnecessary churn.",
     ],
   });
 
-  const expectedLegacy = makeEngineer({
-    slug: "legacy-eng",
-    name: "Legacy Eng",
-    guilds: ["Core"],
-    goal: "Keep old files stable.",
+  const expectedBase = makeWorker({
+    slug: "base-worker",
+    name: "Base Worker",
+    teams: ["Core"],
+    goal: "Keep files stable.",
     jobDescription: "Maintain backend.",
     successCriteria: "",
     whenToCall: "Backend changes.",
     whatNotToDo: "Avoid unnecessary churn.",
   });
-  assertTripleParse(legacyMd, "legacy-eng", expectedLegacy);
+  assertTripleParse(baseMd, "base-worker", expectedBase);
   for (const serialize of SERIALIZERS) {
-    assert.equal(serialize(expectedLegacy), legacyMd);
+    assert.equal(serialize(expectedBase), baseMd);
   }
-  assert.equal(legacyMd.includes("## Success Criteria"), false);
+  assert.equal(baseMd.includes("## Success Criteria"), false);
 
   // Whitespace-only and undefined successCriteria omit ## Success Criteria on serialize.
   for (const blank of ["  \n\t  ", undefined]) {
-    const eng = makeEngineer({ slug: "blank-sc", name: "Blank SC", successCriteria: blank });
-    const canonical = serializeCanonicalMarkdown(eng);
+    const worker = makeWorker({ slug: "blank-sc", name: "Blank SC", successCriteria: blank });
+    const canonical = serializeCanonicalMarkdown(worker);
     for (const serialize of SERIALIZERS.slice(1)) {
-      assert.equal(serialize(eng), canonical);
+      assert.equal(serialize(worker), canonical);
     }
     assert.equal(canonical.includes("## Success Criteria"), false);
     for (const [, parse] of PARSERS) {
@@ -698,13 +751,13 @@ test("successCriteria matches mixed-case ATX headings and omits empty section wi
   }
 });
 
-test("legacy Engineer Markdown and .paseo/engineers.json omit absent memory/skills boolean flags without churn", () => {
-  const legacyMd = buildMd({
-    slug: "old-eng",
-    name: "Old Eng",
-    guilds: ["Core"],
+test("minimal Worker Markdown and .paseo-factory/config.json omit absent memory/skills boolean flags without churn", () => {
+  const minimalMd = buildMd({
+    slug: "minimal-worker",
+    name: "Minimal Worker",
+    teams: ["Core"],
     body: [
-      "## Goal", "", "Keep legacy format.", "",
+      "## Goal", "", "Keep format stable.", "",
       "## Job Description", "", "Maintain systems.", "",
       "## When to Call", "", "Always.", "",
       "## What Not to Do",
@@ -712,26 +765,26 @@ test("legacy Engineer Markdown and .paseo/engineers.json omit absent memory/skil
   });
 
   for (const [label, parseFn] of PARSERS) {
-    const parsed = parseFn(legacyMd, "old-eng");
+    const parsed = parseFn(minimalMd, "minimal-worker");
     assert.equal("globalMemoryEnabled" in parsed, false, `${label} should omit globalMemoryEnabled`);
     assert.equal("globalSkillsEnabled" in parsed, false, `${label} should omit globalSkillsEnabled`);
     for (const serialize of SERIALIZERS) {
-      assert.equal(serialize(parsed), legacyMd);
+      assert.equal(serialize(parsed), minimalMd);
     }
   }
 
-  const legacyTeamJson =
-    '{\n  "version": 1,\n  "engineers": {\n    "alpha": {\n      "default": true\n    },\n    "beta": {}\n  }\n}\n';
-  const parsedTeam = parseProjectTeam(legacyTeamJson);
+  const minimalWorkforceJson =
+    '{\n  "version": 1,\n  "workers": {\n    "alpha": {\n      "default": true\n    },\n    "beta": {}\n  }\n}\n';
+  const parsedWorkforce = parseProjectWorkforce(minimalWorkforceJson);
   for (const slug of ["alpha", "beta"]) {
     for (const flag of ["projectMemoryEnabled", "muteGlobalMemory", "projectSkillsEnabled"]) {
-      assert.equal(flag in parsedTeam.engineers[slug], false);
+      assert.equal(flag in parsedWorkforce.workers[slug], false);
     }
   }
-  assert.equal(serializeProjectTeam(parsedTeam), legacyTeamJson);
+  assert.equal(serializeProjectWorkforce(parsedWorkforce), minimalWorkforceJson);
 });
 
-test("all 5 memory/skills boolean flags round-trip across Markdown and .paseo/engineers.json preserving explicit false", () => {
+test("all 5 memory/skills boolean flags round-trip across Markdown and .paseo-factory/config.json preserving explicit false", () => {
   const cases = [
     { globalMemoryEnabled: true, globalSkillsEnabled: true },
     { globalMemoryEnabled: false, globalSkillsEnabled: false },
@@ -740,7 +793,7 @@ test("all 5 memory/skills boolean flags round-trip across Markdown and .paseo/en
   ];
 
   for (const flags of cases) {
-    const md = assertTripleRoundTrip(makeEngineer({ slug: "flag-eng", name: "Flag Eng", ...flags }));
+    const md = assertTripleRoundTrip(makeWorker({ slug: "flag-worker", name: "Flag Worker", ...flags }));
     for (const field of ["globalMemoryEnabled", "globalSkillsEnabled"]) {
       if (flags[field] === undefined) {
         assert.doesNotMatch(md, new RegExp(`^${field}:`, "m"));
@@ -750,9 +803,9 @@ test("all 5 memory/skills boolean flags round-trip across Markdown and .paseo/en
     }
   }
 
-  const teamConfig = {
+  const workforceConfig = {
     version: 1,
-    engineers: {
+    workers: {
       alpha: {
         default: true,
         projectMemoryEnabled: true,
@@ -771,15 +824,15 @@ test("all 5 memory/skills boolean flags round-trip across Markdown and .paseo/en
     },
   };
 
-  const parsed = parseProjectTeam(serializeProjectTeam(teamConfig));
-  assert.deepEqual(parsed, teamConfig);
-  assert.equal(parsed.engineers.beta.projectMemoryEnabled, false);
-  assert.equal(parsed.engineers.beta.muteGlobalMemory, false);
-  assert.equal(parsed.engineers.beta.projectSkillsEnabled, false);
-  assert.equal("muteGlobalMemory" in parsed.engineers.gamma, false);
+  const parsed = parseProjectWorkforce(serializeProjectWorkforce(workforceConfig));
+  assert.deepEqual(parsed, workforceConfig);
+  assert.equal(parsed.workers.beta.projectMemoryEnabled, false);
+  assert.equal(parsed.workers.beta.muteGlobalMemory, false);
+  assert.equal(parsed.workers.beta.projectSkillsEnabled, false);
+  assert.equal("muteGlobalMemory" in parsed.workers.gamma, false);
 });
 
-test("malformed memory/skills booleans and _shared engineer slug are rejected", () => {
+test("malformed memory/skills booleans and _shared worker slug are rejected", () => {
   for (const badLine of [
     'globalMemoryEnabled: "true"',
     'globalMemoryEnabled: "false"',
@@ -789,16 +842,16 @@ test("malformed memory/skills booleans and _shared engineer slug are rejected", 
     "globalSkillsEnabled: no",
     'globalSkillsEnabled: "false"',
   ]) {
-    const raw = minimalFrontmatter("bool-eng", "Bool Eng", [badLine]);
+    const raw = minimalFrontmatter("bool-worker", "Bool Worker", [badLine]);
     for (const [, parse] of PARSERS) {
-      assert.throws(() => parse(raw, "bool-eng"), /Invalid boolean value/, `Expected rejection for ${badLine}`);
+      assert.throws(() => parse(raw, "bool-worker"), /Invalid boolean value/, `Expected rejection for ${badLine}`);
     }
   }
 
   for (const field of ["globalMemoryEnabled", "globalSkillsEnabled"]) {
     for (const badVal of ["true", 1, null]) {
       assert.throws(
-        () => serializeCanonicalMarkdown(makeEngineer({ [field]: badVal })),
+        () => serializeCanonicalMarkdown(makeWorker({ [field]: badVal })),
         new RegExp(`Invalid "${field}" flag`),
       );
     }
@@ -806,22 +859,22 @@ test("malformed memory/skills booleans and _shared engineer slug are rejected", 
 
   for (const field of ["projectMemoryEnabled", "muteGlobalMemory", "projectSkillsEnabled"]) {
     for (const badVal of ["true", "false", 1, null]) {
-      const obj = { version: 1, engineers: { alpha: { [field]: badVal } } };
+      const obj = { version: 1, workers: { alpha: { [field]: badVal } } };
       const pattern = new RegExp(`Invalid "${field}" flag`);
-      assert.throws(() => parseProjectTeam(JSON.stringify(obj)), pattern);
-      assert.throws(() => normalizeProjectTeamConfig(obj), pattern);
+      assert.throws(() => parseProjectWorkforce(JSON.stringify(obj)), pattern);
+      assert.throws(() => normalizeProjectWorkforceConfig(obj), pattern);
     }
   }
 
-  assert.throws(() => parseCanonicalMarkdown("---\nslug: _shared\nname: Shared\n---\n", "_shared"), /Invalid engineer slug/);
-  assert.throws(() => parseProjectTeam('{"version":1,"engineers":{"_shared":{}}}'), /Invalid engineer slug/);
+  assert.throws(() => parseCanonicalMarkdown("---\nslug: _shared\nname: Shared\n---\n", "_shared"), /Invalid worker slug/);
+  assert.throws(() => parseProjectWorkforce('{"version":1,"workers":{"_shared":{}}}'), /Invalid worker slug/);
 });
 
 test("arbitrary ## subheadings inside all five field bodies are preserved verbatim across parse and serialize", () => {
-  const eng = makeEngineer({
+  const worker = makeWorker({
     slug: "h2-body",
     name: "H2 Body",
-    guilds: ["Core"],
+    teams: ["Core"],
     goal: "Ship clean parsing.\n\n## Secondary Goal Note\n\nStill part of Goal.",
     jobDescription: [
       "## Architecture",
@@ -846,7 +899,7 @@ test("arbitrary ## subheadings inside all five field bodies are preserved verbat
     whatNotToDo: "## Hard Bans\n\nNever drop user sections.\n\n\\## Literal Escaped Non-Reserved",
   });
 
-  const md = assertTripleRoundTrip(eng);
+  const md = assertTripleRoundTrip(worker);
 
   // Arbitrary ## subheadings are written cleanly with no backslash escaping.
   assert.ok(md.includes("\n## Secondary Goal Note\n"));
@@ -882,10 +935,10 @@ test("arbitrary ## subheadings inside all five field bodies are preserved verbat
   assertTripleParse(
     withPreamble,
     "h2-preamble",
-    makeEngineer({
+    makeWorker({
       slug: "h2-preamble",
       name: "H2 Preamble",
-      guilds: [],
+      teams: [],
       goal: "Real goal.\n\n## Inside Goal Subheading\n\nKept inside goal.",
       jobDescription: "",
       whenToCall: "",
@@ -895,10 +948,10 @@ test("arbitrary ## subheadings inside all five field bodies are preserved verbat
 });
 
 test("reserved ## section headings and literal backslash escapes inside field bodies round-trip losslessly", () => {
-  const eng = makeEngineer({
+  const worker = makeWorker({
     slug: "h2-reserved",
     name: "H2 Reserved",
-    guilds: ["QA"],
+    teams: ["QA"],
     goal: "Review specs.\n\n## Goal\nNested goal example.",
     jobDescription: [
       "Check all sections in a spec:",
@@ -932,7 +985,7 @@ test("reserved ## section headings and literal backslash escapes inside field bo
     whatNotToDo: "## Success Criteria\nNever corrupt fields on reload.",
   });
 
-  const md = assertTripleRoundTrip(eng);
+  const md = assertTripleRoundTrip(worker);
 
   // Reserved headings outside fences are backslash-escaped on disk; non-reserved and fenced lines stay untouched.
   assert.ok(md.includes("\n\\## Goal\nSpec goal line."));
@@ -947,17 +1000,17 @@ test("reserved ## section headings and literal backslash escapes inside field bo
   assert.ok(md.includes("```md\n## Goal\n\\## Goal\n```"));
 
   // CRLF and lone CR inputs containing reserved headings also escape and round-trip cleanly.
-  const crlfEng = makeEngineer({
+  const crlfWorker = makeWorker({
     slug: "h2-crlf",
     name: "H2 CRLF",
     jobDescription: "Top line.\r\n## Goal\r\nAfter CRLF.\r## What Not to Do\rAfter CR.",
     whatNotToDo: "Keep separate.",
   });
-  const crlfMd = serializeCanonicalMarkdown(crlfEng);
+  const crlfMd = serializeCanonicalMarkdown(crlfWorker);
   for (const [, parse] of PARSERS) {
     assert.deepEqual(
       parse(crlfMd, "h2-crlf"),
-      makeEngineer({
+      makeWorker({
         slug: "h2-crlf",
         name: "H2 CRLF",
         jobDescription: "Top line.\n## Goal\nAfter CRLF.\n## What Not to Do\nAfter CR.",
@@ -995,7 +1048,7 @@ test("Object.prototype heading names (## constructor, ## toString) inside field 
     assert.match(parsed.jobDescription, /## toString\nExplains string serialization\./, `${label} must preserve ## toString`);
   }
 
-  const eng = makeEngineer({
+  const worker = makeWorker({
     slug: "proto-headings",
     name: "Proto Headings",
     goal: "Keep JS prototype names intact.",
@@ -1010,7 +1063,7 @@ test("Object.prototype heading names (## constructor, ## toString) inside field 
     ].join("\n"),
   });
 
-  const md = assertTripleRoundTrip(eng);
+  const md = assertTripleRoundTrip(worker);
   assert.ok(md.includes("\n## constructor\n"), "Should not escape non-section heading ## constructor");
   assert.ok(md.includes("\n## toString\n"), "Should not escape non-section heading ## toString");
 });

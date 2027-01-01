@@ -6,60 +6,61 @@ import {
   formatAgentProfileOptionLabel,
   getErrorMessage,
 } from "../client/host-data.ts";
-import { defaultEnglishT, messages } from "../client/i18n.ts";
+import { defaultEnglishT, messages, translateWithI18n } from "../client/i18n.ts";
 import { en } from "../client/locales/en.ts";
 import { zhCN } from "../client/locales/zh-CN.ts";
-import { registerTeamSlashCommands } from "../client/slash-commands.ts";
+import { registerFactorySlashCommands } from "../client/slash-commands.ts";
 import {
   isPluginMessage,
   PluginTranslationRuntime,
 } from "../node_modules/@getpaseo/plugin/dist/client/translations.js";
 import {
-  ENGINEER_LABEL_KEY,
-  ENGINEER_METADATA_KEY,
-  ENGINEER_SLUG_REGEX,
-  EngineerAgentMetadataSchema,
-  engineerGuildSlugs,
-  getDefaultProjectEngineerSlug,
-  INITIAL_ENGINEER_METADATA_KEY,
+  getDefaultProjectWorkerSlug,
+  INITIAL_WORKER_METADATA_KEY,
   isGlobalMemoryEnabled,
   isGlobalMemoryIncluded,
   isGlobalSkillsEnabled,
   isProjectMemoryEnabled,
   isProjectSkillsEnabled,
-  normalizeGuilds,
+  normalizeTeams,
   ROUTING_TIMELINE_KIND,
   ROUTING_TIMELINE_VERSION,
   RoutingTimelineDataSchema,
   slugify,
+  WORKER_LABEL_KEY,
+  WORKER_METADATA_KEY,
+  WORKER_SLUG_REGEX,
+  WorkerAgentMetadataSchema,
+  workerTeamSlugs,
 } from "../shared/types.ts";
-import { makeEngineer } from "./helpers/mock-paseo.mjs";
+import { makeWorker } from "./helpers/mock-paseo.mjs";
 import {
   createBaseReactNativeStub,
   createTestTheme,
   findNodes,
   hostTag,
   isHostTag,
-  loadTeamDialog,
-  loadTeamUi,
+  loadFactoryDialog,
+  loadFactoryUi,
   transpileAndLoad,
 } from "./helpers/react-harness.mjs";
 
 const CJK_RE = /[\u4e00-\u9fff]/;
 
-// Only syntax-literal CLI keyword hints may intentionally omit CJK in zh-CN.
-const ZH_NON_CJK_ALLOWLIST = new Set(["slash.dream.hint"]);
+// Brand name ("Factory") and syntax-literal CLI keyword hints intentionally omit CJK in zh-CN.
+const ZH_NON_CJK_ALLOWLIST = new Set(["nav.factory", "slash.dream.hint"]);
 
 // Technical/brand literals that legitimately remain identical across locales in rendered chrome.
 const TECHNICAL_RENDER_ALLOWLIST = new Set([
+  "Factory",
   "Paseo",
   "Claude Sonnet",
   "SKILL.md",
   "memory.md",
   "decisions.md",
   "decisions-archive.md",
-  ".paseo/engineers.json",
-  "~/.paseo/paseo-engineers/engineers",
+  ".paseo-factory/config.json",
+  "~/.paseo/factory/workers",
   "dev-1",
 ]);
 
@@ -109,7 +110,7 @@ function createLocaleRuntime(initialLocale = "en") {
     t(key, ...args) {
       return runtime.t(messages, key, ...args);
     },
-    useTeamTranslation() {
+    useFactoryTranslation() {
       return {
         locale: runtime.locale,
         t: (key, ...args) => runtime.t(messages, key, ...args),
@@ -217,26 +218,26 @@ const simpleJsxRuntime = {
 const { reactNative: simpleRN } = createBaseReactNativeStub();
 const theme = createTestTheme();
 
-function createWorkspaceEngineerActionsStub(engineerName = "Aria Vance") {
+function createWorkspaceWorkerActionsStub(workerName = "Aria Vance") {
   return (_workspaceId, _workspaceLayout, { toast, t = defaultEnglishT } = {}) => ({
     pendingSlug: null,
     isStarting: false,
-    isMessagingGuild: false,
+    isMessagingTeam: false,
     isBusy: false,
     focusAgentTab() {
       return true;
     },
-    async handleStartEngineer() {
-      toast?.show?.(t("workspacePanel.startedToast", { name: engineerName }), { variant: "success" });
+    async handleStartWorker() {
+      toast?.show?.(t("workspacePanel.startedToast", { name: workerName }), { variant: "success" });
       return true;
     },
-    async handleMessageEngineer() {
-      toast?.show?.(t("workspacePanel.messagedToast", { name: engineerName }), { variant: "success" });
+    async handleMessageWorker() {
+      toast?.show?.(t("workspacePanel.messagedToast", { name: workerName }), { variant: "success" });
       return true;
     },
-    async handleSendGuildMessage(_guildSlug, _message, opts) {
+    async handleSendTeamMessage(_teamSlug, _message, opts) {
       toast?.show?.(
-        t("workspacePanel.notifiedGuildToast", { count: 2, guild: opts?.guildLabel ?? "" }),
+        t("workspacePanel.notifiedTeamToast", { count: 2, team: opts?.teamLabel ?? "" }),
         { variant: "success" },
       );
       return true;
@@ -341,44 +342,55 @@ test("en and zh-CN catalogs have bidirectional key and placeholder parity, CJK t
       }
     }
 
-    // Verify locale variants resolve consistently.
-    const enNav = (i18n.setLocale("en"), i18n.t("nav.engineeringTeam"));
-    const zhNav = (i18n.setLocale("zh-CN"), i18n.t("nav.engineeringTeam"));
-    assert.notEqual(zhNav, enNav);
+    // nav.factory is intentionally "Factory" across locales; nav.workers localizes to "专员".
+    i18n.setLocale("en");
+    assert.equal(i18n.t("nav.factory"), "Factory");
+    const enWorkers = i18n.t("nav.workers");
+    assert.equal(enWorkers, "Workers");
 
+    i18n.setLocale("zh-CN");
+    assert.equal(i18n.t("nav.factory"), "Factory");
+    const zhWorkers = i18n.t("nav.workers");
+    assert.equal(zhWorkers, "专员");
+    assert.notEqual(zhWorkers, enWorkers);
+
+    // Verify locale variants resolve consistently.
     for (const enLocale of ["en", "en-US", "en-GB"]) {
       i18n.setLocale(enLocale);
-      assert.equal(i18n.t("nav.engineeringTeam"), enNav, `Expected English for ${enLocale}`);
+      assert.equal(i18n.t("nav.workers"), enWorkers, `Expected English for ${enLocale}`);
     }
     for (const zhLocale of ["zh", "zh-CN", "zh-Hans", "zh-Hans-CN"]) {
       i18n.setLocale(zhLocale);
-      assert.equal(i18n.t("nav.engineeringTeam"), zhNav, `Expected Simplified Chinese for ${zhLocale}`);
-      const toast = i18n.t("workspacePanel.notifiedGuildToast", { count: 2, guild: "Platform Ops" });
+      assert.equal(i18n.t("nav.workers"), zhWorkers, `Expected Simplified Chinese for ${zhLocale}`);
+      assert.equal(i18n.t("common.teams"), "小组");
+      const toast = i18n.t("workspacePanel.notifiedTeamToast", { count: 2, team: "Platform Ops" });
       assert.match(toast, /Platform Ops/);
       assert.match(toast, CJK_RE);
     }
     for (const fallbackLocale of ["de-DE", "fr-FR", "ja-JP", ""]) {
       i18n.setLocale(fallbackLocale);
-      assert.equal(i18n.t("nav.engineeringTeam"), enNav, `Expected English fallback for "${fallbackLocale}"`);
+      assert.equal(i18n.t("nav.workers"), enWorkers, `Expected English fallback for "${fallbackLocale}"`);
     }
   } finally {
     i18n.runtime.dispose();
   }
 });
 
-test("index.client.tsx, real workspace-header-team.tsx, and slash commands register PluginMessage labels that switch live", async () => {
+test("index.client.tsx, real workspace-header-factory.tsx, and slash commands register PluginMessage labels that switch live", async () => {
   const i18n = createLocaleRuntime("en");
   // Keep defaultEnglishT strictly English (matching production) so accidental defaultEnglishT usage in UI fails zh-CN assertions.
   const i18nStub = {
     messages,
     defaultEnglishT,
-    useTeamTranslation: () => i18n.useTeamTranslation(),
+    translateWithI18n,
+    useFactoryTranslation: () => i18n.useFactoryTranslation(),
   };
   const recorded = {
     screens: [],
     settings: [],
     sidebar: [],
     panels: [],
+    composerItems: [],
     pills: [],
     commands: [],
     headerButtons: [],
@@ -387,9 +399,9 @@ test("index.client.tsx, real workspace-header-team.tsx, and slash commands regis
   const toasts = [];
 
   try {
-    const teamUi = loadTeamUi(simpleReact, simpleJsxRuntime, i18nStub);
+    const factoryUi = loadFactoryUi(simpleReact, simpleJsxRuntime, i18nStub);
 
-    const { registerWorkspaceTeamHeaderButtons } = transpileAndLoad("client/workspace-header-team.tsx", {
+    const { registerWorkspaceFactoryHeaderButtons } = transpileAndLoad("client/workspace-header-factory.tsx", {
       react: simpleReact,
       "react/jsx-runtime": simpleJsxRuntime,
       "react-native": simpleRN,
@@ -406,27 +418,27 @@ test("index.client.tsx, real workspace-header-team.tsx, and slash commands regis
       },
       "./host-data": {
         getErrorMessage,
-        useWorkspaceEngineerActions: createWorkspaceEngineerActionsStub("Aria Vance"),
-        useWorkspaceTeam: () => ({
+        useWorkspaceWorkerActions: createWorkspaceWorkerActionsStub("Aria Vance"),
+        useWorkspaceWorkforceQuery: () => ({
           data: {
             workspaceId: "ws_1",
             projectPath: "/repo",
             projectName: "Field Notes",
             assigned: [
               {
-                engineer: makeEngineer({ slug: "aria", name: "Aria Vance", guilds: ["Platform Ops"] }),
+                worker: makeWorker({ slug: "aria", name: "Aria Vance", teams: ["Platform Ops"] }),
                 activeInstances: [],
               },
             ],
-            guilds: [{ name: "Platform Ops", slug: "platform-ops", engineerSlugs: ["aria"], activeCount: 1 }],
+            teams: [{ name: "Platform Ops", slug: "platform-ops", workerSlugs: ["aria"], activeCount: 1 }],
           },
           isLoading: false,
           error: null,
         }),
-        withTeamSyncHub: (_hub, Comp) => Comp,
+        withFactorySyncHub: (_hub, Comp) => Comp,
       },
       "./i18n": i18nStub,
-      "./team-ui": teamUi,
+      "./factory-ui": factoryUi,
     });
 
     const client = {
@@ -442,11 +454,11 @@ test("index.client.tsx, real workspace-header-team.tsx, and slash commands regis
       },
       async rpc() {
         return {
-          engineers: [
-            makeEngineer({ slug: "dev", name: "Principal Dev", goal: "Keep latency under 50ms", guilds: ["Platform Ops"] }),
-            makeEngineer({ slug: "qa", name: "QA Lead", goal: "", guilds: [] }),
+          workers: [
+            makeWorker({ slug: "dev", name: "Principal Dev", goal: "Keep latency under 50ms", teams: ["Platform Ops"] }),
+            makeWorker({ slug: "qa", name: "QA Lead", goal: "", teams: [] }),
           ],
-          storageDir: "/tmp/engineers",
+          storageDir: "/tmp/workers",
         };
       },
       addScreen: (spec) => { recorded.screens.push(spec); return () => {}; },
@@ -454,7 +466,7 @@ test("index.client.tsx, real workspace-header-team.tsx, and slash commands regis
       addSidebarHeaderItem: (spec) => { recorded.sidebar.push(spec); return () => {}; },
       addWorkspacePanel: (spec) => { recorded.panels.push(spec); return () => {}; },
       addNewWorkspaceItem: () => () => {},
-      addComposerItem: () => () => {},
+      addComposerItem: (spec) => { recorded.composerItems.push(spec); return () => {}; },
       addComposerPillItem: (spec) => { recorded.pills.push(spec); return () => {}; },
       addTimelineRenderer: () => () => {},
       addCommandCenterItem: (spec) => { recorded.commands.push(spec); return () => {}; },
@@ -477,20 +489,20 @@ test("index.client.tsx, real workspace-header-team.tsx, and slash commands regis
         SettingsSection: hostTag("SettingsSection"),
         SidebarRow: hostTag("SidebarRow"),
       },
-      "./client/composer-engineer-picker": { createComposerEngineerPicker: () => () => null },
+      "./client/composer-worker-picker": { createComposerWorkerPicker: () => () => null },
       "./client/context-drift-notice": { createContextDriftPill: () => () => null },
+      "./client/factory-screen": { FactoryScreen: () => null },
+      "./client/factory-workspace-panel": { FactoryWorkspacePanel: () => null },
       "./client/host-data": {
-        createTeamSyncHub: () => ({ subscribe: () => () => {}, dispose: () => {} }),
-        withTeamSyncHub: (_hub, Comp) => Comp,
+        createFactorySyncHub: () => ({ subscribe: () => () => {}, dispose: () => {} }),
+        withFactorySyncHub: (_hub, Comp) => Comp,
       },
       "./client/i18n": i18nStub,
       "./client/project-context-store": { NewWorkspaceProjectTracker: () => null },
       "./client/routing-timeline-item": { createRoutingTimelineItem: () => () => null },
-      "./client/slash-commands": { registerTeamSlashCommands },
-      "./client/team-composer-pill": { createTeamComposerPill: () => () => null },
-      "./client/team-screen": { TeamScreen: () => null },
-      "./client/team-workspace-panel": { TeamWorkspacePanel: () => null },
-      "./client/workspace-header-team": { registerWorkspaceTeamHeaderButtons },
+      "./client/slash-commands": { registerFactorySlashCommands },
+      "./client/workforce-composer-pill": { createWorkforceComposerPill: () => () => null },
+      "./client/workspace-header-factory": { registerWorkspaceFactoryHeaderButtons },
       "./shared/types": {
         ROUTING_TIMELINE_KIND,
         ROUTING_TIMELINE_VERSION,
@@ -501,7 +513,13 @@ test("index.client.tsx, real workspace-header-team.tsx, and slash commands regis
     const dispose = contribute(client);
     await flushAsync();
 
-    assert.equal(recorded.headerButtons.length, 1, "Real workspace-header-team.tsx should register header button");
+    assert.equal(recorded.headerButtons.length, 1, "Real workspace-header-factory.tsx should register header button");
+    assert.deepEqual(recorded.screens.map((s) => s.id), ["factory"]);
+    assert.deepEqual(recorded.sidebar.map((s) => s.id), ["factory"]);
+    assert.deepEqual(recorded.panels.map((s) => s.id), ["factory"]);
+    assert.deepEqual(recorded.composerItems.map((s) => s.id), ["worker-picker"]);
+    assert.deepEqual(recorded.pills.map((s) => s.id), ["workforce-pill", "context-drift"]);
+    assert.deepEqual(recorded.commands.map((s) => s.id), ["open-factory", "open-workspace-factory"]);
 
     // Every static host-rendered label must be a live PluginMessage, not a frozen string.
     const staticPluginMessages = [
@@ -509,19 +527,27 @@ test("index.client.tsx, real workspace-header-team.tsx, and slash commands regis
       ["settings.title", recorded.settings[0].title],
       ["sidebar.title", recorded.sidebar[0].title],
       ["panel.title", recorded.panels[0].title],
-      ["pill.team.title", recorded.pills[0].title],
+      ["pill.workforce.title", recorded.pills[0].title],
       ["pill.drift.title", recorded.pills[1].title],
-      ["command.openTeam.title", recorded.commands[0].title],
-      ["command.openWorkspaceTeam.title", recorded.commands[1].title],
+      ["command.openFactory.title", recorded.commands[0].title],
+      ["command.openWorkspaceFactory.title", recorded.commands[1].title],
       ["headerButton.title", recorded.headerButtons[0].button.title],
       ["headerButton.label", recorded.headerButtons[0].button.label],
     ];
-    for (const cmdName of ["engineer", "guild", "dream", "learn"]) {
+    for (const cmdName of ["worker", "team", "dream", "learn"]) {
       const cmd = recorded.slashCommands.find((c) => c.name === cmdName);
       assert.ok(cmd, `Expected static slash command /${cmdName}`);
       staticPluginMessages.push([`slash.${cmdName}.description`, cmd.description]);
       staticPluginMessages.push([`slash.${cmdName}.argumentHint`, cmd.argumentHint]);
     }
+
+    const nonCjkLabels = new Set([
+      "screen.title",
+      "sidebar.title",
+      "panel.title",
+      "headerButton.title",
+      "slash.dream.argumentHint",
+    ]);
 
     for (const [labelName, msg] of staticPluginMessages) {
       assert.equal(
@@ -536,7 +562,9 @@ test("index.client.tsx, real workspace-header-team.tsx, and slash commands regis
       assert.ok(enVal.trim().length > 0, `Empty en resolution for ${labelName}`);
       assert.equal(frVal, enVal, `Fallback fr-FR should match en for ${labelName}`);
       assert.equal(zhHansVal, zhVal, `zh-Hans-CN should match zh-CN for ${labelName}`);
-      if (labelName !== "slash.dream.argumentHint") {
+      if (nonCjkLabels.has(labelName)) {
+        assert.equal(zhVal, enVal, `${labelName} should keep canonical literal in zh-CN`);
+      } else {
         assert.notEqual(zhVal, enVal, `${labelName} should translate in zh-CN`);
         assert.match(zhVal, CJK_RE, `${labelName} should contain CJK in zh-CN`);
       }
@@ -554,7 +582,7 @@ test("index.client.tsx, real workspace-header-team.tsx, and slash commands regis
     assert.match(settingsZh, CJK_RE);
     assert.equal(settingsFr, settingsEn);
 
-    // Real WorkspaceTeamHeaderPopover switches live, preserves user-authored names, and emits localized toasts.
+    // Real WorkspaceFactoryHeaderPopover switches live, preserves user-authored names, and emits localized toasts.
     const HeaderPopover = recorded.headerButtons[0].button.behavior.Content;
     i18n.setLocale("en");
     const headerPopEn = renderStaticTree({
@@ -574,11 +602,11 @@ test("index.client.tsx, real workspace-header-team.tsx, and slash commands regis
     const headerTextZh = collectText(headerPopZh);
     assert.notEqual(headerTextZh, headerTextEn);
     assert.match(headerTextZh, CJK_RE);
-    assert.match(headerTextZh, /Aria Vance/, "User-authored Engineer name must stay verbatim in zh-CN");
-    assert.match(headerTextZh, /Platform Ops/, "User-authored guild name must stay verbatim in zh-CN");
+    assert.match(headerTextZh, /Aria Vance/, "User-authored Worker name must stay verbatim in zh-CN");
+    assert.match(headerTextZh, /Platform Ops/, "User-authored team name must stay verbatim in zh-CN");
     assert.match(headerTextZh, /Field Notes/, "Project name must stay verbatim in zh-CN");
 
-    // Trigger start button inside header popover to verify localized toast keeps Engineer name verbatim.
+    // Trigger start button inside header popover to verify localized toast keeps Worker name verbatim.
     const startBtn = findNodes(
       headerPopZh,
       (n) =>
@@ -590,7 +618,7 @@ test("index.client.tsx, real workspace-header-team.tsx, and slash commands regis
     await startBtn.props.onPress();
     assert.equal(toasts.length, 1);
     assert.match(toasts[0].msg, CJK_RE, "Toast chrome should be localized in zh-CN");
-    assert.match(toasts[0].msg, /Aria Vance/, "Toast should preserve Engineer name verbatim");
+    assert.match(toasts[0].msg, /Aria Vance/, "Toast should preserve Worker name verbatim");
 
     await dispose();
   } finally {
@@ -604,21 +632,22 @@ test("all core UI surfaces and slash commands switch live across en, zh-CN, and 
   const i18nStub = {
     messages,
     defaultEnglishT,
-    useTeamTranslation: () => i18n.useTeamTranslation(),
+    translateWithI18n,
+    useFactoryTranslation: () => i18n.useFactoryTranslation(),
   };
 
-  const USER_ENGINEER_NAME = "Aria Vance";
-  const USER_ENGINEER_HANDLE = "@aria-vance";
-  const USER_ENGINEER_GOAL = "Keep API latency under 50ms";
-  const USER_GUILD_NAME = "Platform Ops";
+  const USER_WORKER_NAME = "Aria Vance";
+  const USER_WORKER_HANDLE = "@aria-vance";
+  const USER_WORKER_GOAL = "Keep API latency under 50ms";
+  const USER_TEAM_NAME = "Platform Ops";
   const USER_PROJECT_NAME = "Field Notes";
   const USER_PROJECT_PATH = "/repos/field-notes";
   const USER_SKILL_ID = "offline-search-checklist";
   const USER_SKILL_DESC = "Verify offline cache fallback before shipping";
 
   try {
-    const teamUi = loadTeamUi(simpleReact, simpleJsxRuntime, i18nStub);
-    const teamDialog = loadTeamDialog(simpleReact, simpleJsxRuntime, i18nStub);
+    const factoryUi = loadFactoryUi(simpleReact, simpleJsxRuntime, i18nStub);
+    const factoryDialog = loadFactoryDialog(simpleReact, simpleJsxRuntime, i18nStub);
 
     // Helper: render a surface in en, zh-CN, and fr-FR; assert live switch, fallback, no untranslated English chrome leaks, and verbatim user data.
     function assertLiveSurfaceSwitch(label, renderFn, verbatimUserStrings, options = {}) {
@@ -673,7 +702,7 @@ test("all core UI surfaces and slash commands switch live across en, zh-CN, and 
       "@getpaseo/plugin/client": { useAgent: () => "ws_1" },
       "@getpaseo/plugin/client/ui": { Icon: hostTag("Icon"), useToast: () => ({ error: () => {} }) },
       "./i18n": i18nStub,
-      "./team-ui": teamUi,
+      "./factory-ui": factoryUi,
     });
     const RoutingItem = createRoutingTimelineItem({ workspaceLayout: () => ({ open: () => {} }) });
     assertLiveSurfaceSwitch(
@@ -691,13 +720,13 @@ test("all core UI surfaces and slash commands switch live across en, zh-CN, and 
               version: ROUTING_TIMELINE_VERSION,
               data: {
                 source: "mention",
-                summary: `Started ${USER_ENGINEER_NAME} (${USER_ENGINEER_HANDLE})`,
+                summary: `Started ${USER_WORKER_NAME} (${USER_WORKER_HANDLE})`,
                 deliveries: [
                   {
-                    targetType: "engineer",
-                    targetHandle: USER_ENGINEER_HANDLE,
-                    engineerSlug: "aria-vance",
-                    engineerName: USER_ENGINEER_NAME,
+                    targetType: "worker",
+                    targetHandle: USER_WORKER_HANDLE,
+                    workerSlug: "aria-vance",
+                    workerName: USER_WORKER_NAME,
                     agentId: "a_aria",
                     action: "started",
                   },
@@ -707,7 +736,7 @@ test("all core UI surfaces and slash commands switch live across en, zh-CN, and 
             },
           },
         }),
-      [USER_ENGINEER_NAME, USER_ENGINEER_HANDLE],
+      [USER_WORKER_NAME, USER_WORKER_HANDLE],
     );
 
     // 2. Context drift pill.
@@ -715,22 +744,22 @@ test("all core UI surfaces and slash commands switch live across en, zh-CN, and 
       react: simpleReact,
       "react/jsx-runtime": simpleJsxRuntime,
       "@getpaseo/plugin/client": {
-        useAgent: () => ({ status: "idle", lastActivityAt: "2026-01-01", engineerSlug: "aria-vance" }),
+        useAgent: () => ({ status: "idle", lastActivityAt: "2026-01-01", workerSlug: "aria-vance" }),
         useWorkspaceLayout: () => ({ open: () => {} }),
       },
       "@getpaseo/plugin/client/ui": {
         ComposerPill: hostTag("ComposerPill"),
         useToast: () => ({ error: () => {} }),
       },
-      "../shared/types": { ENGINEER_LABEL_KEY, ENGINEER_METADATA_KEY, EngineerAgentMetadataSchema },
+      "../shared/types": { WORKER_LABEL_KEY, WORKER_METADATA_KEY, WorkerAgentMetadataSchema },
       "./host-data": {
-        useStartOrMessageEngineer: () => ({ isPending: false, mutateAsync: async () => ({ agentId: "a2" }) }),
-        withTeamSyncHub: (_hub, Comp) => Comp,
+        useStartOrMessageWorker: () => ({ isPending: false, mutateAsync: async () => ({ agentId: "a2" }) }),
+        withFactorySyncHub: (_hub, Comp) => Comp,
       },
       "./i18n": i18nStub,
       "./knowledge-data": {
         getErrorMessage: String,
-        useContextDrift: () => ({ data: { engineerSlug: "aria-vance", stale: true }, refetch: async () => {} }),
+        useContextDrift: () => ({ data: { workerSlug: "aria-vance", stale: true }, refetch: async () => {} }),
       },
     });
     const DriftPill = createContextDriftPill({});
@@ -744,7 +773,7 @@ test("all core UI surfaces and slash commands switch live across en, zh-CN, and 
       [],
     );
 
-    // 3. Mobile New Workspace Engineer picker.
+    // 3. Mobile New Workspace Worker picker.
     const { NewWorkspaceProjectTracker } = transpileAndLoad("client/project-context-store.tsx", {
       react: { ...simpleReact, useSyncExternalStore: () => ({ hostId: null, projectId: null, mountToken: 0 }) },
       "react/jsx-runtime": simpleJsxRuntime,
@@ -757,12 +786,13 @@ test("all core UI surfaces and slash commands switch live across en, zh-CN, and 
         }),
       },
       "@getpaseo/plugin/client/ui": { Select: hostTag("Select") },
-      "../shared/types": { getDefaultProjectEngineerSlug, INITIAL_ENGINEER_METADATA_KEY },
+      "../shared/types": { getDefaultProjectWorkerSlug, INITIAL_WORKER_METADATA_KEY },
       "./host-data": {
+        EMPTY_SELECT_VALUE,
         useProjectsList: () => ({ data: [{ id: "p1", path: USER_PROJECT_PATH }] }),
-        useProjectTeam: () => ({ data: { config: { version: 1, engineers: { "aria-vance": { default: true } } } } }),
-        useEngineersList: () => ({
-          data: { engineers: [makeEngineer({ slug: "aria-vance", name: USER_ENGINEER_NAME })] },
+        useProjectWorkforceQuery: () => ({ data: { config: { version: 1, workers: { "aria-vance": { default: true } } } } }),
+        useWorkersQuery: () => ({
+          data: { workers: [makeWorker({ slug: "aria-vance", name: USER_WORKER_NAME })] },
         }),
       },
       "./i18n": i18nStub,
@@ -770,11 +800,11 @@ test("all core UI surfaces and slash commands switch live across en, zh-CN, and 
     assertLiveSurfaceSwitch(
       "NewWorkspaceProjectTracker",
       () => renderStaticTree({ type: NewWorkspaceProjectTracker, props: { layout: { compact: true } } }),
-      [USER_ENGINEER_NAME, USER_ENGINEER_HANDLE],
+      [USER_WORKER_NAME, USER_WORKER_HANDLE],
     );
 
     // 4. Composer pill + popover.
-    const { createTeamComposerPill } = transpileAndLoad("client/team-composer-pill.tsx", {
+    const { createWorkforceComposerPill } = transpileAndLoad("client/workforce-composer-pill.tsx", {
       react: simpleReact,
       "react/jsx-runtime": simpleJsxRuntime,
       "react-native": simpleRN,
@@ -785,33 +815,33 @@ test("all core UI surfaces and slash commands switch live across en, zh-CN, and 
         ScrollView: hostTag("ScrollView"),
         useToast: () => ({ error: () => {} }),
       },
-      "../shared/types": { engineerGuildSlugs },
+      "../shared/types": { workerTeamSlugs },
       "./host-data": {
         getErrorMessage: (e) => (e instanceof Error ? e.message : String(e)),
-        useStartOrMessageEngineer: () => ({ isPending: false, mutateAsync: async () => ({ agentId: "a1" }) }),
-        useWorkspaceTeam: () => ({
+        useStartOrMessageWorker: () => ({ isPending: false, mutateAsync: async () => ({ agentId: "a1" }) }),
+        useWorkspaceWorkforceQuery: () => ({
           data: {
             workspaceId: "ws_1",
             projectPath: USER_PROJECT_PATH,
             assigned: [
               {
-                engineer: makeEngineer({ slug: "aria-vance", name: USER_ENGINEER_NAME, guilds: [USER_GUILD_NAME] }),
+                worker: makeWorker({ slug: "aria-vance", name: USER_WORKER_NAME, teams: [USER_TEAM_NAME] }),
                 activeInstances: [],
               },
             ],
-            guilds: [{ name: USER_GUILD_NAME, slug: "platform-ops", engineerSlugs: ["aria-vance"], activeCount: 0 }],
+            teams: [{ name: USER_TEAM_NAME, slug: "platform-ops", workerSlugs: ["aria-vance"], activeCount: 0 }],
           },
           isLoading: false,
           error: null,
         }),
-        withTeamSyncHub: (_hub, Comp) => Comp,
+        withFactorySyncHub: (_hub, Comp) => Comp,
       },
       "./i18n": i18nStub,
-      "./team-ui": teamUi,
+      "./factory-ui": factoryUi,
     });
-    const PillComp = createTeamComposerPill({}, {});
+    const PillComp = createWorkforceComposerPill({}, {});
     assertLiveSurfaceSwitch(
-      "TeamComposerPill + Popover",
+      "WorkforceComposerPill + Popover",
       () => {
         let PopoverComp = null;
         const pillTree = renderStaticTree({
@@ -834,11 +864,11 @@ test("all core UI surfaces and slash commands switch live across en, zh-CN, and 
           }),
         ];
       },
-      [USER_ENGINEER_NAME, USER_GUILD_NAME],
+      [USER_WORKER_NAME, USER_TEAM_NAME],
     );
 
-    // 5. TeamScreen main view.
-    const { TeamScreen } = transpileAndLoad("client/team-screen.tsx", {
+    // 5. FactoryScreen main view.
+    const { FactoryScreen } = transpileAndLoad("client/factory-screen.tsx", {
       react: simpleReact,
       "react/jsx-runtime": simpleJsxRuntime,
       "react-native": simpleRN,
@@ -852,25 +882,25 @@ test("all core UI surfaces and slash commands switch live across en, zh-CN, and 
         TextInput: hostTag("TextInput"),
         useToast: () => ({ show: () => {}, error: () => {} }),
       },
-      "../shared/types": { buildDuplicateEngineer: (e) => e, isGlobalMemoryEnabled, normalizeGuilds, slugify },
+      "../shared/types": { buildDuplicateWorker: (w) => w, isGlobalMemoryEnabled, normalizeTeams, slugify },
       "./dream-settings": { DreamSettingsCard: hostTag("DreamSettingsCard") },
-      "./engineer-editor": { EngineerEditorModal: hostTag("EngineerEditorModal") },
+      "./worker-editor": { WorkerEditorModal: hostTag("WorkerEditorModal") },
       "./host-data": {
         getErrorMessage: String,
-        resolveEngineerModelSummary: () => ({ label: "Claude Sonnet", provider: "claude" }),
+        resolveWorkerModelSummary: () => ({ label: "Claude Sonnet", provider: "claude" }),
         useAgentProfiles: () => ({ data: [] }),
-        useDeleteEngineer: () => ({ isPending: false, mutateAsync: async () => {} }),
-        useEngineersList: () => ({
+        useDeleteWorker: () => ({ isPending: false, mutateAsync: async () => {} }),
+        useWorkersQuery: () => ({
           data: {
-            engineers: [
-              makeEngineer({
+            workers: [
+              makeWorker({
                 slug: "aria-vance",
-                name: USER_ENGINEER_NAME,
-                goal: USER_ENGINEER_GOAL,
-                guilds: [USER_GUILD_NAME],
+                name: USER_WORKER_NAME,
+                goal: USER_WORKER_GOAL,
+                teams: [USER_TEAM_NAME],
               }),
             ],
-            storageDir: "~/.paseo/paseo-engineers/engineers",
+            storageDir: "~/.paseo/factory/workers",
           },
           isLoading: false,
           error: null,
@@ -884,14 +914,14 @@ test("all core UI surfaces and slash commands switch live across en, zh-CN, and 
         ProjectAssignmentEditor: hostTag("ProjectAssignmentEditor"),
         ProjectAssignmentsList: hostTag("ProjectAssignmentsList"),
       },
-      "./team-dialog": { shouldUseWideTeamDialog: () => true },
-      "./team-ui": teamUi,
+      "./factory-dialog": { shouldUseWideFactoryDialog: () => true },
+      "./factory-ui": factoryUi,
     });
     assertLiveSurfaceSwitch(
-      "TeamScreen",
+      "FactoryScreen",
       () =>
         renderStaticTree({
-          type: TeamScreen,
+          type: FactoryScreen,
           props: {
             theme,
             host: { id: "h1", label: "dev-1" },
@@ -900,13 +930,13 @@ test("all core UI surfaces and slash commands switch live across en, zh-CN, and 
             openScreen: () => {},
           },
         }),
-      [USER_ENGINEER_NAME, USER_ENGINEER_HANDLE, USER_ENGINEER_GOAL, USER_GUILD_NAME],
+      [USER_WORKER_NAME, USER_WORKER_HANDLE, USER_WORKER_GOAL, USER_TEAM_NAME],
     );
     assertLiveSurfaceSwitch(
-      "TeamScreen (Memory and Dreaming tab)",
+      "FactoryScreen (Memory and Dreaming tab)",
       () =>
         renderStaticTree({
-          type: TeamScreen,
+          type: FactoryScreen,
           props: {
             theme,
             host: { id: "h1", label: "dev-1" },
@@ -915,11 +945,11 @@ test("all core UI surfaces and slash commands switch live across en, zh-CN, and 
             openScreen: () => {},
           },
         }),
-      [USER_ENGINEER_NAME, USER_ENGINEER_HANDLE],
+      [USER_WORKER_NAME, USER_WORKER_HANDLE],
     );
 
-    // 6. EngineerEditorModal (real editor form).
-    const { EngineerEditorModal } = transpileAndLoad("client/engineer-editor.tsx", {
+    // 6. WorkerEditorModal (real editor form).
+    const { WorkerEditorModal } = transpileAndLoad("client/worker-editor.tsx", {
       react: simpleReact,
       "react/jsx-runtime": simpleJsxRuntime,
       "react-native": simpleRN,
@@ -935,10 +965,10 @@ test("all core UI surfaces and slash commands switch live across en, zh-CN, and 
         useToast: () => ({ show: () => {}, error: () => {} }),
       },
       "../shared/types": {
-        ENGINEER_SLUG_REGEX,
+        WORKER_SLUG_REGEX,
         isGlobalMemoryEnabled,
         isGlobalSkillsEnabled,
-        normalizeGuilds,
+        normalizeTeams,
         slugify,
       },
       "./host-data": {
@@ -951,34 +981,34 @@ test("all core UI surfaces and slash commands switch live across en, zh-CN, and 
         useProviderControls: () => ({ data: { controls: [] }, isLoading: false }),
         useProviderModels: () => ({ data: [], isLoading: false }),
         useProviderModes: () => ({ data: [], isLoading: false }),
-        useSaveEngineer: () => ({ isPending: false, mutateAsync: async () => {} }),
+        useSaveWorker: () => ({ isPending: false, mutateAsync: async () => {} }),
       },
       "./i18n": i18nStub,
       "./knowledge-manager": { KnowledgeManagerDialog: hostTag("KnowledgeManagerDialog") },
-      "./team-dialog": teamDialog,
-      "./team-ui": teamUi,
+      "./factory-dialog": factoryDialog,
+      "./factory-ui": factoryUi,
     });
     const USER_JOB_DESC = "Own backend reliability and latency budgets.";
     const USER_WHEN_TO_CALL = "When debugging regressions or reviewing APIs.";
     const USER_WHAT_NOT = "Never bypass tests or commit secrets.";
     assertLiveSurfaceSwitch(
-      "EngineerEditorModal",
+      "WorkerEditorModal",
       () =>
         renderStaticTree({
-          type: EngineerEditorModal,
+          type: WorkerEditorModal,
           props: {
             open: true,
             onOpenChange: () => {},
-            engineer: makeEngineer({
+            worker: makeWorker({
               slug: "aria-vance",
-              name: USER_ENGINEER_NAME,
-              goal: USER_ENGINEER_GOAL,
+              name: USER_WORKER_NAME,
+              goal: USER_WORKER_GOAL,
               jobDescription: USER_JOB_DESC,
               whenToCall: USER_WHEN_TO_CALL,
               whatNotToDo: USER_WHAT_NOT,
-              guilds: [USER_GUILD_NAME],
+              teams: [USER_TEAM_NAME],
             }),
-            existingGuilds: [USER_GUILD_NAME],
+            existingTeams: [USER_TEAM_NAME],
             existingSlugs: ["aria-vance"],
             hostId: "h1",
             theme,
@@ -986,7 +1016,7 @@ test("all core UI surfaces and slash commands switch live across en, zh-CN, and 
             platform: "web",
           },
         }),
-      [USER_ENGINEER_NAME, USER_ENGINEER_GOAL, USER_JOB_DESC, USER_WHEN_TO_CALL, USER_WHAT_NOT, USER_GUILD_NAME],
+      [USER_WORKER_NAME, USER_WORKER_GOAL, USER_JOB_DESC, USER_WHEN_TO_CALL, USER_WHAT_NOT, USER_TEAM_NAME],
     );
 
     // 7. ProjectAssignmentsList & ProjectAssignmentEditor.
@@ -1013,14 +1043,14 @@ test("all core UI surfaces and slash commands switch live across en, zh-CN, and 
       },
       "./host-data": {
         getErrorMessage: String,
-        useEngineersList: () => ({
+        useWorkersQuery: () => ({
           data: {
-            engineers: [
-              makeEngineer({
+            workers: [
+              makeWorker({
                 slug: "aria-vance",
-                name: USER_ENGINEER_NAME,
-                goal: USER_ENGINEER_GOAL,
-                guilds: [USER_GUILD_NAME],
+                name: USER_WORKER_NAME,
+                goal: USER_WORKER_GOAL,
+                teams: [USER_TEAM_NAME],
               }),
             ],
           },
@@ -1037,10 +1067,11 @@ test("all core UI surfaces and slash commands switch live across en, zh-CN, and 
           data: {
             summaries: [
               {
+                projectId: "p1",
                 projectPath: USER_PROJECT_PATH,
-                assignedSlugs: ["aria-vance"],
+                assignedCount: 1,
                 defaultSlug: "aria-vance",
-                parseError: null,
+                status: "ok",
               },
             ],
           },
@@ -1048,29 +1079,30 @@ test("all core UI surfaces and slash commands switch live across en, zh-CN, and 
           error: null,
           refetch: () => {},
         }),
-        useProjectTeam: () => ({
+        useProjectWorkforceQuery: () => ({
           data: {
-            projectPath: USER_PROJECT_PATH,
+            configPath: `${USER_PROJECT_PATH}/.paseo-factory/config.json`,
+            exists: true,
             config: {
               version: 1,
-              engineers: {
+              workers: {
                 "aria-vance": {
                   default: true,
                 },
               },
             },
-            parseError: null,
+            parseError: undefined,
           },
           isLoading: false,
           error: null,
           refetch: () => {},
         }),
-        useSaveProjectTeam: () => ({ isPending: false, mutateAsync: async () => {} }),
+        useSaveProjectWorkforce: () => ({ isPending: false, mutateAsync: async () => {} }),
       },
       "./i18n": i18nStub,
       "./knowledge-manager": { KnowledgeManagerDialog: hostTag("KnowledgeManagerDialog") },
-      "./team-dialog": teamDialog,
-      "./team-ui": teamUi,
+      "./factory-dialog": factoryDialog,
+      "./factory-ui": factoryUi,
     });
     assertLiveSurfaceSwitch(
       "ProjectAssignmentsList",
@@ -1084,7 +1116,7 @@ test("all core UI surfaces and slash commands switch live across en, zh-CN, and 
             onSelectProject: () => {},
           },
         }),
-      [USER_PROJECT_NAME, USER_PROJECT_PATH, USER_ENGINEER_NAME],
+      [USER_PROJECT_NAME, USER_PROJECT_PATH, USER_WORKER_NAME],
     );
     assertLiveSurfaceSwitch(
       "ProjectAssignmentEditor",
@@ -1097,10 +1129,10 @@ test("all core UI surfaces and slash commands switch live across en, zh-CN, and 
             theme,
             layout: { compact: false, platform: "web" },
             onClose: () => {},
-            onCreateEngineer: () => {},
+            onCreateWorker: () => {},
           },
         }),
-      [USER_PROJECT_NAME, USER_ENGINEER_NAME, USER_ENGINEER_HANDLE],
+      [USER_PROJECT_NAME, USER_WORKER_NAME, USER_WORKER_HANDLE],
     );
 
     // 8. KnowledgeManager & JournalView.
@@ -1118,6 +1150,7 @@ test("all core UI surfaces and slash commands switch live across en, zh-CN, and 
       "./knowledge-data": {
         formatKnowledgeFileLabel: (f) => f.id ?? f.kind ?? "memory.md",
         getErrorMessage: String,
+        isConflictError: () => false,
         knowledgeTargetSignature: () => "global::aria-vance",
         normalizeKnowledgeTarget: (target) => target,
         useJournalEntry: () => ({ data: null, isLoading: false, error: null }),
@@ -1143,7 +1176,7 @@ test("all core UI surfaces and slash commands switch live across en, zh-CN, and 
         }),
         useJournalUndo: () => ({ isPending: false, mutateAsync: async () => {} }),
       },
-      "./team-ui": teamUi,
+      "./factory-ui": factoryUi,
     });
     assertLiveSurfaceSwitch(
       "JournalView",
@@ -1152,7 +1185,7 @@ test("all core UI surfaces and slash commands switch live across en, zh-CN, and 
           type: JournalView,
           props: {
             hostId: "h1",
-            target: { scope: "global", engineerSlug: "aria-vance" },
+            target: { scope: "global", workerSlug: "aria-vance" },
             theme,
             compact: false,
             active: true,
@@ -1212,8 +1245,8 @@ test("all core UI surfaces and slash commands switch live across en, zh-CN, and 
         useKnowledgeRead: () => ({ data: null, isLoading: false, error: null, refetch: () => {} }),
         useKnowledgeWrite: () => ({ isPending: false, mutateAsync: async () => {} }),
       },
-      "./team-dialog": teamDialog,
-      "./team-ui": teamUi,
+      "./factory-dialog": factoryDialog,
+      "./factory-ui": factoryUi,
     });
     assertLiveSurfaceSwitch(
       "KnowledgeManager",
@@ -1222,7 +1255,7 @@ test("all core UI surfaces and slash commands switch live across en, zh-CN, and 
           type: KnowledgeManager,
           props: {
             hostId: "h1",
-            target: { scope: "global", engineerSlug: "aria-vance" },
+            target: { scope: "global", workerSlug: "aria-vance" },
             theme,
             compact: false,
             platform: "web",
@@ -1263,7 +1296,7 @@ test("all core UI surfaces and slash commands switch live across en, zh-CN, and 
         }),
         useSaveDreamSettings: () => ({ isPending: false, mutateAsync: async () => {} }),
       },
-      "./team-ui": teamUi,
+      "./factory-ui": factoryUi,
     });
     assertLiveSurfaceSwitch(
       "DreamSettingsCard",
@@ -1275,8 +1308,8 @@ test("all core UI surfaces and slash commands switch live across en, zh-CN, and 
       [],
     );
 
-    // 10. TeamWorkspacePanel.
-    const { TeamWorkspacePanel } = transpileAndLoad("client/team-workspace-panel.tsx", {
+    // 10. FactoryWorkspacePanel.
+    const { FactoryWorkspacePanel } = transpileAndLoad("client/factory-workspace-panel.tsx", {
       react: simpleReact,
       "react/jsx-runtime": simpleJsxRuntime,
       "react-native": simpleRN,
@@ -1290,26 +1323,26 @@ test("all core UI surfaces and slash commands switch live across en, zh-CN, and 
         useToast: () => ({ show: () => {}, error: () => {} }),
       },
       "./host-data": {
-        resolveEngineerModelSummary: () => ({ label: "Claude Sonnet", provider: "claude" }),
+        resolveWorkerModelSummary: () => ({ label: "Claude Sonnet", provider: "claude" }),
         useAgentProfiles: () => ({ data: [] }),
-        useWorkspaceEngineerActions: createWorkspaceEngineerActionsStub(USER_ENGINEER_NAME),
-        useWorkspaceTeam: () => ({
+        useWorkspaceWorkerActions: createWorkspaceWorkerActionsStub(USER_WORKER_NAME),
+        useWorkspaceWorkforceQuery: () => ({
           data: {
             workspaceId: "ws_1",
             projectPath: USER_PROJECT_PATH,
             projectName: USER_PROJECT_NAME,
             assigned: [
               {
-                engineer: makeEngineer({
+                worker: makeWorker({
                   slug: "aria-vance",
-                  name: USER_ENGINEER_NAME,
-                  goal: USER_ENGINEER_GOAL,
-                  guilds: [USER_GUILD_NAME],
+                  name: USER_WORKER_NAME,
+                  goal: USER_WORKER_GOAL,
+                  teams: [USER_TEAM_NAME],
                 }),
                 activeInstances: [],
               },
             ],
-            guilds: [{ name: USER_GUILD_NAME, slug: "platform-ops", engineerSlugs: ["aria-vance"], activeCount: 0 }],
+            teams: [{ name: USER_TEAM_NAME, slug: "platform-ops", workerSlugs: ["aria-vance"], activeCount: 0 }],
           },
           isLoading: false,
           error: null,
@@ -1317,13 +1350,13 @@ test("all core UI surfaces and slash commands switch live across en, zh-CN, and 
         }),
       },
       "./i18n": i18nStub,
-      "./team-ui": teamUi,
+      "./factory-ui": factoryUi,
     });
     assertLiveSurfaceSwitch(
-      "TeamWorkspacePanel",
+      "FactoryWorkspacePanel",
       () =>
         renderStaticTree({
-          type: TeamWorkspacePanel,
+          type: FactoryWorkspacePanel,
           props: {
             theme,
             host: { id: "h1", label: "dev-1" },
@@ -1335,7 +1368,7 @@ test("all core UI surfaces and slash commands switch live across en, zh-CN, and 
             openScreen: () => {},
           },
         }),
-      [USER_ENGINEER_NAME, USER_ENGINEER_HANDLE, USER_ENGINEER_GOAL, USER_GUILD_NAME, USER_PROJECT_NAME],
+      [USER_WORKER_NAME, USER_WORKER_HANDLE, USER_WORKER_GOAL, USER_TEAM_NAME, USER_PROJECT_NAME],
     );
 
     // 11. DiscardConfirmation dialog.
@@ -1343,7 +1376,7 @@ test("all core UI surfaces and slash commands switch live across en, zh-CN, and 
       "DiscardConfirmation",
       () =>
         renderStaticTree({
-          type: teamDialog.DiscardConfirmation,
+          type: factoryDialog.DiscardConfirmation,
           props: {
             visible: true,
             theme,
@@ -1356,8 +1389,8 @@ test("all core UI surfaces and slash commands switch live across en, zh-CN, and 
       [],
     );
 
-    // 12. ComposerEngineerPicker.
-    const { createComposerEngineerPicker } = transpileAndLoad("client/composer-engineer-picker.tsx", {
+    // 12. ComposerWorkerPicker.
+    const { createComposerWorkerPicker } = transpileAndLoad("client/composer-worker-picker.tsx", {
       react: simpleReact,
       "react/jsx-runtime": simpleJsxRuntime,
       "@getpaseo/plugin/client": {
@@ -1383,31 +1416,31 @@ test("all core UI surfaces and slash commands switch live across en, zh-CN, and 
       "@tanstack/react-query": { useQuery: () => ({ data: null }) },
       "../shared/rpc": { previewRoleContextRpc: {} },
       "../shared/types": {
-        ENGINEER_METADATA_KEY,
-        EngineerAgentMetadataSchema,
-        getDefaultProjectEngineerSlug,
+        WORKER_METADATA_KEY,
+        WorkerAgentMetadataSchema,
+        getDefaultProjectWorkerSlug,
       },
       "./host-data": {
         EMPTY_SELECT_VALUE: "__none__",
-        resolveEngineerModelSummary: () => ({ label: "Claude Sonnet", provider: "claude" }),
-        TEAM_ROLE_PREVIEW_ROOT: ["preview"],
+        resolveWorkerModelSummary: () => ({ label: "Claude Sonnet", provider: "claude" }),
+        FACTORY_ROLE_PREVIEW_ROOT: ["preview"],
         useAgentProfiles: () => ({ data: [] }),
-        useEngineersList: () => ({
-          data: { engineers: [makeEngineer({ slug: "aria-vance", name: USER_ENGINEER_NAME })] },
+        useWorkersQuery: () => ({
+          data: { workers: [makeWorker({ slug: "aria-vance", name: USER_WORKER_NAME })] },
         }),
         useProjectsList: () => ({ data: [{ id: "p1", path: USER_PROJECT_PATH }] }),
-        useProjectTeam: () => ({ data: { config: { version: 1, engineers: { "aria-vance": { default: true } } } } }),
-        useWorkspaceTeam: () => ({
+        useProjectWorkforceQuery: () => ({ data: { config: { version: 1, workers: { "aria-vance": { default: true } } } } }),
+        useWorkspaceWorkforceQuery: () => ({
           data: {
             workspaceId: "ws_1",
             projectPath: USER_PROJECT_PATH,
             assigned: [
               {
-                engineer: makeEngineer({ slug: "aria-vance", name: USER_ENGINEER_NAME, guilds: [USER_GUILD_NAME] }),
+                worker: makeWorker({ slug: "aria-vance", name: USER_WORKER_NAME, teams: [USER_TEAM_NAME] }),
                 activeInstances: [],
               },
             ],
-            guilds: [],
+            teams: [],
           },
         }),
       },
@@ -1416,7 +1449,7 @@ test("all core UI surfaces and slash commands switch live across en, zh-CN, and 
         useTrackedNewWorkspaceProject: () => ({ hostId: null, projectId: null, mountToken: 0 }),
       },
     });
-    const ComposerPicker = createComposerEngineerPicker({
+    const ComposerPicker = createComposerWorkerPicker({
       workspaceLayout: () => ({
         get: () => ({
           focusedTabId: "tab_draft",
@@ -1425,13 +1458,13 @@ test("all core UI surfaces and slash commands switch live across en, zh-CN, and 
       }),
     });
     assertLiveSurfaceSwitch(
-      "ComposerEngineerPicker",
+      "ComposerWorkerPicker",
       () =>
         renderStaticTree({
           type: ComposerPicker,
           props: { host: { id: "h1" }, theme, layout: { compact: false, platform: "web" } },
         }),
-      [USER_ENGINEER_NAME, USER_ENGINEER_HANDLE],
+      [USER_WORKER_NAME, USER_WORKER_HANDLE],
     );
 
     // 13. Slash commands: user-authored goal stays verbatim, dynamic template messages & runtime errors switch live.
@@ -1444,26 +1477,26 @@ test("all core UI surfaces and slash commands switch live across en, zh-CN, and 
       },
       async rpc() {
         return {
-          engineers: [
-            makeEngineer({
+          workers: [
+            makeWorker({
               slug: "aria-vance",
-              name: USER_ENGINEER_NAME,
-              goal: USER_ENGINEER_GOAL,
-              guilds: [USER_GUILD_NAME],
+              name: USER_WORKER_NAME,
+              goal: USER_WORKER_GOAL,
+              teams: [USER_TEAM_NAME],
             }),
-            makeEngineer({ slug: "qa", name: "QA Lead", goal: "", guilds: [] }),
+            makeWorker({ slug: "qa", name: "QA Lead", goal: "", teams: [] }),
           ],
-          storageDir: "/tmp/engineers",
+          storageDir: "/tmp/workers",
         };
       },
     };
-    const disposeSlash = registerTeamSlashCommands(slashClient, { subscribe: () => () => {} });
+    const disposeSlash = registerFactorySlashCommands(slashClient, { subscribe: () => () => {} });
     await flushAsync();
     try {
       assert.equal(
         registered.get("aria-vance").description,
-        `${USER_ENGINEER_NAME} - ${USER_ENGINEER_GOAL}`,
-        "User-authored Engineer name and goal must remain untouched",
+        `${USER_WORKER_NAME} - ${USER_WORKER_GOAL}`,
+        "User-authored Worker name and goal must remain untouched",
       );
       assert.equal(isPluginMessage(registered.get("qa").description), true);
       assert.equal(isPluginMessage(registered.get("platform-ops").description), true);
@@ -1476,7 +1509,7 @@ test("all core UI surfaces and slash commands switch live across en, zh-CN, and 
       let enErr = "";
       await assert.rejects(
         () =>
-          registered.get("guild").onSubmit({
+          registered.get("team").onSubmit({
             workspace: { id: "ws_1" },
             workspaceLayout: { get: () => ({ tabs: [], focusedTabId: null }) },
             args: "",
@@ -1490,7 +1523,7 @@ test("all core UI surfaces and slash commands switch live across en, zh-CN, and 
       let zhErr = "";
       await assert.rejects(
         () =>
-          registered.get("guild").onSubmit({
+          registered.get("team").onSubmit({
             workspace: { id: "ws_1" },
             workspaceLayout: { get: () => ({ tabs: [], focusedTabId: null }) },
             args: "",
@@ -1502,7 +1535,7 @@ test("all core UI surfaces and slash commands switch live across en, zh-CN, and 
       );
       assert.notEqual(zhErr, enErr);
       assert.match(zhErr, CJK_RE);
-      assert.match(zhErr, /\/guild/);
+      assert.match(zhErr, /\/team/);
 
       await assert.rejects(
         () =>
@@ -1521,7 +1554,7 @@ test("all core UI surfaces and slash commands switch live across en, zh-CN, and 
   }
 });
 
-test("useTeamTranslation binds messages to useTranslation and updates memoized translator when locale changes", () => {
+test("useFactoryTranslation and translateWithI18n bind messages, update on locale changes, and fall back cleanly", () => {
   const i18n = createLocaleRuntime("en");
   let memoDeps = null;
   let memoValue = null;
@@ -1543,7 +1576,12 @@ test("useTeamTranslation binds messages to useTranslation and updates memoized t
   };
 
   try {
-    const { useTeamTranslation, messages: loadedMessages } = transpileAndLoad("client/i18n.ts", {
+    const {
+      useFactoryTranslation,
+      translateWithI18n: loadedTranslateWithI18n,
+      defaultEnglishT: loadedDefaultEnglishT,
+      messages: loadedMessages,
+    } = transpileAndLoad("client/i18n.ts", {
       react: reactWithRealUseMemo,
       "@getpaseo/plugin/client": {
         defineTranslations: () => messages,
@@ -1559,26 +1597,41 @@ test("useTeamTranslation binds messages to useTranslation and updates memoized t
       "./locales/zh-CN": { zhCN },
     });
 
-    const enHook = useTeamTranslation();
-    assert.equal(seenMessagesArg, loadedMessages, "useTeamTranslation must pass messages to useTranslation");
-    const enNav = enHook.t("nav.engineeringTeam");
-    const enCount1 = enHook.t("common.engineerCount", { count: 1 });
-    const enCount3 = enHook.t("common.engineerCount", { count: 3 });
+    const enHook = useFactoryTranslation();
+    assert.equal(seenMessagesArg, loadedMessages, "useFactoryTranslation must pass messages to useTranslation");
+    assert.equal(enHook.t("nav.factory"), "Factory");
+    const enWorkers = enHook.t("nav.workers");
+    assert.equal(enWorkers, "Workers");
+    const enCount1 = enHook.t("common.workerCount", { count: 1 });
+    const enCount3 = enHook.t("common.workerCount", { count: 3 });
+    assert.equal(enCount1, "1 Worker");
+    assert.equal(enCount3, "3 Workers");
     assert.notEqual(enCount1, enCount3);
 
     // Switching locale invalidates useMemo dependencies and produces live Simplified Chinese output.
     i18n.setLocale("zh-CN");
-    const zhHook = useTeamTranslation();
-    const zhNav = zhHook.t("nav.engineeringTeam");
-    assert.notEqual(zhNav, enNav);
-    assert.match(zhNav, CJK_RE);
-    assert.match(zhHook.t("common.engineerCount", { count: 2 }), /2/);
-    assert.match(zhHook.t("common.engineerCount", { count: 2 }), CJK_RE);
+    const zhHook = useFactoryTranslation();
+    assert.equal(zhHook.t("nav.factory"), "Factory");
+    const zhWorkers = zhHook.t("nav.workers");
+    assert.equal(zhWorkers, "专员");
+    assert.notEqual(zhWorkers, enWorkers);
+    assert.match(zhWorkers, CJK_RE);
+    assert.match(zhHook.t("common.workerCount", { count: 2 }), /2/);
+    assert.match(zhHook.t("common.workerCount", { count: 2 }), CJK_RE);
+
+    // translateWithI18n uses PluginI18n when provided and falls back to defaultEnglishT when undefined.
+    const liveT = loadedTranslateWithI18n(i18n.runtime);
+    assert.equal(liveT("nav.workers"), "专员");
+    const fallbackT = loadedTranslateWithI18n(undefined);
+    assert.equal(fallbackT, loadedDefaultEnglishT);
+    assert.equal(fallbackT("nav.workers"), "Workers");
+    assert.equal(fallbackT("common.workerCount", { count: 1 }), "1 Worker");
+    assert.equal(fallbackT("common.workerCount", { count: 2 }), "2 Workers");
 
     // Switching to an unsupported locale falls back cleanly to English.
     i18n.setLocale("de-DE");
-    const deHook = useTeamTranslation();
-    assert.equal(deHook.t("nav.engineeringTeam"), enNav);
+    const deHook = useFactoryTranslation();
+    assert.equal(deHook.t("nav.workers"), enWorkers);
   } finally {
     i18n.runtime.dispose();
   }

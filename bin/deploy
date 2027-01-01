@@ -27,7 +27,7 @@ fi
 cat <<EOF
 Verified $package@$version ($(git rev-parse --short HEAD))
 $next_step
-A stable tag push triggers npm publishing, then GitHub Actions creates the GitHub Release.
+./bin/release tags and pushes main, then publishes $package@$version directly to npm using ephemeral web auth (zero stored tokens).
 After publication, verify a fresh install:
   paseo plugin add npm:$package@$version
 For the first listing, submit npm:$package as Source at:

@@ -4,15 +4,15 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import test from "node:test";
 import {
-  createTeamSyncHub,
-  resolveEngineerModelSummary,
-  TEAM_DATA_ROOT,
-  TEAM_DREAM_SETTINGS_ROOT,
-  TEAM_DRIFT_ROOT,
-  TEAM_JOURNAL_ROOT,
-  TEAM_KNOWLEDGE_ROOT,
-  TEAM_QUERY_KEYS,
-  TEAM_ROLE_PREVIEW_ROOT,
+  createFactorySyncHub,
+  resolveWorkerModelSummary,
+  FACTORY_DATA_ROOT,
+  FACTORY_DREAM_SETTINGS_ROOT,
+  FACTORY_DRIFT_ROOT,
+  FACTORY_JOURNAL_ROOT,
+  FACTORY_KNOWLEDGE_ROOT,
+  FACTORY_QUERY_KEYS,
+  FACTORY_ROLE_PREVIEW_ROOT,
 } from "../client/host-data.ts";
 import { defaultEnglishT } from "../client/i18n.ts";
 import {
@@ -35,7 +35,7 @@ import {
   isProjectMemoryEnabled,
   isProjectSkillsEnabled,
 } from "../shared/types.ts";
-import { makeEngineer } from "./helpers/mock-paseo.mjs";
+import { makeWorker } from "./helpers/mock-paseo.mjs";
 
 const require = createRequire(import.meta.url);
 const ts = require("typescript");
@@ -192,8 +192,8 @@ test("every <ProviderIcon> across client/ and index.client.tsx passes an explici
   );
 });
 
-test("engineer-editor.tsx preserves 2.5x Job Description sizing, Success Criteria field ordering, TeamDialog wrapper, and removed hint guards", () => {
-  const { sf } = parseTsx("client/engineer-editor.tsx");
+test("worker-editor.tsx preserves 2.5x Job Description sizing, Success Criteria field ordering, FactoryDialog wrapper, and removed hint guards", () => {
+  const { sf } = parseTsx("client/worker-editor.tsx");
 
   const textInputsByField = new Map();
   let configSourceSelect = null;
@@ -216,14 +216,14 @@ test("engineer-editor.tsx preserves 2.5x Job Description sizing, Success Criteri
         const labelAttr = getJsxAttr(node, "label");
         const labelText = labelAttr?.initializer?.getText(sf) ?? "";
         if (
-          labelText.includes("engineerEditor.configSource") ||
+          labelText.includes("workerEditor.configSource") ||
           (labelAttr?.initializer &&
             ts.isStringLiteral(labelAttr.initializer) &&
             labelAttr.initializer.text === "Configuration source")
         ) {
           configSourceSelect = node;
         }
-      } else if (tag === "TeamDialog") {
+      } else if (tag === "FactoryDialog") {
         dialogTags.push(node);
       } else if (tag === "Modal") {
         modalTags.push(node);
@@ -277,8 +277,8 @@ test("engineer-editor.tsx preserves 2.5x Job Description sizing, Success Criteri
   );
 
   // Empty draft initialization and trimmed save payload.
-  const createEmptyFn = findFunctionDeclaration(sf, "createEmptyEngineer");
-  assert.ok(createEmptyFn, "Expected createEmptyEngineer()");
+  const createEmptyFn = findFunctionDeclaration(sf, "createEmptyWorker");
+  assert.ok(createEmptyFn, "Expected createEmptyWorker()");
   let initializesEmptySuccessCriteria = false;
   visit(createEmptyFn, (node) => {
     if (
@@ -292,10 +292,10 @@ test("engineer-editor.tsx preserves 2.5x Job Description sizing, Success Criteri
   });
   assert.equal(initializesEmptySuccessCriteria, true);
 
-  const editorFn = findFunctionDeclaration(sf, "EngineerEditorModal");
-  assert.ok(editorFn, "Expected EngineerEditorModal()");
+  const editorFn = findFunctionDeclaration(sf, "WorkerEditorModal");
+  assert.ok(editorFn, "Expected WorkerEditorModal()");
   const handleSaveFn = findFunctionDeclaration(editorFn, "handleSave");
-  assert.ok(handleSaveFn, "Expected handleSave() inside EngineerEditorModal");
+  assert.ok(handleSaveFn, "Expected handleSave() inside WorkerEditorModal");
   let savesTrimmedSuccessCriteria = false;
   visit(handleSaveFn, (node) => {
     if (
@@ -332,23 +332,23 @@ test("engineer-editor.tsx preserves 2.5x Job Description sizing, Success Criteri
     'Configuration source SettingsSelect must not pass a hint prop',
   );
 
-  // Uses TeamDialog instead of Modal and routes dismissal/confirmation cleanly.
-  assert.equal(dialogTags.length, 1, "EngineerEditorModal must render <TeamDialog>");
-  assert.equal(modalTags.length, 0, "EngineerEditorModal must not render <Modal>");
+  // Uses FactoryDialog instead of Modal and routes dismissal/confirmation cleanly.
+  assert.equal(dialogTags.length, 1, "WorkerEditorModal must render <FactoryDialog>");
+  assert.equal(modalTags.length, 0, "WorkerEditorModal must not render <Modal>");
   const editorDialogEl = dialogTags[0];
   assert.equal(
     getJsxAttr(editorDialogEl, "onRequestClose")?.initializer?.expression?.getText(sf) ?? null,
     "handleRequestClose",
-    "EngineerEditorModal <TeamDialog> must pass onRequestClose={handleRequestClose}",
+    "WorkerEditorModal <FactoryDialog> must pass onRequestClose={handleRequestClose}",
   );
   assert.equal(
     getJsxAttr(editorDialogEl, "suspended")?.initializer?.expression?.getText(sf) ?? null,
     "knowledgeOpen",
-    "EngineerEditorModal <TeamDialog> must pass suspended={knowledgeOpen}",
+    "WorkerEditorModal <FactoryDialog> must pass suspended={knowledgeOpen}",
   );
   assert.ok(
     getJsxAttr(editorDialogEl, "confirmation"),
-    "EngineerEditorModal <TeamDialog> must pass confirmation",
+    "WorkerEditorModal <FactoryDialog> must pass confirmation",
   );
   let footerCancelBtn = null;
   visit(editorFn, (node) => {
@@ -359,11 +359,11 @@ test("engineer-editor.tsx preserves 2.5x Job Description sizing, Success Criteri
       footerCancelBtn = node.openingElement;
     }
   });
-  assert.ok(footerCancelBtn, "EngineerEditorModal must render a footer Cancel <Pressable>");
+  assert.ok(footerCancelBtn, "WorkerEditorModal must render a footer Cancel <Pressable>");
   assert.equal(
     getJsxAttr(footerCancelBtn, "onPress")?.initializer?.expression?.getText(sf) ?? null,
     "handleRequestClose",
-    "EngineerEditorModal footer Cancel must call handleRequestClose",
+    "WorkerEditorModal footer Cancel must call handleRequestClose",
   );
 });
 
@@ -440,18 +440,18 @@ test("project-assignments.tsx omits removed default-switch copy, renders icon-on
     "Star toggle button must have accessibilityState",
   );
 
-  // Staged edits: mutators update local draft only; saveProjectTeam.mutateAsync runs solely in handleSave.
-  const handleToggleEngineer = findFunctionDeclaration(dialogFn, "handleToggleEngineer");
+  // Staged edits: mutators update local draft only; saveProjectWorkforce.mutateAsync runs solely in handleSave.
+  const handleToggleWorker = findFunctionDeclaration(dialogFn, "handleToggleWorker");
   const handleToggleDefault = findFunctionDeclaration(dialogFn, "handleToggleDefault");
   const handleAssignmentFlagChange = findFunctionDeclaration(dialogFn, "handleAssignmentFlagChange");
   const handleSave = findFunctionDeclaration(dialogFn, "handleSave");
   const handleRequestClose = findFunctionDeclaration(dialogFn, "handleRequestClose");
 
-  assert.ok(handleToggleEngineer && handleToggleDefault && handleAssignmentFlagChange);
+  assert.ok(handleToggleWorker && handleToggleDefault && handleAssignmentFlagChange);
   assert.ok(handleSave && handleRequestClose);
 
   for (const [name, fn] of [
-    ["handleToggleEngineer", handleToggleEngineer],
+    ["handleToggleWorker", handleToggleWorker],
     ["handleToggleDefault", handleToggleDefault],
     ["handleAssignmentFlagChange", handleAssignmentFlagChange],
   ]) {
@@ -461,7 +461,7 @@ test("project-assignments.tsx omits removed default-switch copy, renders icon-on
       if (ts.isCallExpression(node)) {
         const callee = node.expression.getText(sf);
         if (callee === "setDraftConfig") callsSetDraft = true;
-        if (callee === "saveProjectTeam.mutate" || callee === "saveProjectTeam.mutateAsync") {
+        if (callee === "saveProjectWorkforce.mutate" || callee === "saveProjectWorkforce.mutateAsync") {
           callsSave = true;
         }
       }
@@ -476,22 +476,22 @@ test("project-assignments.tsx omits removed default-switch copy, renders icon-on
     const callee = node.expression.getText(sf);
     assert.notEqual(
       callee,
-      "saveProjectTeam.mutate",
-      "ProjectAssignmentEditor must use explicit saveProjectTeam.mutateAsync inside handleSave only",
+      "saveProjectWorkforce.mutate",
+      "ProjectAssignmentEditor must use explicit saveProjectWorkforce.mutateAsync inside handleSave only",
     );
-    if (callee === "saveProjectTeam.mutateAsync") {
+    if (callee === "saveProjectWorkforce.mutateAsync") {
       const start = node.getStart(sf);
       const insideHandleSave =
         start >= handleSave.getStart(sf) && node.getEnd() <= handleSave.getEnd();
       assert.equal(
         insideHandleSave,
         true,
-        `saveProjectTeam.mutateAsync called outside handleSave at line ${getLine(sf, start)}`,
+        `saveProjectWorkforce.mutateAsync called outside handleSave at line ${getLine(sf, start)}`,
       );
       mutateAsyncInSave += 1;
     }
   });
-  assert.equal(mutateAsyncInSave, 1, "Expected exactly one saveProjectTeam.mutateAsync call in handleSave");
+  assert.equal(mutateAsyncInSave, 1, "Expected exactly one saveProjectWorkforce.mutateAsync call in handleSave");
 
   // Unsaved-changes guard on close.
   const closeBodyText = handleRequestClose.getText(sf);
@@ -508,7 +508,7 @@ test("project-assignments.tsx omits removed default-switch copy, renders icon-on
   const blockingExpr = varInits.get("hasBlockingFetchError") ?? "";
   const editingDisabledExpr = varInits.get("editingDisabled") ?? "";
   const isDirtyExpr = varInits.get("isDirty") ?? "";
-  assert.match(blockingExpr, /Boolean\(fetchError\)\s*&&\s*!projectTeamQuery\.data/);
+  assert.match(blockingExpr, /Boolean\(fetchError\)\s*&&\s*!projectWorkforceQuery\.data/);
   assert.match(editingDisabledExpr, /\bhasBlockingFetchError\b/);
   assert.equal(editingDisabledExpr.includes("Boolean(fetchError)"), false);
   assert.match(isDirtyExpr, /!hasBlockingFetchError\b/);
@@ -519,15 +519,15 @@ test("project-assignments.tsx omits removed default-switch copy, renders icon-on
     "isDirty must compare draftConfig against syncedConfig when parseError develops after local edits",
   );
 
-  // Inline editor (no TeamDialog): renders DiscardConfirmation inline and Back/Cancel call handleRequestClose.
-  let teamDialogEl = null;
+  // Inline editor (no FactoryDialog): renders DiscardConfirmation inline and Back/Cancel call handleRequestClose.
+  let factoryDialogEl = null;
   let discardConfirmationEl = null;
   let backButtonEl = null;
   let cancelButtonEl = null;
   visit(dialogFn, (node) => {
     if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
       const tag = getJsxTagName(node);
-      if (tag === "TeamDialog") teamDialogEl = node;
+      if (tag === "FactoryDialog") factoryDialogEl = node;
       else if (tag === "DiscardConfirmation") discardConfirmationEl = node;
       else if (tag === "Pressable") {
         const a11y = getJsxAttr(node, "accessibilityLabel");
@@ -550,7 +550,7 @@ test("project-assignments.tsx omits removed default-switch copy, renders icon-on
       cancelButtonEl = node.openingElement;
     }
   });
-  assert.equal(teamDialogEl, null, "ProjectAssignmentEditor must render inline without <TeamDialog>");
+  assert.equal(factoryDialogEl, null, "ProjectAssignmentEditor must render inline without <FactoryDialog>");
   assert.ok(discardConfirmationEl, "ProjectAssignmentEditor must render inline <DiscardConfirmation>");
   assert.equal(
     getJsxAttr(backButtonEl, "onPress")?.initializer?.expression?.getText(sf) ?? null,
@@ -564,17 +564,17 @@ test("project-assignments.tsx omits removed default-switch copy, renders icon-on
   );
 });
 
-test("all project deep-link launchers pass requestId alongside projectPath and TeamScreen reacts to params.requestId", () => {
+test("all project deep-link launchers pass requestId alongside projectPath and FactoryScreen reacts to params.requestId", () => {
   const launcherExpectations = [
-    ["client/team-workspace-panel.tsx", 1],
-    ["client/workspace-header-team.tsx", 1],
-    ["client/team-composer-pill.tsx", 1],
+    ["client/factory-workspace-panel.tsx", 1],
+    ["client/workspace-header-factory.tsx", 1],
+    ["client/workforce-composer-pill.tsx", 1],
   ];
 
-  // Verify TeamWorkspacePanel routes deep-links through openProjectSettings().
-  const { sf: panelSf } = parseTsx("client/team-workspace-panel.tsx");
+  // Verify FactoryWorkspacePanel routes deep-links through openProjectSettings().
+  const { sf: panelSf } = parseTsx("client/factory-workspace-panel.tsx");
   const openProjectSettingsFn = findFunctionDeclaration(panelSf, "openProjectSettings");
-  assert.ok(openProjectSettingsFn, "Expected openProjectSettings() in client/team-workspace-panel.tsx");
+  assert.ok(openProjectSettingsFn, "Expected openProjectSettings() in client/factory-workspace-panel.tsx");
   assert.match(openProjectSettingsFn.getText(panelSf), /\bopenScreen\(/);
 
   for (const [relPath, expectedCount] of launcherExpectations) {
@@ -588,7 +588,7 @@ test("all project deep-link launchers pass requestId alongside projectPath and T
       const arg = node.arguments[0];
       if (!arg || !ts.isObjectLiteralExpression(arg)) return;
       const screenIdExpr = getObjectProp(arg, "screenId");
-      if (!screenIdExpr || !ts.isStringLiteral(screenIdExpr) || screenIdExpr.text !== "engineering-team") {
+      if (!screenIdExpr || !ts.isStringLiteral(screenIdExpr) || screenIdExpr.text !== "factory") {
         return;
       }
 
@@ -616,12 +616,12 @@ test("all project deep-link launchers pass requestId alongside projectPath and T
     assert.equal(
       foundCalls,
       expectedCount,
-      `Expected ${expectedCount} engineering-team openScreen call(s) in ${relPath}, found ${foundCalls}`,
+      `Expected ${expectedCount} factory openScreen call(s) in ${relPath}, found ${foundCalls}`,
     );
   }
 
-  // TeamScreen effect watching deep-link params must include params.requestId in dependencies.
-  const { sf: screenSf } = parseTsx("client/team-screen.tsx");
+  // FactoryScreen effect watching deep-link params must include params.requestId in dependencies.
+  const { sf: screenSf } = parseTsx("client/factory-screen.tsx");
   let foundEffect = false;
   visit(screenSf, (node) => {
     if (
@@ -635,17 +635,17 @@ test("all project deep-link launchers pass requestId alongside projectPath and T
       if (bodyText.includes("params.projectPath") && bodyText.includes("setSelectedProjectPath")) {
         foundEffect = true;
         assert.match(bodyText, /\bsetEditorOpen\(false\)/);
-        assert.match(bodyText, /\bsetMenuEngineerSlug\(null\)/);
+        assert.match(bodyText, /\bsetMenuWorkerSlug\(null\)/);
         assert.match(bodyText, /\bsetDeleteCandidateSlug\(null\)/);
         const deps = node.arguments[1].elements.map((el) => el.getText(screenSf));
         assert.ok(
           deps.includes("params.requestId"),
-          `TeamScreen deep-link useEffect must depend on params.requestId, got [${deps.join(", ")}]`,
+          `FactoryScreen deep-link useEffect must depend on params.requestId, got [${deps.join(", ")}]`,
         );
       }
     }
   });
-  assert.equal(foundEffect, true, "Expected TeamScreen deep-link useEffect");
+  assert.equal(foundEffect, true, "Expected FactoryScreen deep-link useEffect");
 
   // Background scrollWrapper must be hidden from assistive tech when a wide overlay is open.
   let foundScrollWrapper = false;
@@ -677,11 +677,11 @@ test("all project deep-link launchers pass requestId alongside projectPath and T
       }
     }
   });
-  assert.equal(foundScrollWrapper, true, "Expected <View style={styles.scrollWrapper}> in TeamScreen");
+  assert.equal(foundScrollWrapper, true, "Expected <View style={styles.scrollWrapper}> in FactoryScreen");
 });
 
-test("shouldUseWideTeamDialog returns true only for non-compact web hosts (real transpiled module)", () => {
-  const { source, sf } = parseTsx("client/team-dialog.tsx");
+test("shouldUseWideFactoryDialog returns true only for non-compact web hosts (real transpiled module)", () => {
+  const { source, sf } = parseTsx("client/factory-dialog.tsx");
   const { outputText } = ts.transpileModule(source, {
     compilerOptions: {
       module: ts.ModuleKind.CommonJS,
@@ -713,7 +713,7 @@ test("shouldUseWideTeamDialog returns true only for non-compact web hosts (real 
     },
     "./i18n": {
       defaultEnglishT,
-      useTeamTranslation: () => ({ locale: "en", t: defaultEnglishT }),
+      useFactoryTranslation: () => ({ locale: "en", t: defaultEnglishT }),
     },
   };
 
@@ -722,32 +722,32 @@ test("shouldUseWideTeamDialog returns true only for non-compact web hosts (real 
   loader(
     (spec) => {
       if (spec in stubs) return stubs[spec];
-      throw new Error(`Unexpected import in client/team-dialog.tsx: ${spec}`);
+      throw new Error(`Unexpected import in client/factory-dialog.tsx: ${spec}`);
     },
     mod.exports,
     mod,
   );
 
-  const { shouldUseWideTeamDialog } = mod.exports;
-  assert.equal(typeof shouldUseWideTeamDialog, "function");
+  const { shouldUseWideFactoryDialog } = mod.exports;
+  assert.equal(typeof shouldUseWideFactoryDialog, "function");
 
-  assert.equal(shouldUseWideTeamDialog(false, "web"), true);
-  assert.equal(shouldUseWideTeamDialog(true, "web"), false);
-  assert.equal(shouldUseWideTeamDialog(false, "ios"), false);
-  assert.equal(shouldUseWideTeamDialog(false, "android"), false);
-  assert.equal(shouldUseWideTeamDialog(true, "ios"), false);
-  assert.equal(shouldUseWideTeamDialog(true, "android"), false);
+  assert.equal(shouldUseWideFactoryDialog(false, "web"), true);
+  assert.equal(shouldUseWideFactoryDialog(true, "web"), false);
+  assert.equal(shouldUseWideFactoryDialog(false, "ios"), false);
+  assert.equal(shouldUseWideFactoryDialog(false, "android"), false);
+  assert.equal(shouldUseWideFactoryDialog(true, "ios"), false);
+  assert.equal(shouldUseWideFactoryDialog(true, "android"), false);
 
-  // Structural checks on TeamDialog: default maxWidth = 1040, open && !suspended guard, Escape -> onRequestClose.
-  const dialogFn = findFunctionDeclaration(sf, "TeamDialog");
-  assert.ok(dialogFn, "Expected TeamDialog()");
+  // Structural checks on FactoryDialog: default maxWidth = 1040, open && !suspended guard, Escape -> onRequestClose.
+  const dialogFn = findFunctionDeclaration(sf, "FactoryDialog");
+  assert.ok(dialogFn, "Expected FactoryDialog()");
   const param0 = dialogFn.parameters[0];
   assert.ok(param0 && ts.isObjectBindingPattern(param0.name));
   const maxWidthBinding = param0.name.elements.find((el) => el.name.getText(sf) === "maxWidth");
   assert.equal(
     maxWidthBinding?.initializer ? getNumericLiteral(maxWidthBinding.initializer) : null,
     1040,
-    "TeamDialog default maxWidth must be 1040",
+    "FactoryDialog default maxWidth must be 1040",
   );
 
   let hasVisibleGuard = false;
@@ -761,10 +761,10 @@ test("shouldUseWideTeamDialog returns true only for non-compact web hosts (real 
       hasVisibleGuard = true;
     }
   });
-  assert.equal(hasVisibleGuard, true, "TeamDialog must compute visible = open && !suspended");
+  assert.equal(hasVisibleGuard, true, "FactoryDialog must compute visible = open && !suspended");
 
   const handleKeyDown = findFunctionDeclaration(dialogFn, "handleKeyDown");
-  assert.ok(handleKeyDown, "TeamDialog must define handleKeyDown");
+  assert.ok(handleKeyDown, "FactoryDialog must define handleKeyDown");
   const keyText = handleKeyDown.getText(sf);
   assert.match(keyText, /"Escape"/);
   assert.match(keyText, /\bonRequestClose\(\)/);
@@ -825,7 +825,7 @@ test("shouldUseWideTeamDialog returns true only for non-compact web hosts (real 
       modalContentEl = node;
     }
   });
-  assert.ok(modalContentEl, "Expected <Modal.Content> in TeamDialog");
+  assert.ok(modalContentEl, "Expected <Modal.Content> in FactoryDialog");
   assert.match(
     getJsxAttr(modalContentEl, "key")?.getText(sf) ?? "",
     /isConfirming\s*\?\s*"confirm"\s*:\s*"content"/,
@@ -846,17 +846,17 @@ test("shouldUseWideTeamDialog returns true only for non-compact web hosts (real 
       const deps = node.arguments[1].elements.map((el) => el.getText(sf));
       assert.ok(
         deps.includes("isConfirming"),
-        `TeamDialog focus useEffect must include isConfirming, got [${deps.join(", ")}]`,
+        `FactoryDialog focus useEffect must include isConfirming, got [${deps.join(", ")}]`,
       );
     }
   });
-  assert.equal(foundFocusEffect, true, "Expected dialogRef focus useEffect in TeamDialog");
+  assert.equal(foundFocusEffect, true, "Expected dialogRef focus useEffect in FactoryDialog");
 });
 
-test("host-data.ts sync hub invalidates projectSummaries on project/sync events and resolveEngineerModelSummary formats modes cleanly", () => {
+test("host-data.ts sync hub invalidates projectSummaries on project/sync events and resolveWorkerModelSummary formats modes cleanly", () => {
   assert.deepEqual(
-    TEAM_QUERY_KEYS.projectSummaries.slice(0, TEAM_DATA_ROOT.length),
-    TEAM_DATA_ROOT,
+    FACTORY_QUERY_KEYS.projectSummaries.slice(0, FACTORY_DATA_ROOT.length),
+    FACTORY_DATA_ROOT,
   );
 
   let capturedListener = null;
@@ -881,76 +881,76 @@ test("host-data.ts sync hub invalidates projectSummaries on project/sync events 
     },
   };
 
-  const hub = createTeamSyncHub(mockClient);
+  const hub = createFactorySyncHub(mockClient);
   const detach = hub.attachQueryClient(mockQueryClient);
 
   try {
-    assert.ok(capturedListener, "Expected sync hub to subscribe to teamChangedSubscription");
+    assert.ok(capturedListener, "Expected sync hub to subscribe to factoryChangedSubscription");
 
     invalidated.length = 0;
     capturedListener({ reason: "project", timestamp: 1 });
     assert.deepEqual(invalidated, [
-      TEAM_QUERY_KEYS.projectTeams,
-      TEAM_QUERY_KEYS.projectSummaries,
-      TEAM_QUERY_KEYS.workspaceTeams,
-      TEAM_KNOWLEDGE_ROOT,
-      TEAM_DRIFT_ROOT,
-      TEAM_ROLE_PREVIEW_ROOT,
+      FACTORY_QUERY_KEYS.projectWorkforces,
+      FACTORY_QUERY_KEYS.projectSummaries,
+      FACTORY_QUERY_KEYS.workspaceWorkforces,
+      FACTORY_KNOWLEDGE_ROOT,
+      FACTORY_DRIFT_ROOT,
+      FACTORY_ROLE_PREVIEW_ROOT,
     ]);
 
     invalidated.length = 0;
-    capturedListener({ reason: "engineers", timestamp: 2 });
+    capturedListener({ reason: "workers", timestamp: 2 });
     assert.deepEqual(invalidated, [
-      TEAM_QUERY_KEYS.engineers,
-      TEAM_QUERY_KEYS.workspaceTeams,
-      TEAM_KNOWLEDGE_ROOT,
-      TEAM_DRIFT_ROOT,
-      TEAM_ROLE_PREVIEW_ROOT,
+      FACTORY_QUERY_KEYS.workers,
+      FACTORY_QUERY_KEYS.workspaceWorkforces,
+      FACTORY_KNOWLEDGE_ROOT,
+      FACTORY_DRIFT_ROOT,
+      FACTORY_ROLE_PREVIEW_ROOT,
     ]);
 
     invalidated.length = 0;
     capturedListener({ reason: "agent_lifecycle", workspaceId: "ws_1", timestamp: 3 });
     assert.deepEqual(invalidated, [
-      TEAM_QUERY_KEYS.workspaceTeam("ws_1"),
-      TEAM_DRIFT_ROOT,
+      FACTORY_QUERY_KEYS.workspaceWorkforce("ws_1"),
+      FACTORY_DRIFT_ROOT,
     ]);
 
     invalidated.length = 0;
     capturedListener({ reason: "agent_lifecycle", timestamp: 4 });
     assert.deepEqual(invalidated, [
-      TEAM_QUERY_KEYS.workspaceTeams,
-      TEAM_DRIFT_ROOT,
+      FACTORY_QUERY_KEYS.workspaceWorkforces,
+      FACTORY_DRIFT_ROOT,
     ]);
 
     invalidated.length = 0;
     capturedListener({ reason: "knowledge", timestamp: 5 });
     assert.deepEqual(invalidated, [
-      TEAM_KNOWLEDGE_ROOT,
-      TEAM_JOURNAL_ROOT,
-      TEAM_DRIFT_ROOT,
-      TEAM_ROLE_PREVIEW_ROOT,
+      FACTORY_KNOWLEDGE_ROOT,
+      FACTORY_JOURNAL_ROOT,
+      FACTORY_DRIFT_ROOT,
+      FACTORY_ROLE_PREVIEW_ROOT,
     ]);
 
     invalidated.length = 0;
     capturedListener({ reason: "dream", timestamp: 6 });
     assert.deepEqual(invalidated, [
-      TEAM_KNOWLEDGE_ROOT,
-      TEAM_JOURNAL_ROOT,
-      TEAM_DRIFT_ROOT,
-      TEAM_ROLE_PREVIEW_ROOT,
+      FACTORY_KNOWLEDGE_ROOT,
+      FACTORY_JOURNAL_ROOT,
+      FACTORY_DRIFT_ROOT,
+      FACTORY_ROLE_PREVIEW_ROOT,
     ]);
 
     invalidated.length = 0;
     capturedListener({ reason: "settings", timestamp: 7 });
     assert.deepEqual(invalidated, [
-      TEAM_DREAM_SETTINGS_ROOT,
-      TEAM_KNOWLEDGE_ROOT,
-      TEAM_DRIFT_ROOT,
+      FACTORY_DREAM_SETTINGS_ROOT,
+      FACTORY_KNOWLEDGE_ROOT,
+      FACTORY_DRIFT_ROOT,
     ]);
 
     invalidated.length = 0;
     capturedListener({ reason: "sync", timestamp: 8 });
-    assert.deepEqual(invalidated, [TEAM_DATA_ROOT]);
+    assert.deepEqual(invalidated, [FACTORY_DATA_ROOT]);
   } finally {
     detach();
     hub.dispose();
@@ -958,17 +958,17 @@ test("host-data.ts sync hub invalidates projectSummaries on project/sync events 
   assert.equal(unsubscribed, true);
 
   // hostId-scoped catalog query keys include the hostId segment
-  assert.ok(TEAM_QUERY_KEYS.projects("h1").includes("h1"));
-  assert.ok(TEAM_QUERY_KEYS.agentProfiles("h1").includes("h1"));
-  assert.ok(TEAM_QUERY_KEYS.providers("h1").includes("h1"));
-  assert.ok(TEAM_QUERY_KEYS.providerModels("codex", "/repo", "h1").includes("h1"));
-  assert.ok(TEAM_QUERY_KEYS.providerModes("codex", "/repo", "h1").includes("h1"));
-  assert.ok(TEAM_QUERY_KEYS.providerControls("codex", "m", "", "", "{}", "/repo", "h1").includes("h1"));
+  assert.ok(FACTORY_QUERY_KEYS.projects("h1").includes("h1"));
+  assert.ok(FACTORY_QUERY_KEYS.agentProfiles("h1").includes("h1"));
+  assert.ok(FACTORY_QUERY_KEYS.providers("h1").includes("h1"));
+  assert.ok(FACTORY_QUERY_KEYS.providerModels("codex", "/repo", "h1").includes("h1"));
+  assert.ok(FACTORY_QUERY_KEYS.providerModes("codex", "/repo", "h1").includes("h1"));
+  assert.ok(FACTORY_QUERY_KEYS.providerControls("codex", "m", "", "", "{}", "/repo", "h1").includes("h1"));
 
-  // resolveEngineerModelSummary across custom & profile modes.
+  // resolveWorkerModelSummary across custom & profile modes.
   assert.deepEqual(
-    resolveEngineerModelSummary(
-      makeEngineer({
+    resolveWorkerModelSummary(
+      makeWorker({
         modelConfigMode: "custom",
         provider: "codex",
         model: "gpt-5.4",
@@ -980,13 +980,13 @@ test("host-data.ts sync hub invalidates projectSummaries on project/sync events 
   );
 
   assert.deepEqual(
-    resolveEngineerModelSummary(makeEngineer({ modelConfigMode: "custom", provider: "  " })),
+    resolveWorkerModelSummary(makeWorker({ modelConfigMode: "custom", provider: "  " })),
     { provider: "", label: "Default provider" },
   );
 
   assert.deepEqual(
-    resolveEngineerModelSummary(
-      makeEngineer({
+    resolveWorkerModelSummary(
+      makeWorker({
         modelConfigMode: "profile",
         agentProfileId: "prof_1",
         provider: "",
@@ -1006,8 +1006,8 @@ test("host-data.ts sync hub invalidates projectSummaries on project/sync events 
   );
 
   assert.deepEqual(
-    resolveEngineerModelSummary(
-      makeEngineer({
+    resolveWorkerModelSummary(
+      makeWorker({
         modelConfigMode: "profile",
         agentProfileId: "prof_missing",
         provider: "codex",
@@ -1018,8 +1018,8 @@ test("host-data.ts sync hub invalidates projectSummaries on project/sync events 
   );
 
   assert.deepEqual(
-    resolveEngineerModelSummary(
-      makeEngineer({ modelConfigMode: "profile", agentProfileId: "" }),
+    resolveWorkerModelSummary(
+      makeWorker({ modelConfigMode: "profile", agentProfileId: "" }),
       [],
     ),
     { provider: "", label: "Profile not selected" },
@@ -1034,19 +1034,19 @@ test("knowledge-data.ts helpers normalize targets, format labels/bytes, build qu
   const projTarget = normalizeKnowledgeTarget({
     scope: "project",
     projectPath: " /repo/app/// ",
-    engineerSlug: " fe ",
+    workerSlug: " fe ",
   });
   assert.deepEqual(projTarget, {
     scope: "project",
     projectPath: "/repo/app",
-    engineerSlug: "fe",
+    workerSlug: "fe",
   });
   assert.deepEqual(knowledgeTargetKeyParts(projTarget), ["project", "/repo/app", "fe"]);
   assert.equal(knowledgeTargetSignature("host1", projTarget), "host1:project::/repo/app::fe");
   assert.equal(knowledgeTargetSignature("host1", null), "host1:none");
 
-  const globalTarget = normalizeKnowledgeTarget({ scope: "global", engineerSlug: " be " });
-  assert.deepEqual(globalTarget, { scope: "global", engineerSlug: "be" });
+  const globalTarget = normalizeKnowledgeTarget({ scope: "global", workerSlug: " be " });
+  assert.deepEqual(globalTarget, { scope: "global", workerSlug: "be" });
   assert.deepEqual(knowledgeTargetKeyParts(globalTarget), ["global", "be"]);
 
   assert.equal(knowledgeFileKey({ kind: "memory" }), "memory");
@@ -1099,19 +1099,19 @@ test("knowledge-data.ts helpers normalize targets, format labels/bytes, build qu
 
   assert.deepEqual(
     KNOWLEDGE_QUERY_KEYS.list("h1", projTarget),
-    [...TEAM_KNOWLEDGE_ROOT, "h1", "project", "/repo/app", "fe", "list"],
+    [...FACTORY_KNOWLEDGE_ROOT, "h1", "project", "/repo/app", "fe", "list"],
   );
   assert.deepEqual(
     KNOWLEDGE_QUERY_KEYS.journalEntry("h1", globalTarget, "e1"),
-    [...TEAM_JOURNAL_ROOT, "h1", "global", "be", "entry", "e1"],
+    [...FACTORY_JOURNAL_ROOT, "h1", "global", "be", "entry", "e1"],
   );
   assert.deepEqual(
     KNOWLEDGE_QUERY_KEYS.dreamSettings("h1"),
-    [...TEAM_DREAM_SETTINGS_ROOT, "h1"],
+    [...FACTORY_DREAM_SETTINGS_ROOT, "h1"],
   );
   assert.deepEqual(
     KNOWLEDGE_QUERY_KEYS.contextDrift("h1", "ws1", "a1"),
-    [...TEAM_DRIFT_ROOT, "h1", "ws1", "a1"],
+    [...FACTORY_DRIFT_ROOT, "h1", "ws1", "a1"],
   );
 });
 
@@ -1142,7 +1142,7 @@ test("journal-view.tsx diff and formatting helpers work cleanly (real transpiled
     "../shared/rpc": { journalListRpc: {} },
     "./i18n": {
       defaultEnglishT,
-      useTeamTranslation: () => ({ locale: "en", t: defaultEnglishT }),
+      useFactoryTranslation: () => ({ locale: "en", t: defaultEnglishT }),
     },
     "./knowledge-data": {
       formatKnowledgeFileLabel,
@@ -1154,7 +1154,7 @@ test("journal-view.tsx diff and formatting helpers work cleanly (real transpiled
       useJournalList: () => ({}),
       useJournalUndo: () => ({}),
     },
-    "./team-ui": { MONOSPACE_FONT: "monospace" },
+    "./factory-ui": { MONOSPACE_FONT: "monospace" },
   };
 
   const mod = { exports: {} };
@@ -1219,7 +1219,7 @@ test("project-assignments.tsx preserves memory/mute/skills flags across cloning,
   });
 
   const stubs = {
-    react: { createElement: () => null, useEffect: () => {}, useMemo: (fn) => fn(), useRef: (v) => ({ current: v }), useState: (v) => [v, () => {}] },
+    react: { createElement: () => null, memo: (c) => c, useEffect: () => {}, useMemo: (fn) => fn(), useRef: (v) => ({ current: v }), useState: (v) => [v, () => {}] },
     "react-native": {
       ActivityIndicator: "ActivityIndicator",
       Platform: { select: (obj) => obj.default ?? obj.ios },
@@ -1232,14 +1232,14 @@ test("project-assignments.tsx preserves memory/mute/skills flags across cloning,
     "@getpaseo/plugin/client": { useProjects: () => [] },
     "@getpaseo/plugin/client/ui": { Icon: "Icon", ProjectIcon: "ProjectIcon", ProviderIcon: "ProviderIcon", ScrollView: "ScrollView", SettingsCard: "SettingsCard", SettingsSection: "SettingsSection", SettingsSwitch: "SettingsSwitch", TextInput: "TextInput", useToast: () => ({}) },
     "../shared/types": { isGlobalMemoryIncluded, isProjectMemoryEnabled, isProjectSkillsEnabled },
-    "./host-data": { getErrorMessage, resolveEngineerModelSummary, useAgentProfiles: () => ({}), useEngineersList: () => ({}), useProjectsList: () => ({}), useProjectSummaries: () => ({}), useProjectTeam: () => ({}), useSaveProjectTeam: () => ({}) },
+    "./host-data": { getErrorMessage, resolveWorkerModelSummary, useAgentProfiles: () => ({}), useWorkersQuery: () => ({}), useProjectsList: () => ({}), useProjectSummaries: () => ({}), useProjectWorkforceQuery: () => ({}), useSaveProjectWorkforce: () => ({}) },
     "./i18n": {
       defaultEnglishT,
-      useTeamTranslation: () => ({ locale: "en", t: defaultEnglishT }),
+      useFactoryTranslation: () => ({ locale: "en", t: defaultEnglishT }),
     },
     "./knowledge-manager": { KnowledgeManagerDialog: "KnowledgeManagerDialog" },
-    "./team-dialog": { DiscardConfirmation: "DiscardConfirmation", TeamDialog: "TeamDialog" },
-    "./team-ui": { CollapsibleSectionHeader: "CollapsibleSectionHeader", GuildTagBadge: "GuildTagBadge", TeamErrorBanner: "TeamErrorBanner", TeamLoadingBox: "TeamLoadingBox" },
+    "./factory-dialog": { DiscardConfirmation: "DiscardConfirmation", FactoryDialog: "FactoryDialog" },
+    "./factory-ui": { CollapsibleSectionHeader: "CollapsibleSectionHeader", FactoryButton: "FactoryButton", FactoryEmptyCard: "FactoryEmptyCard", FactoryErrorBanner: "FactoryErrorBanner", FactoryLoadingBox: "FactoryLoadingBox", PillBadge: "PillBadge", SearchToolbar: "SearchToolbar", TeamTagBadge: "TeamTagBadge" },
   };
 
   const mod = { exports: {} };
@@ -1265,17 +1265,17 @@ test("project-assignments.tsx preserves memory/mute/skills flags across cloning,
   assert.equal(cloned.muteGlobalMemory, false);
   assert.equal(cloned.projectSkillsEnabled, false);
 
-  const cfgA = __test_cloneProjectConfig({ version: 1, engineers: { fe: original } });
-  const cfgB = __test_cloneProjectConfig({ version: 1, engineers: { fe: { ...original } } });
+  const cfgA = __test_cloneProjectConfig({ version: 1, workers: { fe: original } });
+  const cfgB = __test_cloneProjectConfig({ version: 1, workers: { fe: { ...original } } });
   assert.equal(__test_configsEqual(cfgA, cfgB), true);
-  cfgB.engineers.fe.projectMemoryEnabled = false;
+  cfgB.workers.fe.projectMemoryEnabled = false;
   assert.equal(__test_configsEqual(cfgA, cfgB), false);
 
   // Omitted flags compare equal to explicit default-ON values
-  const omittedCfg = { version: 1, engineers: { fe: {} } };
+  const omittedCfg = { version: 1, workers: { fe: {} } };
   const explicitOnCfg = {
     version: 1,
-    engineers: {
+    workers: {
       fe: {
         projectMemoryEnabled: true,
         muteGlobalMemory: false,
@@ -1287,14 +1287,14 @@ test("project-assignments.tsx preserves memory/mute/skills flags across cloning,
   assert.equal(
     __test_configsEqual(omittedCfg, {
       version: 1,
-      engineers: { fe: { muteGlobalMemory: true } },
+      workers: { fe: { muteGlobalMemory: true } },
     }),
     false,
   );
   assert.equal(
     __test_configsEqual(omittedCfg, {
       version: 1,
-      engineers: { fe: { projectSkillsEnabled: false } },
+      workers: { fe: { projectSkillsEnabled: false } },
     }),
     false,
   );
@@ -1308,18 +1308,18 @@ test("project-assignments.tsx preserves memory/mute/skills flags across cloning,
     const body = fn.getText(sf);
     assert.match(body, /\bcloneAssignment\(/, `${fnName} must cloneAssignment to preserve sibling flags`);
     assert.match(body, /\bsetDraftConfig\(/, `${fnName} must stage via setDraftConfig`);
-    assert.doesNotMatch(body, /saveProjectTeam/, `${fnName} must not save immediately`);
+    assert.doesNotMatch(body, /saveProjectWorkforce/, `${fnName} must not save immediately`);
   }
 });
 
-test("engineer-editor, knowledge-manager, dream-settings, and context-drift-notice uphold UI invariants", () => {
-  // engineer-editor.tsx: global switches, draft spread on save, KnowledgeManagerDialog
-  const { sf: editorSf } = parseTsx("client/engineer-editor.tsx");
+test("worker-editor, knowledge-manager, dream-settings, and context-drift-notice uphold UI invariants", () => {
+  // worker-editor.tsx: global switches, draft spread on save, KnowledgeManagerDialog
+  const { sf: editorSf } = parseTsx("client/worker-editor.tsx");
   const editorText = editorSf.getText(editorSf);
   assert.match(editorText, /globalMemoryEnabled/);
   assert.match(editorText, /globalSkillsEnabled/);
   assert.match(editorText, /<KnowledgeManagerDialog\b/);
-  const editorFn = findFunctionDeclaration(editorSf, "EngineerEditorModal");
+  const editorFn = findFunctionDeclaration(editorSf, "WorkerEditorModal");
   const saveFn = findFunctionDeclaration(editorFn, "handleSave");
   assert.match(saveFn.getText(editorSf), /\.\.\.draft\b/);
 
@@ -1346,7 +1346,7 @@ test("engineer-editor, knowledge-manager, dream-settings, and context-drift-noti
   // context-drift-notice.tsx & index.client.tsx
   const { sf: driftSf } = parseTsx("client/context-drift-notice.tsx");
   const driftText = driftSf.getText(driftSf);
-  assert.match(driftText, /!hasEngineer\s*\|\|\s*!driftQuery\.data\?\.stale\s*\|\|\s*!engineerSlug/);
+  assert.match(driftText, /!hasWorker\s*\|\|\s*!driftQuery\.data\?\.stale\s*\|\|\s*!workerSlug/);
   assert.match(driftText, /forceNew:\s*true/);
 
   const { sf: indexSf } = parseTsx("index.client.tsx");
@@ -1372,13 +1372,13 @@ test("engineer-editor, knowledge-manager, dream-settings, and context-drift-noti
   );
   assert.equal(
     getObjectProp(settingsScreenRegistration, "icon")?.getText(indexSf),
-    '"Users"',
-    'addSettingsScreen icon must be "Users"',
+    '"Factory"',
+    'addSettingsScreen icon must be "Factory"',
   );
   assert.equal(
     getObjectProp(settingsScreenRegistration, "Component")?.getText(indexSf),
-    "createEngineeringTeamSettingsScreen(client)",
-    "addSettingsScreen Component must use createEngineeringTeamSettingsScreen(client)",
+    "createFactorySettingsScreen(client)",
+    "addSettingsScreen Component must use createFactorySettingsScreen(client)",
   );
 });
 

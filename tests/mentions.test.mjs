@@ -10,27 +10,27 @@ import {
   ATTRIBUTED_MESSAGE_PREFIX,
   INLINE_CONTEXT_PREFIX,
   INLINE_CONTEXT_SUFFIX,
-  buildTeamRosterPrompt,
+  buildWorkforceRosterPrompt,
   stripInlineContextBlocks,
 } from "../server/prompts.ts";
-import { saveEngineer, writeProjectTeam } from "../server/storage.ts";
+import { saveWorker, writeProjectWorkforce } from "../server/storage.ts";
 import {
   createDeferred,
   createMockPaseo,
   createTempEnv,
   makeAgent,
-  makeEngineer,
   makeHookAgent,
+  makeWorker,
   makeWorkspace,
 } from "./helpers/mock-paseo.mjs";
 
 const userTurnEntry = (turnId, text) => ({ turnId, item: { type: "user_message", text } });
 
-const agentFor = (eng, id, extra = {}) => ({
+const agentFor = (worker, id, extra = {}) => ({
   id,
-  engineerSlug: eng.slug,
-  engineerName: eng.name,
-  engineerGuilds: eng.guilds,
+  workerSlug: worker.slug,
+  workerName: worker.name,
+  workerTeams: worker.teams,
   ...extra,
 });
 
@@ -56,7 +56,7 @@ function assertRouted(mock, { agentIds, slugs, match, notMatch, label = "" }) {
   if (slugs) {
     const data = RoutingTimelineDataSchema.parse(mock.calls.timelineAppend[0].entry.data);
     assert.deepEqual(
-      data.deliveries.map((d) => d.engineerSlug).sort(),
+      data.deliveries.map((d) => d.workerSlug).sort(),
       [...slugs].sort(),
       label,
     );
@@ -64,17 +64,17 @@ function assertRouted(mock, { agentIds, slugs, match, notMatch, label = "" }) {
 }
 
 async function withFixture(
-  { wsId = "ws_m", engineers, agents = [], caller: callerOverrides = {} },
+  { wsId = "ws_m", workers, agents = [], caller: callerOverrides = {} },
   fn,
 ) {
-  const env = await createTempEnv("paseo-engineers-mentions-");
+  const env = await createTempEnv("paseo-factory-mentions-");
   try {
     const assignments = {};
-    for (const eng of engineers) {
-      await saveEngineer(eng);
-      assignments[eng.slug] = {};
+    for (const worker of workers) {
+      await saveWorker(worker);
+      assignments[worker.slug] = {};
     }
-    await writeProjectTeam(env.projectDir, { version: 1, engineers: assignments });
+    await writeProjectWorkforce(env.projectDir, { version: 1, workers: assignments });
 
     const ws = makeWorkspace({ id: wsId, projectRootPath: env.projectDir });
     const builtAgents = agents.map((a) => makeAgent({ workspaceId: wsId, ...a }));
@@ -101,16 +101,16 @@ async function withFixture(
   }
 }
 
-const FE = makeEngineer({ slug: "frontenddev", name: "FrontendDev", guilds: ["UX"] });
-const DES = makeEngineer({ slug: "designer", name: "Designer", guilds: ["UX"] });
-const QA = makeEngineer({ slug: "qa", name: "QA", guilds: ["Quality"] });
+const FE = makeWorker({ slug: "frontenddev", name: "FrontendDev", teams: ["UX"] });
+const DES = makeWorker({ slug: "designer", name: "Designer", teams: ["UX"] });
+const QA = makeWorker({ slug: "qa", name: "QA", teams: ["Quality"] });
 const FE_AGENT = agentFor(FE, "agent_fe");
 const DES_AGENT = agentFor(DES, "agent_des");
 const QA_AGENT = agentFor(QA, "agent_qa");
 
 test("agent.turn.before/after deduplicate, defer missing user_message, and block concurrent dispatch", async () => {
   await withFixture(
-    { wsId: "ws_m1", engineers: [FE], agents: [{ ...FE_AGENT, title: "FrontendDev", status: "idle" }] },
+    { wsId: "ws_m1", workers: [FE], agents: [{ ...FE_AGENT, title: "FrontendDev", status: "idle" }] },
     async ({ caller, createTurnMock }) => {
       // 1. turn.before dispatches once; turn.after is a complete no-op
       const mock1 = createTurnMock("turn_dedup_1", "Hey @frontenddev check this");
@@ -151,7 +151,7 @@ test("agent.turn.before/after deduplicate, defer missing user_message, and block
 });
 
 test("anti-loop suppression ignores attributed/inline messages, background agents, missing workspace/turnId, and no mentions", async () => {
-  await withFixture({ wsId: "ws_m2", engineers: [FE], agents: [FE_AGENT] }, async ({ caller, runTurn }) => {
+  await withFixture({ wsId: "ws_m2", workers: [FE], agents: [FE_AGENT] }, async ({ caller, runTurn }) => {
     const ignored = [
       ["turn_loop_attr", `${ATTRIBUTED_MESSAGE_PREFIX}User] @frontenddev hi`, caller],
       ["turn_loop_inline", `${INLINE_CONTEXT_PREFIX}\n@frontenddev hi`, caller],
@@ -169,7 +169,7 @@ test("anti-loop suppression ignores attributed/inline messages, background agent
 
 test("self-mention skips sole self instance and messages sibling instance when multiple exist", async () => {
   await withFixture(
-    { wsId: "ws_m3", engineers: [FE], caller: { id: "agent_fe_self", title: "FrontendDev" } },
+    { wsId: "ws_m3", workers: [FE], caller: { id: "agent_fe_self", title: "FrontendDev" } },
     async ({ runTurn }) => {
       const selfAgent = makeAgent({ ...FE_AGENT, id: "agent_fe_self", workspaceId: "ws_m3" });
       const otherAgent = makeAgent({ ...FE_AGENT, id: "agent_fe_other", workspaceId: "ws_m3" });
@@ -190,23 +190,23 @@ test("self-mention skips sole self instance and messages sibling instance when m
   );
 });
 
-test("engineer and guild mentions deduplicate in both orders and start inactive engineers once", async () => {
+test("worker and team mentions deduplicate in both orders and start inactive workers once", async () => {
   await withFixture(
-    { wsId: "ws_m4", engineers: [FE, DES, QA], agents: [FE_AGENT, DES_AGENT] },
+    { wsId: "ws_m4", workers: [FE, DES, QA], agents: [FE_AGENT, DES_AGENT] },
     async ({ runTurn }) => {
-      // Order 1: @frontenddev @ux -> frontenddev direct, designer via guild
+      // Order 1: @frontenddev @ux -> frontenddev direct, designer via team
       const mock1 = await runTurn("turn_order_1", "@frontenddev and @ux please sync");
       assert.deepEqual(mock1.calls.agentsSend.map((c) => c.agentId), ["agent_fe", "agent_des"]);
       const parsed1 = RoutingTimelineDataSchema.parse(mock1.calls.timelineAppend[0].entry.data);
-      assert.deepEqual(parsed1.deliveries.map((d) => d.targetType), ["engineer", "guild"]);
+      assert.deepEqual(parsed1.deliveries.map((d) => d.targetType), ["worker", "team"]);
 
-      // Order 2: @ux @frontenddev -> both via guild, direct mention skipped
+      // Order 2: @ux @frontenddev -> both via team, direct mention skipped
       const mock2 = await runTurn("turn_order_2", "@ux and @frontenddev please sync");
       assert.deepEqual(mock2.calls.agentsSend.map((c) => c.agentId), ["agent_des", "agent_fe"]);
       const parsed2 = RoutingTimelineDataSchema.parse(mock2.calls.timelineAppend[0].entry.data);
-      assert.deepEqual(parsed2.deliveries.map((d) => d.targetType), ["guild", "guild"]);
+      assert.deepEqual(parsed2.deliveries.map((d) => d.targetType), ["team", "team"]);
 
-      // Inactive engineer mentioned directly -> started
+      // Inactive worker mentioned directly -> started
       const mock3 = await runTurn("turn_inactive_start", "Need @qa review");
       assert.equal(mock3.calls.agentsCreate.length, 1);
       const parsed3 = RoutingTimelineDataSchema.parse(mock3.calls.timelineAppend[0].entry.data);
@@ -217,16 +217,16 @@ test("engineer and guild mentions deduplicate in both orders and start inactive 
 });
 
 test("partial and total delivery failures produce warnings and valid RoutingTimelineDataSchema payloads", async () => {
-  const engineers = [
-    makeEngineer({ slug: "eng1", name: "Eng1", guilds: ["UX"] }),
-    makeEngineer({ slug: "eng2", name: "Eng2", guilds: ["UX"] }),
-    makeEngineer({ slug: "eng3", name: "Eng3", guilds: ["Backend"] }),
+  const workers = [
+    makeWorker({ slug: "w1", name: "Worker1", teams: ["UX"] }),
+    makeWorker({ slug: "w2", name: "Worker2", teams: ["UX"] }),
+    makeWorker({ slug: "w3", name: "Worker3", teams: ["Backend"] }),
   ];
   await withFixture(
-    { wsId: "ws_m5", engineers, agents: engineers.map((e, i) => agentFor(e, `a${i + 1}`)) },
+    { wsId: "ws_m5", workers, agents: workers.map((w, i) => agentFor(w, `a${i + 1}`)) },
     async ({ runTurn }) => {
       // Direct multi-mention partial failure
-      const mock1 = await runTurn("turn_fail_direct", "@eng1 @eng3 check", {
+      const mock1 = await runTurn("turn_fail_direct", "@w1 @w3 check", {
         onAgentSend: async (id) => {
           if (id === "a1") throw new Error("timeout");
         },
@@ -237,11 +237,11 @@ test("partial and total delivery failures produce warnings and valid RoutingTime
       assert.equal(entry1.kind, ROUTING_TIMELINE_KIND);
       assert.equal(entry1.version, ROUTING_TIMELINE_VERSION);
       const data1 = RoutingTimelineDataSchema.parse(entry1.data);
-      assert.deepEqual(data1.deliveries.map((d) => d.engineerSlug), ["eng3"]);
-      assert.match(data1.warnings[0], /Failed to reach @eng1: timeout/);
+      assert.deepEqual(data1.deliveries.map((d) => d.workerSlug), ["w3"]);
+      assert.match(data1.warnings[0], /Failed to reach @w1: timeout/);
 
-      // Guild partial failure
-      const mock2 = await runTurn("turn_fail_guild", "@ux check", {
+      // Team partial failure
+      const mock2 = await runTurn("turn_fail_team", "@ux check", {
         onAgentSend: async (id) => {
           if (id === "a2") throw new Error("disconnected");
         },
@@ -251,7 +251,7 @@ test("partial and total delivery failures produce warnings and valid RoutingTime
       assert.match(data2.warnings[0], /disconnected/);
 
       // All targets fail -> summary === warnings[0]
-      const mock3 = await runTurn("turn_fail_all", "@eng1 check", {
+      const mock3 = await runTurn("turn_fail_all", "@w1 check", {
         onAgentSend: async () => {
           throw new Error("offline");
         },
@@ -263,17 +263,17 @@ test("partial and total delivery failures produce warnings and valid RoutingTime
   );
 });
 
-test("handleTurnMentions performs a single request-scoped team lookup for multiple mentions", async () => {
-  const engineers = [
-    makeEngineer({ slug: "e1", name: "E1", guilds: ["G"] }),
-    makeEngineer({ slug: "e2", name: "E2", guilds: ["G"] }),
-    makeEngineer({ slug: "e3", name: "E3", guilds: ["Solo"] }),
-    makeEngineer({ slug: "e4", name: "E4", guilds: ["G"] }),
+test("handleTurnMentions performs a single request-scoped workforce lookup for multiple mentions", async () => {
+  const workers = [
+    makeWorker({ slug: "w1", name: "W1", teams: ["G"] }),
+    makeWorker({ slug: "w2", name: "W2", teams: ["G"] }),
+    makeWorker({ slug: "w3", name: "W3", teams: ["Solo"] }),
+    makeWorker({ slug: "w4", name: "W4", teams: ["G"] }),
   ];
   await withFixture(
-    { wsId: "ws_lookup", engineers, agents: engineers.map((e, i) => agentFor(e, `a${i + 1}`)) },
+    { wsId: "ws_lookup", workers, agents: workers.map((w, i) => agentFor(w, `a${i + 1}`)) },
     async ({ runTurn }) => {
-      const mock = await runTurn("turn_single_lookup", "@e1 @e2 @e3 @g review");
+      const mock = await runTurn("turn_single_lookup", "@w1 @w2 @w3 @g review");
       assert.equal(mock.calls.workspacesRefresh.length, 1);
       assert.equal(mock.calls.agentsList.length, 1);
       assert.equal(mock.calls.agentsSend.length, 4);
@@ -281,9 +281,9 @@ test("handleTurnMentions performs a single request-scoped team lookup for multip
   );
 });
 
-test("inline Engineering Team Context blocks are stripped before routing mentions", async () => {
+test("inline Factory Workforce Context blocks are stripped before routing mentions", async () => {
   await withFixture(
-    { wsId: "ws_inline", engineers: [FE, DES, QA], agents: [FE_AGENT, DES_AGENT, QA_AGENT] },
+    { wsId: "ws_inline", workers: [FE, DES, QA], agents: [FE_AGENT, DES_AGENT, QA_AGENT] },
     async ({ runTurn }) => {
       const routed = [
         [
@@ -302,7 +302,7 @@ test("inline Engineering Team Context blocks are stripped before routing mention
           agentIds: ["agent_fe"],
           slugs: ["frontenddev"],
           match,
-          notMatch: /\[Engineering Team Context\]|@designer/,
+          notMatch: /\[Factory Workforce Context\]|@designer/,
           label: turnId,
         });
       }
@@ -339,21 +339,21 @@ test("injected system_instructions blocks do not fan out mentions and are exclud
   await withFixture(
     {
       wsId: "ws_sysinst",
-      engineers: [FE, DES, QA],
+      workers: [FE, DES, QA],
       // qa intentionally inactive to verify unmentioned tabs are never started
       agents: [FE_AGENT, DES_AGENT],
       caller: { id: "agent_muse_review", provider: "muse", title: "Review" },
     },
     async ({ runTurn }) => {
-      const roster = buildTeamRosterPrompt(
-        [FE, DES, QA].map((engineer) => ({ engineer, activeInstances: [] })),
+      const roster = buildWorkforceRosterPrompt(
+        [FE, DES, QA].map((worker) => ({ worker, activeInstances: [] })),
         null,
         "demo-project",
       );
 
       const routed = [
         {
-          turnId: "turn_sysinst_after_engineer",
+          turnId: "turn_sysinst_after_worker",
           text: `<system_instructions>\n${roster}\n</system_instructions>\n\nPlease check the header @frontenddev`,
           agentIds: ["agent_fe"],
           slugs: ["frontenddev"],
@@ -361,7 +361,7 @@ test("injected system_instructions blocks do not fan out mentions and are exclud
           notMatch: /<\/?system_instructions>|@designer|@qa/,
         },
         {
-          turnId: "turn_sysinst_before_guild",
+          turnId: "turn_sysinst_before_team",
           text: `Looping in @ux on the layout.\n\n<system_instructions>\n${roster}\n</system_instructions>`,
           agentIds: ["agent_des", "agent_fe"],
           slugs: ["designer", "frontenddev"],
@@ -370,7 +370,7 @@ test("injected system_instructions blocks do not fan out mentions and are exclud
         },
         {
           turnId: "turn_sysinst_multiple",
-          text: `<system_instructions>\nRoster: @designer @qa\n</system_instructions>\n\nAsk @frontenddev about spacing.\n\n<system_instructions>\nGuilds: @ux @quality\n</system_instructions>`,
+          text: `<system_instructions>\nRoster: @designer @qa\n</system_instructions>\n\nAsk @frontenddev about spacing.\n\n<system_instructions>\nTeams: @ux @quality\n</system_instructions>`,
           agentIds: ["agent_fe"],
           slugs: ["frontenddev"],
           match: /Ask @frontenddev about spacing\./,
@@ -398,7 +398,7 @@ test("agent-message turns are skipped while user-message turns continue routing 
   await withFixture(
     {
       wsId: "ws_pmsg",
-      engineers: [FE, QA],
+      workers: [FE, QA],
       agents: [FE_AGENT],
       caller: { id: "agent_caller", provider: "muse", title: "Review" },
     },
@@ -418,8 +418,8 @@ test("agent-message turns are skipped while user-message turns continue routing 
 
       // 2. Normal user-message turns (including quoted agent-message tags in sysinst or code) route mentions
       const userRouted = [
-        ["turn_user_msg_engineer", 'Please check this @frontenddev\n\n<paseo-message kind="user-message" message-id="msg-u1" length="30"/>', /Please check this @frontenddev/, null],
-        ["turn_user_msg_guild_sysinst", '<system_instructions>\nRoster: @qa @quality\nNote: ignore <paseo-message kind="agent-message" message-id="doc"/>\n</system_instructions>\n\nHey @ux take a look\n\n<paseo-message kind="user-message" message-id="msg-u2" length="72"/>', /Hey @ux take a look/, /<\/?system_instructions>|@qa/],
+        ["turn_user_msg_worker", 'Please check this @frontenddev\n\n<paseo-message kind="user-message" message-id="msg-u1" length="30"/>', /Please check this @frontenddev/, null],
+        ["turn_user_msg_team_sysinst", '<system_instructions>\nRoster: @qa @quality\nNote: ignore <paseo-message kind="agent-message" message-id="doc"/>\n</system_instructions>\n\nHey @ux take a look\n\n<paseo-message kind="user-message" message-id="msg-u2" length="72"/>', /Hey @ux take a look/, /<\/?system_instructions>|@qa/],
         ["turn_user_msg_code_quoted_agent_tag", 'Fix `<paseo-message kind="agent-message"/>` parsing @frontenddev', /Fix `<paseo-message kind="agent-message"\/>` parsing @frontenddev/, null],
         ["turn_user_msg_nonmatching_tag_at_zero", "<paseo-message-note> Check this @frontenddev", /Check this @frontenddev/, null],
       ];

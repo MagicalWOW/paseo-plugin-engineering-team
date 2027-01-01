@@ -3,12 +3,12 @@ import test from "node:test";
 import { EMPTY_SELECT_VALUE } from "../client/host-data.ts";
 import { defaultEnglishT } from "../client/i18n.ts";
 import {
-  ENGINEER_METADATA_KEY,
-  EngineerAgentMetadataSchema,
-  getDefaultProjectEngineerSlug,
-  INITIAL_ENGINEER_METADATA_KEY,
+  WORKER_METADATA_KEY,
+  WorkerAgentMetadataSchema,
+  getDefaultProjectWorkerSlug,
+  INITIAL_WORKER_METADATA_KEY,
 } from "../shared/types.ts";
-import { makeEngineer } from "./helpers/mock-paseo.mjs";
+import { makeWorker } from "./helpers/mock-paseo.mjs";
 import {
   createReactHarness,
   findNodes,
@@ -69,7 +69,7 @@ function expectAgent(env, expected) {
   }
   if ("options" in expected) assert.deepEqual(agent.options, expected.options, "agent.options");
   if ("slug" in expected) {
-    assert.equal(agent.metadata[ENGINEER_METADATA_KEY]?.engineerSlug, expected.slug, "engineerSlug");
+    assert.equal(agent.metadata[WORKER_METADATA_KEY]?.workerSlug, expected.slug, "workerSlug");
   }
 }
 
@@ -235,13 +235,13 @@ function createMockComposer({
 function setupPickerEnv({
   hostId = "host_1",
   projects = [],
-  projectTeams = {},
+  projectWorkforces = {},
   loadingProjectPaths = [],
-  engineers = [],
+  workers = [],
   profiles = [],
   profilesLoading = false,
   workspaces = [],
-  workspaceTeams = {},
+  workspaceWorkforces = {},
   composerInit = {},
   rolePreviewBySlug = {},
 } = {}) {
@@ -283,46 +283,46 @@ function setupPickerEnv({
   let profilesIsLoading = profilesLoading;
   let currentProfiles = profiles;
   const loadingPaths = new Set(loadingProjectPaths);
-  const engineersData = { engineers };
-  const projectTeamDataByPath = Object.fromEntries(
-    Object.entries(projectTeams).map(([projectPath, config]) => [projectPath, { config }]),
+  const workersData = { workers };
+  const projectWorkforceDataByPath = Object.fromEntries(
+    Object.entries(projectWorkforces).map(([projectPath, config]) => [projectPath, { config }]),
   );
 
   const hostDataStub = {
     EMPTY_SELECT_VALUE,
-    resolveEngineerModelSummary: () => ({ label: "", provider: "" }),
-    TEAM_ROLE_PREVIEW_ROOT: ["role-preview"],
+    resolveWorkerModelSummary: () => ({ label: "", provider: "" }),
+    FACTORY_ROLE_PREVIEW_ROOT: ["role-preview"],
     useAgentProfiles: () => ({ data: currentProfiles, isLoading: profilesIsLoading }),
-    useEngineersList: () => ({ data: engineersData, isLoading: false }),
+    useWorkersQuery: () => ({ data: workersData, isLoading: false }),
     useProjectsList: () => ({ data: projects, isLoading: false }),
-    useProjectTeam: (projectPath) =>
+    useProjectWorkforceQuery: (projectPath) =>
       projectPath && loadingPaths.has(projectPath)
         ? { data: undefined, isLoading: true }
-        : { data: projectPath ? projectTeamDataByPath[projectPath] : undefined, isLoading: false },
-    useWorkspaceTeam: (workspaceId) => ({
-      data: workspaceId ? workspaceTeams[workspaceId] : undefined,
+        : { data: projectPath ? projectWorkforceDataByPath[projectPath] : undefined, isLoading: false },
+    useWorkspaceWorkforceQuery: (workspaceId) => ({
+      data: workspaceId ? workspaceWorkforces[workspaceId] : undefined,
       isLoading: false,
     }),
   };
 
-  const i18nStub = { useTeamTranslation: () => ({ locale: "en", t: defaultEnglishT }) };
+  const i18nStub = { useFactoryTranslation: () => ({ locale: "en", t: defaultEnglishT }) };
 
   const projectContextStore = transpileAndLoad("client/project-context-store.tsx", {
     react: harness.react,
     "react/jsx-runtime": harness.jsxRuntime,
     "@getpaseo/plugin/client": { useNewWorkspace: () => newWorkspace },
     "@getpaseo/plugin/client/ui": { Select: hostTag("Select") },
-    "../shared/types": { getDefaultProjectEngineerSlug, INITIAL_ENGINEER_METADATA_KEY },
+    "../shared/types": { getDefaultProjectWorkerSlug, INITIAL_WORKER_METADATA_KEY },
     "./host-data": hostDataStub,
     "./i18n": i18nStub,
   });
 
-  const { createComposerEngineerPicker } = transpileAndLoad("client/composer-engineer-picker.tsx", {
+  const { createComposerWorkerPicker } = transpileAndLoad("client/composer-worker-picker.tsx", {
     react: harness.react,
     "react/jsx-runtime": harness.jsxRuntime,
     "@getpaseo/plugin/client": {
       useComposer: () => currentComposer,
-      useRpc: () => async ({ engineerSlug }) => rolePreviewBySlug[engineerSlug] ?? null,
+      useRpc: () => async ({ workerSlug }) => rolePreviewBySlug[workerSlug] ?? null,
       useWorkspaces: () => workspaces,
     },
     "@getpaseo/plugin/client/ui": { Action: hostTag("Action"), Select: hostTag("Select") },
@@ -334,16 +334,16 @@ function setupPickerEnv({
     },
     "../shared/rpc": { previewRoleContextRpc: {} },
     "../shared/types": {
-      ENGINEER_METADATA_KEY,
-      EngineerAgentMetadataSchema,
-      getDefaultProjectEngineerSlug,
+      WORKER_METADATA_KEY,
+      WorkerAgentMetadataSchema,
+      getDefaultProjectWorkerSlug,
     },
     "./host-data": hostDataStub,
     "./i18n": i18nStub,
     "./project-context-store": projectContextStore,
   });
 
-  const ComposerEngineerPicker = createComposerEngineerPicker({
+  const ComposerWorkerPicker = createComposerWorkerPicker({
     workspaceLayout(wsId) {
       const ws = workspaces.find((entry) => entry.id === wsId);
       return { get: () => ws?.layout ?? { focusedTabId: null, tabs: [] } };
@@ -355,10 +355,10 @@ function setupPickerEnv({
     composerCtrl,
     newWorkspace,
     NewWorkspaceProjectTracker: projectContextStore.NewWorkspaceProjectTracker,
-    ComposerEngineerPicker,
+    ComposerWorkerPicker,
     mountNewWorkspace(t, compact = false) {
       const tracker = harness.mount(projectContextStore.NewWorkspaceProjectTracker, { layout: { compact } });
-      const picker = harness.mount(ComposerEngineerPicker, { host: { id: hostId }, layout: { compact } });
+      const picker = harness.mount(ComposerWorkerPicker, { host: { id: hostId }, layout: { compact } });
       t.after(() => {
         picker.unmount();
         tracker.unmount();
@@ -371,7 +371,7 @@ function setupPickerEnv({
       harness.markAllDirty();
       harness.flushDirty();
     },
-    setProjectTeamLoading(projectPath, isLoading) {
+    setProjectWorkforceLoading(projectPath, isLoading) {
       if (isLoading) loadingPaths.add(projectPath);
       else loadingPaths.delete(projectPath);
       harness.markAllDirty();
@@ -380,8 +380,8 @@ function setupPickerEnv({
   };
 }
 
-test("New workspace waits for Paseo default resolution, applies default Engineer, and restores exact pre-Engineer settings on None", async (t) => {
-  const po = makeEngineer({
+test("New workspace waits for Paseo default resolution, applies default Worker, and restores exact pre-Worker settings on None", async (t) => {
+  const po = makeWorker({
     slug: "po",
     name: "Product Owner",
     provider: "antigravity",
@@ -393,8 +393,8 @@ test("New workspace waits for Paseo default resolution, applies default Engineer
 
   const env = setupPickerEnv({
     projects: [{ id: "proj_a", path: "/repo/a" }],
-    projectTeams: { "/repo/a": { version: 1, engineers: { po: { default: true } } } },
-    engineers: [po],
+    projectWorkforces: { "/repo/a": { version: 1, workers: { po: { default: true } } } },
+    workers: [po],
     composerInit: {
       context: "new-workspace",
       provider: null,
@@ -415,7 +415,7 @@ test("New workspace waits for Paseo default resolution, applies default Engineer
   await env.harness.settle();
 
   assert.equal(findSelect(picker.tree()).value, "po");
-  assert.equal(env.newWorkspace.metadata[INITIAL_ENGINEER_METADATA_KEY], undefined);
+  assert.equal(env.newWorkspace.metadata[INITIAL_WORKER_METADATA_KEY], undefined);
   expectAgent(env, {
     provider: "antigravity",
     model: "gemini-3-pro",
@@ -428,16 +428,16 @@ test("New workspace waits for Paseo default resolution, applies default Engineer
 
   await selectValue(env, picker, EMPTY_SELECT_VALUE);
   assert.equal(findSelect(picker.tree()).value, EMPTY_SELECT_VALUE);
-  assert.equal(env.newWorkspace.metadata[INITIAL_ENGINEER_METADATA_KEY], undefined);
+  assert.equal(env.newWorkspace.metadata[INITIAL_WORKER_METADATA_KEY], undefined);
   expectAgent(env, { ...CODEX_BASELINE, slug: undefined });
   assert.equal(env.composerCtrl.current.agent.metadata.keepMe, "yes");
   env.composerCtrl.assertNoInvalidResetCalls();
 });
 
-test("New workspace restores pre-Engineer defaults when default Engineer uses a profile and baseline model was null", async (t) => {
-  const profEng = makeEngineer({
-    slug: "prof-eng",
-    name: "Profile Engineer",
+test("New workspace restores pre-Worker defaults when default Worker uses a profile and baseline model was null", async (t) => {
+  const profWorker = makeWorker({
+    slug: "prof-worker",
+    name: "Profile Worker",
     modelConfigMode: "profile",
     agentProfileId: "prof_1",
     provider: "",
@@ -446,8 +446,8 @@ test("New workspace restores pre-Engineer defaults when default Engineer uses a 
 
   const env = setupPickerEnv({
     projects: [{ id: "proj_p", path: "/repo/p" }],
-    projectTeams: { "/repo/p": { version: 1, engineers: { "prof-eng": { default: true } } } },
-    engineers: [profEng],
+    projectWorkforces: { "/repo/p": { version: 1, workers: { "prof-worker": { default: true } } } },
+    workers: [profWorker],
     profilesLoading: true,
     composerInit: {
       context: "new-workspace",
@@ -479,7 +479,7 @@ test("New workspace restores pre-Engineer defaults when default Engineer uses a 
   );
   await env.harness.settle();
 
-  assert.equal(findSelect(picker.tree()).value, "prof-eng");
+  assert.equal(findSelect(picker.tree()).value, "prof-worker");
   expectAgent(env, { model: "gpt-5.4-mini", mode: "read-only", thinking: "low" });
   assert.equal(env.composerCtrl.current.agent.options.fast_mode, true);
 
@@ -496,10 +496,10 @@ test("New workspace restores pre-Engineer defaults when default Engineer uses a 
   env.composerCtrl.assertNoInvalidResetCalls();
 });
 
-test("Switching between multiple Engineers (same-provider, cross-provider, blank fields, blank provider) then None restores original baseline", async (t) => {
+test("Switching between multiple Workers (same-provider, cross-provider, blank fields, blank provider) then None restores original baseline", async (t) => {
   const baseline = { ...CODEX_BASELINE, options: { fast_mode: false, sandbox: "workspace" } };
-  const e1 = makeEngineer({
-    slug: "e1",
+  const w1 = makeWorker({
+    slug: "w1",
     name: "Same Provider Custom",
     provider: "codex",
     model: "gpt-5.4-mini",
@@ -507,8 +507,8 @@ test("Switching between multiple Engineers (same-provider, cross-provider, blank
     thinkingOptionId: "low",
     providerOptions: { fast_mode: true, extra_flag: "yes" },
   });
-  const e2 = makeEngineer({
-    slug: "e2",
+  const w2 = makeWorker({
+    slug: "w2",
     name: "Cross Provider Full",
     provider: "antigravity",
     model: "gemini-3-pro",
@@ -516,53 +516,53 @@ test("Switching between multiple Engineers (same-provider, cross-provider, blank
     thinkingOptionId: "medium",
     providerOptions: { web_search: true },
   });
-  const e2Blank = makeEngineer({
-    slug: "e2-blank",
+  const w2Blank = makeWorker({
+    slug: "w2-blank",
     name: "Cross Provider Blank Mode/Thinking",
     provider: "claude",
     model: "claude-opus-4-6",
     modeId: "",
     thinkingOptionId: "",
   });
-  const e3 = makeEngineer({
-    slug: "e3",
+  const w3 = makeWorker({
+    slug: "w3",
     name: "Same Provider Blank Fields",
     provider: "codex",
     model: "",
   });
-  const e4 = makeEngineer({
-    slug: "e4",
-    name: "Default Provider Engineer",
+  const w4 = makeWorker({
+    slug: "w4",
+    name: "Default Provider Worker",
     provider: "",
     model: "",
   });
 
   const env = setupPickerEnv({
     projects: [{ id: "proj_m", path: "/repo/m" }],
-    projectTeams: {
+    projectWorkforces: {
       "/repo/m": {
         version: 1,
-        engineers: { e1: { default: true }, e2: {}, "e2-blank": {}, e3: {}, e4: {} },
+        workers: { w1: { default: true }, w2: {}, "w2-blank": {}, w3: {}, w4: {} },
       },
     },
-    engineers: [e1, e2, e2Blank, e3, e4],
+    workers: [w1, w2, w2Blank, w3, w4],
     composerInit: { context: "new-workspace", ...baseline },
   });
 
   const { picker } = env.mountNewWorkspace(t);
   await env.harness.settle();
-  assert.equal(findSelect(picker.tree()).value, "e1");
+  assert.equal(findSelect(picker.tree()).value, "w1");
   expectAgent(env, {
     provider: "codex",
     model: "gpt-5.4-mini",
     mode: "read-only",
     thinking: "low",
-    slug: "e1",
+    slug: "w1",
   });
   assert.equal(env.composerCtrl.current.agent.options.fast_mode, true);
   assert.equal(env.composerCtrl.current.agent.options.extra_flag, "yes");
 
-  // 1. Direct same-provider e1 -> None restores options without calling setProvider.
+  // 1. Direct same-provider w1 -> None restores options without calling setProvider.
   const providerCallsBefore = env.composerCtrl.calls.filter((c) => c.method === "setProvider").length;
   await selectValue(env, picker, EMPTY_SELECT_VALUE);
   assert.equal(
@@ -572,45 +572,45 @@ test("Switching between multiple Engineers (same-provider, cross-provider, blank
   assert.equal(findSelect(picker.tree()).value, EMPTY_SELECT_VALUE);
   expectAgent(env, { ...baseline, slug: undefined });
 
-  // 2. e1 -> e2 (cross-provider full config).
-  await selectValue(env, picker, "e1");
-  await selectValue(env, picker, "e2");
-  assert.equal(findSelect(picker.tree()).value, "e2");
+  // 2. w1 -> w2 (cross-provider full config).
+  await selectValue(env, picker, "w1");
+  await selectValue(env, picker, "w2");
+  assert.equal(findSelect(picker.tree()).value, "w2");
   expectAgent(env, {
     provider: "antigravity",
     model: "gemini-3-pro",
     mode: "auto",
     thinking: "medium",
-    slug: "e2",
+    slug: "w2",
   });
   assert.equal(env.composerCtrl.current.agent.options.web_search, true);
 
-  // 3. e2 -> e2-blank (cross-provider blank mode/thinking keeps claude defaults).
-  await selectValue(env, picker, "e2-blank");
-  assert.equal(findSelect(picker.tree()).value, "e2-blank");
+  // 3. w2 -> w2-blank (cross-provider blank mode/thinking keeps claude defaults).
+  await selectValue(env, picker, "w2-blank");
+  assert.equal(findSelect(picker.tree()).value, "w2-blank");
   expectAgent(env, {
     provider: "claude",
     model: "claude-opus-4-6",
     mode: "default",
     thinking: "medium",
-    slug: "e2-blank",
+    slug: "w2-blank",
   });
 
-  // 4. e2-blank -> e3 (back to baseline provider with blank fields restores baseline fields).
-  await selectValue(env, picker, "e3");
-  assert.equal(findSelect(picker.tree()).value, "e3");
-  expectAgent(env, { ...baseline, slug: "e3" });
+  // 4. w2-blank -> w3 (back to baseline provider with blank fields restores baseline fields).
+  await selectValue(env, picker, "w3");
+  assert.equal(findSelect(picker.tree()).value, "w3");
+  expectAgent(env, { ...baseline, slug: "w3" });
 
-  // 5. e3 -> e2 -> e4 (blank provider returns to baseline provider + settings).
-  await selectValue(env, picker, "e2");
+  // 5. w3 -> w2 -> w4 (blank provider returns to baseline provider + settings).
+  await selectValue(env, picker, "w2");
   assert.equal(env.composerCtrl.current.agent.provider, "antigravity");
-  await selectValue(env, picker, "e4");
-  assert.equal(findSelect(picker.tree()).value, "e4");
-  expectAgent(env, { ...baseline, slug: "e4" });
+  await selectValue(env, picker, "w4");
+  assert.equal(findSelect(picker.tree()).value, "w4");
+  expectAgent(env, { ...baseline, slug: "w4" });
 
-  // 6. e4 -> e1 -> None restores original baseline.
-  await selectValue(env, picker, "e1");
-  expectAgent(env, { model: "gpt-5.4-mini", mode: "read-only", slug: "e1" });
+  // 6. w4 -> w1 -> None restores original baseline.
+  await selectValue(env, picker, "w1");
+  expectAgent(env, { model: "gpt-5.4-mini", mode: "read-only", slug: "w1" });
   assert.equal(env.composerCtrl.current.agent.options.extra_flag, "yes");
 
   await selectValue(env, picker, EMPTY_SELECT_VALUE);
@@ -619,10 +619,10 @@ test("Switching between multiple Engineers (same-provider, cross-provider, blank
   env.composerCtrl.assertNoInvalidResetCalls();
 });
 
-test("Manual user edits while on None become the new baseline, while edits during an active Engineer do not overwrite baseline", async (t) => {
-  const e1 = makeEngineer({
-    slug: "e1",
-    name: "E1",
+test("Manual user edits while on None become the new baseline, while edits during an active Worker do not overwrite baseline", async (t) => {
+  const w1 = makeWorker({
+    slug: "w1",
+    name: "W1",
     provider: "antigravity",
     model: "gemini-3-pro",
     modeId: "auto",
@@ -631,8 +631,8 @@ test("Manual user edits while on None become the new baseline, while edits durin
 
   const env = setupPickerEnv({
     projects: [{ id: "proj_edit", path: "/repo/edit" }],
-    projectTeams: { "/repo/edit": { version: 1, engineers: { e1: { default: true } } } },
-    engineers: [e1],
+    projectWorkforces: { "/repo/edit": { version: 1, workers: { w1: { default: true } } } },
+    workers: [w1],
     composerInit: {
       context: "new-workspace",
       ...CODEX_BASELINE,
@@ -642,9 +642,9 @@ test("Manual user edits while on None become the new baseline, while edits durin
 
   const { picker } = env.mountNewWorkspace(t);
   await env.harness.settle();
-  assert.equal(findSelect(picker.tree()).value, "e1");
+  assert.equal(findSelect(picker.tree()).value, "w1");
 
-  // Edits while an Engineer is active must not overwrite the pre-Engineer baseline.
+  // Edits while a Worker is active must not overwrite the pre-Worker baseline.
   env.composerCtrl.patchState({ model: "gemini-custom", thinking: "high" });
   await env.harness.settle();
   await selectValue(env, picker, EMPTY_SELECT_VALUE);
@@ -653,7 +653,7 @@ test("Manual user edits while on None become the new baseline, while edits durin
   // Edits while on None become the new baseline.
   env.composerCtrl.patchState(CLAUDE_BASELINE);
   await env.harness.settle();
-  await selectValue(env, picker, "e1");
+  await selectValue(env, picker, "w1");
   assert.equal(env.composerCtrl.current.agent.provider, "antigravity");
 
   await selectValue(env, picker, EMPTY_SELECT_VALUE);
@@ -662,10 +662,10 @@ test("Manual user edits while on None become the new baseline, while edits durin
   env.composerCtrl.assertNoInvalidResetCalls();
 });
 
-test("Mid-flight async switch interrupted by None aborts stale Engineer apply and restores baseline", async (t) => {
-  const e1 = makeEngineer({
-    slug: "e1",
-    name: "Slow Engineer",
+test("Mid-flight async switch interrupted by None aborts stale Worker apply and restores baseline", async (t) => {
+  const w1 = makeWorker({
+    slug: "w1",
+    name: "Slow Worker",
     provider: "antigravity",
     model: "gemini-3-pro",
     modeId: "auto",
@@ -674,8 +674,8 @@ test("Mid-flight async switch interrupted by None aborts stale Engineer apply an
 
   const env = setupPickerEnv({
     projects: [{ id: "proj_race", path: "/repo/race" }],
-    projectTeams: { "/repo/race": { version: 1, engineers: { e1: {} } } },
-    engineers: [e1],
+    projectWorkforces: { "/repo/race": { version: 1, workers: { w1: {} } } },
+    workers: [w1],
     composerInit: { context: "new-workspace", ...CODEX_BASELINE },
   });
 
@@ -694,12 +694,12 @@ test("Mid-flight async switch interrupted by None aborts stale Engineer apply an
     return undefined;
   });
 
-  const selectE1 = findSelect(picker.tree()).onValueChange({ value: "e1" });
+  const selectW1 = findSelect(picker.tree()).onValueChange({ value: "w1" });
   assert.equal(firstBlocked, true);
 
   await findSelect(picker.tree()).onValueChange({ value: EMPTY_SELECT_VALUE });
   releaseFirstProvider();
-  await selectE1;
+  await selectW1;
   await env.harness.settle();
 
   assert.equal(
@@ -711,19 +711,19 @@ test("Mid-flight async switch interrupted by None aborts stale Engineer apply an
   env.composerCtrl.assertNoInvalidResetCalls();
 });
 
-test("Switching projects on New workspace handles async team loading, survives tracker remounts, and clears unassigned Engineers cleanly", async (t) => {
-  const eA = makeEngineer({
-    slug: "eng-a",
-    name: "Project A Engineer",
+test("Switching projects on New workspace handles async workforce loading, survives tracker remounts, and clears unassigned Workers cleanly", async (t) => {
+  const wA = makeWorker({
+    slug: "worker-a",
+    name: "Project A Worker",
     provider: "antigravity",
     model: "gemini-3-pro",
     modeId: "auto",
     thinkingOptionId: "low",
     providerOptions: { web_search: true },
   });
-  const eC = makeEngineer({
-    slug: "eng-c",
-    name: "Project C Engineer",
+  const wC = makeWorker({
+    slug: "worker-c",
+    name: "Project C Worker",
     provider: "claude",
     model: "claude-opus-4-6",
     modeId: "plan",
@@ -737,18 +737,18 @@ test("Switching projects on New workspace handles async team loading, survives t
       { id: "proj_c", path: "/repo/c" },
       { id: "proj_empty", path: "/repo/empty" },
     ],
-    projectTeams: {
-      "/repo/a": { version: 1, engineers: { "eng-a": { default: true } } },
-      "/repo/b": { version: 1, engineers: { "eng-c": {} } },
-      "/repo/c": { version: 1, engineers: { "eng-c": { default: true } } },
-      "/repo/empty": { version: 1, engineers: {} },
+    projectWorkforces: {
+      "/repo/a": { version: 1, workers: { "worker-a": { default: true } } },
+      "/repo/b": { version: 1, workers: { "worker-c": {} } },
+      "/repo/c": { version: 1, workers: { "worker-c": { default: true } } },
+      "/repo/empty": { version: 1, workers: {} },
     },
-    engineers: [eA, eC],
+    workers: [wA, wC],
     composerInit: { context: "new-workspace", ...CODEX_BASELINE },
   });
 
   let tracker = env.harness.mount(env.NewWorkspaceProjectTracker, { layout: { compact: false } });
-  const picker = env.harness.mount(env.ComposerEngineerPicker, {
+  const picker = env.harness.mount(env.ComposerWorkerPicker, {
     host: { id: "host_1" },
     layout: { compact: false },
   });
@@ -765,39 +765,39 @@ test("Switching projects on New workspace handles async team loading, survives t
   }
 
   await env.harness.settle();
-  assert.equal(findSelect(picker.tree()).value, "eng-a");
-  expectAgent(env, { provider: "antigravity", slug: "eng-a" });
+  assert.equal(findSelect(picker.tree()).value, "worker-a");
+  expectAgent(env, { provider: "antigravity", slug: "worker-a" });
 
-  // 1. Switch to Project B while team query is loading, then settle.
-  env.setProjectTeamLoading("/repo/b", true);
+  // 1. Switch to Project B while workforce query is loading, then settle.
+  env.setProjectWorkforceLoading("/repo/b", true);
   switchProject("proj_b");
   await env.harness.settle();
   assert.equal(picker.tree(), null);
 
-  env.setProjectTeamLoading("/repo/b", false);
+  env.setProjectWorkforceLoading("/repo/b", false);
   await env.harness.settle();
   assert.equal(findSelect(picker.tree()).value, EMPTY_SELECT_VALUE);
   expectAgent(env, { ...CODEX_BASELINE, slug: undefined });
 
-  // 2. Project A -> Project C (async team load, default eng-c) -> None.
+  // 2. Project A -> Project C (async workforce load, default worker-c) -> None.
   switchProject("proj_a");
   await env.harness.settle();
-  assert.equal(findSelect(picker.tree()).value, "eng-a");
+  assert.equal(findSelect(picker.tree()).value, "worker-a");
 
-  env.setProjectTeamLoading("/repo/c", true);
+  env.setProjectWorkforceLoading("/repo/c", true);
   switchProject("proj_c");
   await env.harness.settle();
-  env.setProjectTeamLoading("/repo/c", false);
+  env.setProjectWorkforceLoading("/repo/c", false);
   await env.harness.settle();
 
-  assert.equal(findSelect(picker.tree()).value, "eng-c");
-  expectAgent(env, { provider: "claude", model: "claude-opus-4-6", slug: "eng-c" });
+  assert.equal(findSelect(picker.tree()).value, "worker-c");
+  expectAgent(env, { provider: "claude", model: "claude-opus-4-6", slug: "worker-c" });
 
   await selectValue(env, picker, EMPTY_SELECT_VALUE);
   assert.equal(findSelect(picker.tree()).value, EMPTY_SELECT_VALUE);
   expectAgent(env, { ...CODEX_BASELINE, slug: undefined });
 
-  // 3. Project A -> Project Empty (0 assigned Engineers; picker renders null).
+  // 3. Project A -> Project Empty (0 assigned Workers; picker renders null).
   switchProject("proj_a");
   await env.harness.settle();
   assert.equal(env.composerCtrl.current.agent.provider, "antigravity");
@@ -810,7 +810,7 @@ test("Switching projects on New workspace handles async team loading, survives t
 });
 
 test("Dual-mounted inline and overflow sheet pickers avoid double-apply and reset cleanly when New workspace closes", async (t) => {
-  const po = makeEngineer({
+  const po = makeWorker({
     slug: "po",
     name: "PO",
     provider: "antigravity",
@@ -821,8 +821,8 @@ test("Dual-mounted inline and overflow sheet pickers avoid double-apply and rese
 
   const env = setupPickerEnv({
     projects: [{ id: "proj_dual", path: "/repo/dual" }],
-    projectTeams: { "/repo/dual": { version: 1, engineers: { po: { default: true } } } },
-    engineers: [po],
+    projectWorkforces: { "/repo/dual": { version: 1, workers: { po: { default: true } } } },
+    workers: [po],
     composerInit: {
       context: "new-workspace",
       ...CODEX_BASELINE,
@@ -831,7 +831,7 @@ test("Dual-mounted inline and overflow sheet pickers avoid double-apply and rese
   });
 
   const { tracker, picker: inlinePicker } = env.mountNewWorkspace(t);
-  const overflowPicker = env.harness.mount(env.ComposerEngineerPicker, {
+  const overflowPicker = env.harness.mount(env.ComposerWorkerPicker, {
     host: { id: "host_1" },
     layout: { compact: false },
   });
@@ -841,7 +841,7 @@ test("Dual-mounted inline and overflow sheet pickers avoid double-apply and rese
   assert.equal(
     env.composerCtrl.calls.filter((c) => c.method === "setProvider").length,
     1,
-    "Dual-mounted pickers must not double-apply default Engineer",
+    "Dual-mounted pickers must not double-apply default Worker",
   );
   assert.equal(findSelect(inlinePicker.tree()).value, "po");
   assert.equal(findSelect(overflowPicker.tree()).value, "po");
@@ -869,19 +869,19 @@ test("Dual-mounted inline and overflow sheet pickers avoid double-apply and rese
   env.composerCtrl.assertNoInvalidResetCalls();
 });
 
-test("Draft chat tab restores pre-Engineer settings, strips owned inline role prefix (preserving manual edits), and resets on tab close", async (t) => {
-  const e1 = makeEngineer({
-    slug: "inline-eng",
-    name: "Inline Eng",
+test("Draft chat tab restores pre-Worker settings, strips owned inline role prefix (preserving manual edits), and resets on tab close", async (t) => {
+  const w1 = makeWorker({
+    slug: "inline-worker",
+    name: "Inline Worker",
     provider: "antigravity",
     model: "gemini-3-pro",
     modeId: "auto",
     thinkingOptionId: "low",
     providerOptions: { web_search: true },
   });
-  const e2 = makeEngineer({
-    slug: "second-eng",
-    name: "Second Eng",
+  const w2 = makeWorker({
+    slug: "second-worker",
+    name: "Second Worker",
     provider: "claude",
     model: "claude-opus-4-6",
     modeId: "plan",
@@ -899,27 +899,27 @@ test("Draft chat tab restores pre-Engineer settings, strips owned inline role pr
         },
       },
     ],
-    workspaceTeams: {
+    workspaceWorkforces: {
       ws_1: {
         workspaceId: "ws_1",
         projectPath: "/repo/ws",
         assigned: [
-          { engineer: e1, isDefault: true, activeInstances: [] },
-          { engineer: e2, isDefault: false, activeInstances: [] },
+          { worker: w1, isDefault: true, activeInstances: [] },
+          { worker: w2, isDefault: false, activeInstances: [] },
         ],
-        guilds: [],
+        teams: [],
       },
     },
     composerInit: { context: "draft", ...CODEX_BASELINE, prompt: "Investigate flaky build" },
     rolePreviewBySlug: {
-      "inline-eng": {
-        engineerSlug: "inline-eng",
+      "inline-worker": {
+        workerSlug: "inline-worker",
         needsInlineContext: true,
-        contextBlock: "[Engineering Team Context]\nRole: Inline Eng\n[/Engineering Team Context]",
+        contextBlock: "[Factory Workforce Context]\nRole: Inline Worker\n[/Factory Workforce Context]",
         contextFingerprint: "fp_123",
       },
-      "second-eng": {
-        engineerSlug: "second-eng",
+      "second-worker": {
+        workerSlug: "second-worker",
         needsInlineContext: false,
         contextBlock: "",
         contextFingerprint: "fp_456",
@@ -927,7 +927,7 @@ test("Draft chat tab restores pre-Engineer settings, strips owned inline role pr
     },
   });
 
-  const picker = env.harness.mount(env.ComposerEngineerPicker, {
+  const picker = env.harness.mount(env.ComposerWorkerPicker, {
     host: { id: "host_1" },
     layout: { compact: false },
   });
@@ -938,15 +938,15 @@ test("Draft chat tab restores pre-Engineer settings, strips owned inline role pr
   assert.equal(findSelect(picker.tree()).value, EMPTY_SELECT_VALUE);
   assert.equal(env.composerCtrl.current.agent.provider, "codex");
 
-  await selectValue(env, picker, "inline-eng");
-  assert.equal(findSelect(picker.tree()).value, "inline-eng");
+  await selectValue(env, picker, "inline-worker");
+  assert.equal(findSelect(picker.tree()).value, "inline-worker");
   await findAction(picker.tree()).onPress();
   await env.harness.settle();
-  assert.match(env.composerCtrl.current.prompt, /^\[Engineering Team Context\]/);
+  assert.match(env.composerCtrl.current.prompt, /^\[Factory Workforce Context\]/);
   assert.match(env.composerCtrl.current.prompt, /Investigate flaky build$/);
 
-  await selectValue(env, picker, "second-eng");
-  assert.equal(findSelect(picker.tree()).value, "second-eng");
+  await selectValue(env, picker, "second-worker");
+  assert.equal(findSelect(picker.tree()).value, "second-worker");
   assert.equal(env.composerCtrl.current.prompt, "Investigate flaky build");
 
   await selectValue(env, picker, EMPTY_SELECT_VALUE);
@@ -955,10 +955,10 @@ test("Draft chat tab restores pre-Engineer settings, strips owned inline role pr
   expectAgent(env, { ...CODEX_BASELINE, slug: undefined });
 
   // Manually editing the inserted role block stops auto-stripping when switching to None.
-  await selectValue(env, picker, "inline-eng");
+  await selectValue(env, picker, "inline-worker");
   await findAction(picker.tree()).onPress();
   await env.harness.settle();
-  const editedPrompt = env.composerCtrl.current.prompt.replace("Role: Inline Eng", "Role: Custom");
+  const editedPrompt = env.composerCtrl.current.prompt.replace("Role: Inline Worker", "Role: Custom");
   env.composerCtrl.patchState({}, editedPrompt);
   await env.harness.settle();
 
@@ -971,13 +971,13 @@ test("Draft chat tab restores pre-Engineer settings, strips owned inline role pr
   await env.harness.settle();
   env.composerCtrl.patchState({ ...CLAUDE_BASELINE, metadata: {} }, "Second draft prompt");
 
-  const picker2 = env.harness.mount(env.ComposerEngineerPicker, {
+  const picker2 = env.harness.mount(env.ComposerWorkerPicker, {
     host: { id: "host_1" },
     layout: { compact: false },
   });
   t.after(() => picker2.unmount());
   await env.harness.settle();
-  await selectValue(env, picker2, "inline-eng");
+  await selectValue(env, picker2, "inline-worker");
   await selectValue(env, picker2, EMPTY_SELECT_VALUE);
 
   assert.equal(findSelect(picker2.tree()).value, EMPTY_SELECT_VALUE);
@@ -985,8 +985,8 @@ test("Draft chat tab restores pre-Engineer settings, strips owned inline role pr
   env.composerCtrl.assertNoInvalidResetCalls();
 });
 
-test("Compact New workspace never mutates composer settings and clears initial-engineer metadata on None", async (t) => {
-  const po = makeEngineer({
+test("Compact New workspace never mutates composer settings and clears initial-worker metadata on None", async (t) => {
+  const po = makeWorker({
     slug: "po",
     name: "PO",
     provider: "antigravity",
@@ -997,8 +997,8 @@ test("Compact New workspace never mutates composer settings and clears initial-e
 
   const env = setupPickerEnv({
     projects: [{ id: "proj_m", path: "/repo/m" }],
-    projectTeams: { "/repo/m": { version: 1, engineers: { po: { default: true } } } },
-    engineers: [po],
+    projectWorkforces: { "/repo/m": { version: 1, workers: { po: { default: true } } } },
+    workers: [po],
     composerInit: { context: "new-workspace", ...CODEX_BASELINE },
   });
 
@@ -1007,13 +1007,13 @@ test("Compact New workspace never mutates composer settings and clears initial-e
   assert.equal(picker.tree(), null);
   assert.equal(env.composerCtrl.calls.length, 0);
   assert.equal(findSelect(tracker.tree()).value, "po");
-  assert.deepEqual(env.newWorkspace.metadata[INITIAL_ENGINEER_METADATA_KEY], {
-    engineerSlug: "po",
+  assert.deepEqual(env.newWorkspace.metadata[INITIAL_WORKER_METADATA_KEY], {
+    workerSlug: "po",
     projectId: "proj_m",
   });
 
   await selectValue(env, tracker, EMPTY_SELECT_VALUE);
   assert.equal(findSelect(tracker.tree()).value, EMPTY_SELECT_VALUE);
-  assert.equal(env.newWorkspace.metadata[INITIAL_ENGINEER_METADATA_KEY], undefined);
+  assert.equal(env.newWorkspace.metadata[INITIAL_WORKER_METADATA_KEY], undefined);
   assert.equal(env.composerCtrl.calls.length, 0);
 });

@@ -8,31 +8,31 @@ import {
   knowledgeWriteRpc,
   previewRoleContextRpc,
 } from "../shared/rpc.ts";
-import { ENGINEER_METADATA_KEY } from "../shared/types.ts";
+import { WORKER_METADATA_KEY } from "../shared/types.ts";
 import {
   getRecordedAgentContextFingerprint,
-  resolveEngineerContext,
+  resolveWorkerContext,
 } from "../server/context-resolver.ts";
 import { DREAM_METADATA_KEY } from "../server/knowledge.ts";
 import {
   recordProviderAppendPromptSupport,
-  startOrMessageEngineer,
+  startOrMessageWorker,
 } from "../server/orchestrator.ts";
-import { saveEngineer, writeProjectTeam } from "../server/storage.ts";
-import { createEngineerTools } from "../server/tools.ts";
+import { saveWorker, writeProjectWorkforce } from "../server/storage.ts";
+import { createFactoryTools } from "../server/tools.ts";
 import {
   createMockPaseo,
   createMockPluginServer,
   createTempEnv,
   makeAgent,
-  makeEngineer,
+  makeWorker,
   makeHookAgent,
   makeWorkspace,
   waitFor,
 } from "./helpers/mock-paseo.mjs";
 
 test("append vs ACP/inline injection happens exactly once with Global before Project precedence", async () => {
-  const env = await createTempEnv("paseo-engineers-ctx-once-");
+  const env = await createTempEnv("factory-ctx-once-");
   const server = createMockPluginServer();
   const cleanup = contribute(server);
 
@@ -40,33 +40,33 @@ test("append vs ACP/inline injection happens exactly once with Global before Pro
     recordProviderAppendPromptSupport("synth-ctx-native", true);
     recordProviderAppendPromptSupport("synth-ctx-inline", false);
 
-    const engNative = makeEngineer({
+    const workerNative = makeWorker({
       slug: "fe-native",
       name: "FE Native",
       provider: "synth-ctx-native",
       globalMemoryEnabled: true,
       globalSkillsEnabled: true,
     });
-    const engInline = makeEngineer({
+    const workerInline = makeWorker({
       slug: "fe-inline",
       name: "FE Inline",
       provider: "synth-ctx-inline",
       globalMemoryEnabled: true,
       globalSkillsEnabled: true,
     });
-    await Promise.all([saveEngineer(engNative), saveEngineer(engInline)]);
-    await writeProjectTeam(env.projectDir, {
+    await Promise.all([saveWorker(workerNative), saveWorker(workerInline)]);
+    await writeProjectWorkforce(env.projectDir, {
       version: 1,
-      engineers: {
+      workers: {
         "fe-native": { projectMemoryEnabled: true, projectSkillsEnabled: true },
         "fe-inline": { projectMemoryEnabled: true, projectSkillsEnabled: true },
       },
     });
 
-    const globalRoot = path.dirname(env.engineersDir);
+    const globalRoot = path.dirname(env.workersDir);
     for (const slug of ["fe-native", "fe-inline"]) {
       const gMem = path.join(globalRoot, "memory", slug, "memory.md");
-      const pMem = path.join(env.projectDir, ".paseo", "engineers", slug, "memory.md");
+      const pMem = path.join(env.projectDir, ".paseo-factory", "workers", slug, "memory.md");
       await mkdir(path.dirname(gMem), { recursive: true });
       await mkdir(path.dirname(pMem), { recursive: true });
       await writeFile(gMem, `GLOBAL_MEM_${slug}\n`, "utf8");
@@ -79,15 +79,15 @@ test("append vs ACP/inline injection happens exactly once with Global before Pro
       workspaces: [ws],
     });
 
-    // 1. Native path: startOrMessageEngineer does NOT inline; open.before appends once
-    const startedNative = await startOrMessageEngineer(mock.paseo, {
+    // 1. Native path: startOrMessageWorker does NOT inline; open.before appends once
+    const startedNative = await startOrMessageWorker(mock.paseo, {
       workspaceId: "ws_ctx",
-      engineerSlug: "fe-native",
+      workerSlug: "fe-native",
       message: "Hello native",
     });
     const nativeCreate = mock.calls.agentsCreate[0];
-    assert.equal(nativeCreate.metadata[ENGINEER_METADATA_KEY].inlineContextInjected, false);
-    assert.doesNotMatch(nativeCreate.prompt, /\[Engineering Team Context\]/);
+    assert.equal(nativeCreate.metadata[WORKER_METADATA_KEY].inlineContextInjected, false);
+    assert.doesNotMatch(nativeCreate.prompt, /\[Factory Workforce Context\]/);
 
     const openNative = await server.invokeHook(
       "agent.open.before",
@@ -113,16 +113,16 @@ test("append vs ACP/inline injection happens exactly once with Global before Pro
     assert.match(nativeAppended, /Precedence:.*Project memory and decisions override Global/);
     assert.equal(openNative.tools.length, 6);
 
-    // 2. Inline path: startOrMessageEngineer injects once; open.before reason="create" appends ZERO prompts
-    const startedInline = await startOrMessageEngineer(mock.paseo, {
+    // 2. Inline path: startOrMessageWorker injects once; open.before reason="create" appends ZERO prompts
+    const startedInline = await startOrMessageWorker(mock.paseo, {
       workspaceId: "ws_ctx",
-      engineerSlug: "fe-inline",
+      workerSlug: "fe-inline",
       message: "Hello inline",
     });
     const inlineCreate = mock.calls.agentsCreate[1];
-    assert.equal(inlineCreate.metadata[ENGINEER_METADATA_KEY].inlineContextInjected, true);
-    assert.match(inlineCreate.metadata[ENGINEER_METADATA_KEY].contextFingerprint, /^[a-f0-9]{64}$/);
-    assert.equal((inlineCreate.prompt.match(/\[Engineering Team Context\]/g) ?? []).length, 1);
+    assert.equal(inlineCreate.metadata[WORKER_METADATA_KEY].inlineContextInjected, true);
+    assert.match(inlineCreate.metadata[WORKER_METADATA_KEY].contextFingerprint, /^[a-f0-9]{64}$/);
+    assert.equal((inlineCreate.prompt.match(/\[Factory Workforce Context\]/g) ?? []).length, 1);
     assert.match(inlineCreate.prompt, /GLOBAL_MEM_fe-inline/);
     assert.match(inlineCreate.prompt, /PROJECT_MEM_fe-inline/);
 
@@ -154,13 +154,13 @@ test("append vs ACP/inline injection happens exactly once with Global before Pro
 });
 
 test("fingerprint parity across all resolvers and contextDriftRpc detects real changes while ignoring transient/disabled state", async () => {
-  const env = await createTempEnv("paseo-engineers-drift-");
+  const env = await createTempEnv("factory-drift-");
   const server = createMockPluginServer();
   const cleanup = contribute(server);
 
   try {
     recordProviderAppendPromptSupport("synth-drift-native", true);
-    const eng = makeEngineer({
+    const worker = makeWorker({
       slug: "fe",
       name: "FE",
       modelConfigMode: "profile",
@@ -169,12 +169,12 @@ test("fingerprint parity across all resolvers and contextDriftRpc detects real c
       globalMemoryEnabled: false,
       globalSkillsEnabled: false,
     });
-    const mate = makeEngineer({ slug: "qa", name: "QA", guilds: ["QA"] });
-    await Promise.all([saveEngineer(eng), saveEngineer(mate)]);
+    const mate = makeWorker({ slug: "qa", name: "QA", teams: ["QA"] });
+    await Promise.all([saveWorker(worker), saveWorker(mate)]);
     const assignment = { projectMemoryEnabled: true, projectSkillsEnabled: true };
-    await writeProjectTeam(env.projectDir, {
+    await writeProjectWorkforce(env.projectDir, {
       version: 1,
-      engineers: { fe: assignment, qa: {} },
+      workers: { fe: assignment, qa: {} },
     });
 
     const profileState = {
@@ -188,7 +188,7 @@ test("fingerprint parity across all resolvers and contextDriftRpc detects real c
     };
     const ws = makeWorkspace({ id: "ws_dr", projectId: "prj_dr", projectDisplayName: "DriftProj", projectRootPath: env.projectDir });
     let liveAgents = [
-      makeAgent({ id: "agent_fe", workspaceId: "ws_dr", status: "idle", engineerSlug: "fe", engineerName: "FE" }),
+      makeAgent({ id: "agent_fe", workspaceId: "ws_dr", status: "idle", workerSlug: "fe", workerName: "FE" }),
     ];
 
     const makeMock = () =>
@@ -200,28 +200,28 @@ test("fingerprint parity across all resolvers and contextDriftRpc detects real c
       });
 
     const mock = makeMock();
-    const projTarget = { scope: "project", projectPath: env.projectDir, engineerSlug: "fe" };
-    const globalTarget = { scope: "global", engineerSlug: "fe" };
+    const projTarget = { scope: "project", projectPath: env.projectDir, workerSlug: "fe" };
+    const globalTarget = { scope: "global", workerSlug: "fe" };
 
-    // 1. Fingerprint parity across preview, resolveEngineerContext, engineers_get_context, and open.before
+    // 1. Fingerprint parity across preview, resolveWorkerContext, factory_get_context, and open.before
     const preview = await server.invokeRpc(
       previewRoleContextRpc,
-      { engineerSlug: "fe", workspaceId: "ws_dr" },
+      { workerSlug: "fe", workspaceId: "ws_dr" },
       { paseo: mock.paseo },
     );
-    const direct = await resolveEngineerContext({
+    const direct = await resolveWorkerContext({
       paseo: mock.paseo,
-      engineer: eng,
+      worker,
       assigned: [
-        { engineer: eng, isDefault: false, activeInstances: [] },
-        { engineer: mate, isDefault: false, activeInstances: [] },
+        { worker, isDefault: false, activeInstances: [] },
+        { worker: mate, isDefault: false, activeInstances: [] },
       ],
       assignment,
       projectPath: env.projectDir,
       projectName: "DriftProj",
-      isAssignedEngineer: true,
+      isAssignedWorker: true,
     });
-    const getCtxTool = createEngineerTools().find((t) => t.name === "engineers_get_context");
+    const getCtxTool = createFactoryTools().find((t) => t.name === "factory_get_context");
     const toolCtx = await getCtxTool.execute(
       {},
       {
@@ -230,7 +230,7 @@ test("fingerprint parity across all resolvers and contextDriftRpc detects real c
           id: "agent_fe",
           workspaceId: "ws_dr",
           cwd: env.projectDir,
-          metadata: { [ENGINEER_METADATA_KEY]: { engineerSlug: "fe" } },
+          metadata: { [WORKER_METADATA_KEY]: { workerSlug: "fe" } },
         }),
         notifications: {},
         signal: new AbortController().signal,
@@ -252,7 +252,7 @@ test("fingerprint parity across all resolvers and contextDriftRpc detects real c
           purpose: "interactive",
           background: false,
           labels: {},
-          metadata: { [ENGINEER_METADATA_KEY]: { engineerSlug: "fe" } },
+          metadata: { [WORKER_METADATA_KEY]: { workerSlug: "fe" } },
           capabilities: { tools: true, disabledTools: [], appendSystemPrompt: true, mcpServers: false },
           tools: [],
         },
@@ -263,14 +263,14 @@ test("fingerprint parity across all resolvers and contextDriftRpc detects real c
     assert.equal(recorded.fingerprint, direct.contextFingerprint);
     assert.deepEqual(
       await server.invokeRpc(contextDriftRpc, { workspaceId: "ws_dr", agentId: "agent_fe" }, { paseo: mock.paseo }),
-      { engineerSlug: "fe", stale: false },
+      { workerSlug: "fe", stale: false },
     );
 
     // 2. Non-drift mutations keep stale === false
     liveAgents = [
       ...liveAgents,
-      makeAgent({ id: "agent_fe_2", workspaceId: "ws_dr", status: "running", engineerSlug: "fe", engineerName: "FE" }),
-      makeAgent({ id: "agent_qa", workspaceId: "ws_dr", status: "running", engineerSlug: "qa", engineerName: "QA" }),
+      makeAgent({ id: "agent_fe_2", workspaceId: "ws_dr", status: "running", workerSlug: "fe", workerName: "FE" }),
+      makeAgent({ id: "agent_qa", workspaceId: "ws_dr", status: "running", workerSlug: "qa", workerName: "QA" }),
     ];
     await server.invokeRpc(
       knowledgeWriteRpc,
@@ -279,7 +279,7 @@ test("fingerprint parity across all resolvers and contextDriftRpc detects real c
     );
     assert.deepEqual(
       await server.invokeRpc(contextDriftRpc, { workspaceId: "ws_dr", agentId: "agent_fe" }, { paseo: makeMock().paseo }),
-      { engineerSlug: "fe", stale: false },
+      { workerSlug: "fe", stale: false },
     );
 
     // Helper to reset recorded fingerprint via open.before before each real-drift check
@@ -297,7 +297,7 @@ test("fingerprint parity across all resolvers and contextDriftRpc detects real c
             purpose: "interactive",
             background: false,
             labels: {},
-            metadata: { [ENGINEER_METADATA_KEY]: { engineerSlug: "fe" } },
+            metadata: { [WORKER_METADATA_KEY]: { workerSlug: "fe" } },
             capabilities: { tools: false, disabledTools: [], appendSystemPrompt: true, mcpServers: false },
             tools: [],
           },
@@ -339,7 +339,7 @@ test("fingerprint parity across all resolvers and contextDriftRpc detects real c
     );
     assert.deepEqual(
       await server.invokeRpc(contextDriftRpc, { workspaceId: "ws_dr", agentId: "agent_fe" }, { paseo: makeMock().paseo }),
-      { engineerSlug: "fe", stale: false },
+      { workerSlug: "fe", stale: false },
     );
 
     // 3b2. Creating decisions-archive.md -> stale: true (archiveExists changed), editing its body -> stale: false
@@ -359,7 +359,7 @@ test("fingerprint parity across all resolvers and contextDriftRpc detects real c
     );
     assert.deepEqual(
       await server.invokeRpc(contextDriftRpc, { workspaceId: "ws_dr", agentId: "agent_fe" }, { paseo: makeMock().paseo }),
-      { engineerSlug: "fe", stale: false },
+      { workerSlug: "fe", stale: false },
     );
 
     // 3c. Creating an enabled project skill -> stale: true, and modifying its supporting file -> stale: true
@@ -389,26 +389,26 @@ test("fingerprint parity across all resolvers and contextDriftRpc detects real c
     profileState.model = "m2";
     assert.equal((await server.invokeRpc(contextDriftRpc, { workspaceId: "ws_dr", agentId: "agent_fe" }, { paseo: makeMock().paseo })).stale, true);
 
-    // 3e. Engineer definition edit -> stale: true
+    // 3e. Worker definition edit -> stale: true
     await rebaseline();
-    await saveEngineer({ ...eng, goal: "New goal!" });
+    await saveWorker({ ...worker, goal: "New goal!" });
     assert.equal((await server.invokeRpc(contextDriftRpc, { workspaceId: "ws_dr", agentId: "agent_fe" }, { paseo: makeMock().paseo })).stale, true);
 
     // 3f. Teammate roster edit -> stale: true
     await rebaseline();
-    await writeProjectTeam(env.projectDir, { version: 1, engineers: { fe: assignment } });
+    await writeProjectWorkforce(env.projectDir, { version: 1, workers: { fe: assignment } });
     assert.equal((await server.invokeRpc(contextDriftRpc, { workspaceId: "ws_dr", agentId: "agent_fe" }, { paseo: makeMock().paseo })).stale, true);
 
-    // 4. Non-engineer, background, dream agents return { engineerSlug: null, stale: false }
+    // 4. Non-worker, background, dream agents return { workerSlug: null, stale: false }
     liveAgents.push(
       makeAgent({ id: "a_plain", workspaceId: "ws_dr", title: "Plain" }),
-      makeAgent({ id: "a_bg", workspaceId: "ws_dr", background: true, engineerSlug: "fe" }),
-      makeAgent({ id: "a_dr", workspaceId: "ws_dr", metadata: { [DREAM_METADATA_KEY]: "d1", [ENGINEER_METADATA_KEY]: { engineerSlug: "fe" } } }),
+      makeAgent({ id: "a_bg", workspaceId: "ws_dr", background: true, workerSlug: "fe" }),
+      makeAgent({ id: "a_dr", workspaceId: "ws_dr", metadata: { [DREAM_METADATA_KEY]: "d1", [WORKER_METADATA_KEY]: { workerSlug: "fe" } } }),
     );
     for (const id of ["a_plain", "a_bg", "a_dr"]) {
       assert.deepEqual(
         await server.invokeRpc(contextDriftRpc, { workspaceId: "ws_dr", agentId: id }, { paseo: makeMock().paseo }),
-        { engineerSlug: null, stale: false },
+        { workerSlug: null, stale: false },
       );
     }
 

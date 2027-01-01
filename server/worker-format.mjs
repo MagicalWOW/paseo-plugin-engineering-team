@@ -1,13 +1,13 @@
 /**
- * Canonical zero-dependency parser and serializer for Paseo Engineer Markdown
- * files (YAML frontmatter + Markdown sections) and project team JSON files
- * (`.paseo/engineers.json`).
+ * Canonical zero-dependency parser and serializer for Factory Worker Markdown
+ * files (YAML frontmatter + Markdown sections) and project workforce JSON files
+ * (`.paseo-factory/config.json`).
  *
- * Shared directly by the `paseo-engineers` server runtime and the
- * `scripts/paseo-engineers.mjs` CLI.
+ * Shared directly by the `factory` server runtime and the
+ * `scripts/factory.mjs` CLI.
  */
 
-export const ENGINEER_SLUG_REGEX = /^[a-z0-9][a-z0-9_-]*$/;
+export const WORKER_SLUG_REGEX = /^[a-z0-9][a-z0-9_-]*$/;
 
 const SIMPLE_YAML_KEY_REGEX = /^[A-Za-z_][A-Za-z0-9_.-]*$/;
 // ASCII space only (never \t, \r, \n) and no leading YAML indicator characters (@, +, -, ?, :, #, etc.).
@@ -34,7 +34,7 @@ function compareCodeUnits(a, b) {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 
-/** Convert any display name or guild name into a clean lowercase slug. */
+/** Convert any display name or team name into a clean lowercase slug. */
 export function slugify(input) {
   return String(input ?? "")
     .trim()
@@ -44,11 +44,11 @@ export function slugify(input) {
     .replace(/^[-_]+|[-_]+$/g, "");
 }
 
-/** Deduplicate and trim a list of guild labels while keeping first-seen display casing. */
-export function normalizeGuilds(guilds) {
+/** Deduplicate and trim a list of team labels while keeping first-seen display casing. */
+export function normalizeTeams(teams) {
   const seen = new Set();
   const out = [];
-  for (const raw of guilds ?? []) {
+  for (const raw of teams ?? []) {
     const trimmed = String(raw ?? "").trim();
     if (!trimmed) continue;
     const key = slugify(trimmed);
@@ -320,7 +320,7 @@ function parseInlineStringArray(raw) {
   if (trimmed === "[]") return [];
   if (trimmed.startsWith("[")) {
     if (!trimmed.endsWith("]")) {
-      throw new Error(`Unterminated YAML sequence for guilds: ${trimmed}`);
+      throw new Error(`Unterminated YAML sequence for teams: ${trimmed}`);
     }
     const inner = trimmed.slice(1, -1).trim();
     if (!inner) return [];
@@ -328,10 +328,10 @@ function parseInlineStringArray(raw) {
     for (const part of splitTopLevelCommas(inner)) {
       const partTrimmed = part.trim();
       if (!partTrimmed) {
-        throw new Error(`Empty item in guilds sequence: ${trimmed}`);
+        throw new Error(`Empty item in teams sequence: ${trimmed}`);
       }
       if (partTrimmed.startsWith("[") || partTrimmed.startsWith("{")) {
-        throw new Error(`Nested collection is not supported in guilds: ${trimmed}`);
+        throw new Error(`Nested collection is not supported in teams: ${trimmed}`);
       }
       const value = parseYamlStringScalar(partTrimmed).value.trim();
       if (value) items.push(value);
@@ -339,7 +339,7 @@ function parseInlineStringArray(raw) {
     return items;
   }
   if (trimmed.startsWith("{")) {
-    throw new Error(`Expected array or string for guilds, got mapping: ${trimmed}`);
+    throw new Error(`Expected array or string for teams, got mapping: ${trimmed}`);
   }
   const { value, wasQuoted } = parseYamlStringScalar(trimmed);
   const clean = value.trim();
@@ -417,9 +417,9 @@ function parseFrontmatterBlock(lines) {
     }
     const rawValue = stripUnquotedComment(line.slice(colonIdx + 1)).trim();
 
-    if (key === "guilds") {
+    if (key === "teams") {
       if (rawValue.length > 0) {
-        data.guilds = parseInlineStringArray(rawValue);
+        data.teams = parseInlineStringArray(rawValue);
         index += 1;
       } else {
         const items = [];
@@ -435,7 +435,7 @@ function parseFrontmatterBlock(lines) {
           const itemMatch = nextLine.match(/^\s+-(?:\s+(.*))?$/);
           if (!itemMatch) {
             throw new Error(
-              `Malformed guilds list entry on frontmatter line ${index + 1}: "${nextLine}".`,
+              `Malformed teams list entry on frontmatter line ${index + 1}: "${nextLine}".`,
             );
           }
           const rawItem = (itemMatch[1] ?? "").trim();
@@ -443,7 +443,7 @@ function parseFrontmatterBlock(lines) {
           if (itemValue) items.push(itemValue);
           index += 1;
         }
-        data.guilds = items;
+        data.teams = items;
       }
       continue;
     }
@@ -592,10 +592,10 @@ function parseBodySections(lines) {
   );
 }
 
-/** Parse a global Engineer Markdown document into a normalized EngineerConfig object. */
-export function parseEngineerMarkdown(text, fallbackSlug) {
+/** Parse a global Worker Markdown document into a normalized WorkerConfig object. */
+export function parseWorkerMarkdown(text, fallbackSlug) {
   if (typeof text !== "string") {
-    throw new Error("Engineer markdown content must be a string.");
+    throw new Error("Worker markdown content must be a string.");
   }
 
   let normalizedText = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
@@ -603,7 +603,7 @@ export function parseEngineerMarkdown(text, fallbackSlug) {
   const lines = normalizedText.split("\n");
 
   if (!/^---[ \t]*$/.test(lines[0] ?? "")) {
-    throw new Error("Invalid Engineer markdown: missing opening YAML frontmatter delimiter '---'.");
+    throw new Error("Invalid Worker markdown: missing opening YAML frontmatter delimiter '---'.");
   }
 
   let endIndex = -1;
@@ -614,7 +614,7 @@ export function parseEngineerMarkdown(text, fallbackSlug) {
     }
   }
   if (endIndex === -1) {
-    throw new Error("Invalid Engineer markdown: unterminated YAML frontmatter (missing closing '---').");
+    throw new Error("Invalid Worker markdown: unterminated YAML frontmatter (missing closing '---').");
   }
 
   const frontmatter = parseFrontmatterBlock(lines.slice(1, endIndex));
@@ -623,22 +623,22 @@ export function parseEngineerMarkdown(text, fallbackSlug) {
   let resolvedSlug = "";
   if (frontmatter.slug !== undefined && frontmatter.slug.trim() !== "") {
     const trimmedSlug = frontmatter.slug.trim();
-    if (!ENGINEER_SLUG_REGEX.test(trimmedSlug)) {
-      throw new Error(`Invalid engineer slug "${trimmedSlug}" in frontmatter.`);
+    if (!WORKER_SLUG_REGEX.test(trimmedSlug)) {
+      throw new Error(`Invalid worker slug "${trimmedSlug}" in frontmatter.`);
     }
     resolvedSlug = trimmedSlug;
   } else if (fallbackSlug !== undefined && String(fallbackSlug).trim() !== "") {
     const trimmedFallback = String(fallbackSlug).trim();
-    if (!ENGINEER_SLUG_REGEX.test(trimmedFallback)) {
-      throw new Error(`Invalid fallback engineer slug "${trimmedFallback}".`);
+    if (!WORKER_SLUG_REGEX.test(trimmedFallback)) {
+      throw new Error(`Invalid fallback worker slug "${trimmedFallback}".`);
     }
     resolvedSlug = trimmedFallback;
   } else if (frontmatter.name && frontmatter.name.trim() !== "") {
     resolvedSlug = slugify(frontmatter.name);
   }
 
-  if (!resolvedSlug || !ENGINEER_SLUG_REGEX.test(resolvedSlug)) {
-    throw new Error(`Missing or invalid engineer slug "${resolvedSlug}".`);
+  if (!resolvedSlug || !WORKER_SLUG_REGEX.test(resolvedSlug)) {
+    throw new Error(`Missing or invalid worker slug "${resolvedSlug}".`);
   }
 
   const resolvedName = (frontmatter.name ?? "").trim() || resolvedSlug;
@@ -646,7 +646,7 @@ export function parseEngineerMarkdown(text, fallbackSlug) {
   return {
     slug: resolvedSlug,
     name: resolvedName,
-    guilds: normalizeGuilds(frontmatter.guilds ?? []),
+    teams: normalizeTeams(frontmatter.teams ?? []),
     goal: sections.goal,
     jobDescription: sections.jobDescription,
     successCriteria: sections.successCriteria,
@@ -668,21 +668,21 @@ export function parseEngineerMarkdown(text, fallbackSlug) {
   };
 }
 
-/** Serialize an EngineerConfig object into canonical YAML frontmatter + Markdown. */
-export function serializeEngineerMarkdown(value) {
+/** Serialize a WorkerConfig object into canonical YAML frontmatter + Markdown. */
+export function serializeWorkerMarkdown(value) {
   if (!isPlainObject(value)) {
-    throw new Error("Engineer config must be a plain object.");
+    throw new Error("Worker config must be a plain object.");
   }
 
   const rawSlug = typeof value.slug === "string" ? value.slug.trim() : "";
-  const slug = ENGINEER_SLUG_REGEX.test(rawSlug) ? rawSlug : slugify(rawSlug);
-  if (!slug || !ENGINEER_SLUG_REGEX.test(slug)) {
-    throw new Error(`Invalid engineer slug "${String(value.slug ?? "")}".`);
+  const slug = WORKER_SLUG_REGEX.test(rawSlug) ? rawSlug : slugify(rawSlug);
+  if (!slug || !WORKER_SLUG_REGEX.test(slug)) {
+    throw new Error(`Invalid worker slug "${String(value.slug ?? "")}".`);
   }
 
   const name = typeof value.name === "string" ? value.name.trim() : "";
   if (!name) {
-    throw new Error("Engineer name cannot be empty.");
+    throw new Error("Worker name cannot be empty.");
   }
 
   const mode = value.modelConfigMode ?? "custom";
@@ -695,15 +695,15 @@ export function serializeEngineerMarkdown(value) {
     }
   }
 
-  const guilds = normalizeGuilds(value.guilds ?? []);
+  const teams = normalizeTeams(value.teams ?? []);
   const providerOptions = validateProviderOptions(value.providerOptions ?? {});
 
   const lines = ["---", `slug: ${formatYamlScalar(slug)}`, `name: ${formatYamlScalar(name)}`];
 
-  if (guilds.length === 0) {
-    lines.push("guilds: []");
+  if (teams.length === 0) {
+    lines.push("teams: []");
   } else {
-    lines.push("guilds:", ...guilds.map((g) => `  - ${formatYamlScalar(g)}`));
+    lines.push("teams:", ...teams.map((t) => `  - ${formatYamlScalar(t)}`));
   }
 
   lines.push(`modelConfigMode: ${formatYamlScalar(mode)}`);
@@ -737,35 +737,35 @@ export function serializeEngineerMarkdown(value) {
   return `${lines.join("\n")}\n`;
 }
 
-/** Validate and normalize a ProjectTeamConfig (sorted keys, at most one default). */
-export function normalizeProjectTeamConfig(value) {
+/** Validate and normalize a ProjectWorkforceConfig (sorted keys, at most one default). */
+export function normalizeProjectWorkforceConfig(value) {
   if (!isPlainObject(value)) {
-    throw new Error("Project team config must be a JSON object.");
+    throw new Error("Project workforce config must be a JSON object.");
   }
   if (value.version !== undefined && value.version !== 1) {
     throw new Error(
-      `Unsupported project team config version ${JSON.stringify(value.version)} (expected 1).`,
+      `Unsupported project workforce config version ${JSON.stringify(value.version)} (expected 1).`,
     );
   }
-  const rawEngineers = value.engineers === undefined ? {} : value.engineers;
-  if (!isPlainObject(rawEngineers)) {
-    throw new Error('Project team config "engineers" field must be an object.');
+  const rawWorkers = value.workers === undefined ? {} : value.workers;
+  if (!isPlainObject(rawWorkers)) {
+    throw new Error('Project workforce config "workers" field must be an object.');
   }
 
-  const normalizedEngineers = {};
+  const normalizedWorkers = {};
   let sawDefault = false;
 
-  for (const slug of Object.keys(rawEngineers).sort(compareCodeUnits)) {
-    if (!ENGINEER_SLUG_REGEX.test(slug)) {
-      throw new Error(`Invalid engineer slug "${slug}" in project team config.`);
+  for (const slug of Object.keys(rawWorkers).sort(compareCodeUnits)) {
+    if (!WORKER_SLUG_REGEX.test(slug)) {
+      throw new Error(`Invalid worker slug "${slug}" in project workforce config.`);
     }
-    const entry = rawEngineers[slug];
+    const entry = rawWorkers[slug];
     if (!isPlainObject(entry)) {
-      throw new Error(`Invalid assignment entry for engineer "${slug}" (expected an object).`);
+      throw new Error(`Invalid assignment entry for worker "${slug}" (expected an object).`);
     }
     for (const flag of ["default", ...PROJECT_ASSIGNMENT_BOOL_KEYS]) {
       if (entry[flag] !== undefined && typeof entry[flag] !== "boolean") {
-        throw new Error(`Invalid "${flag}" flag for engineer "${slug}" (expected a boolean).`);
+        throw new Error(`Invalid "${flag}" flag for worker "${slug}" (expected a boolean).`);
       }
     }
     const isDefault = entry.default === true && !sawDefault;
@@ -774,19 +774,19 @@ export function normalizeProjectTeamConfig(value) {
     for (const flag of PROJECT_ASSIGNMENT_BOOL_KEYS) {
       if (entry[flag] !== undefined) normalizedEntry[flag] = entry[flag];
     }
-    normalizedEngineers[slug] = normalizedEntry;
+    normalizedWorkers[slug] = normalizedEntry;
   }
 
   return {
     version: 1,
-    engineers: normalizedEngineers,
+    workers: normalizedWorkers,
   };
 }
 
-/** Parse a `.paseo/engineers.json` text payload into a normalized ProjectTeamConfig. */
-export function parseProjectTeam(text) {
+/** Parse a `.paseo-factory/config.json` text payload into a normalized ProjectWorkforceConfig. */
+export function parseProjectWorkforce(text) {
   if (typeof text !== "string") {
-    throw new Error("Project team config text must be a string.");
+    throw new Error("Project workforce config text must be a string.");
   }
   const cleaned = text.replace(/^\uFEFF/, "");
   let parsed;
@@ -794,14 +794,14 @@ export function parseProjectTeam(text) {
     parsed = JSON.parse(cleaned);
   } catch (err) {
     throw new Error(
-      `Invalid JSON in project team config: ${err instanceof Error ? err.message : String(err)}`,
+      `Invalid JSON in project workforce config: ${err instanceof Error ? err.message : String(err)}`,
     );
   }
-  return normalizeProjectTeamConfig(parsed);
+  return normalizeProjectWorkforceConfig(parsed);
 }
 
-/** Serialize a ProjectTeamConfig into deterministic formatted JSON. */
-export function serializeProjectTeam(value) {
-  const normalized = normalizeProjectTeamConfig(value);
+/** Serialize a ProjectWorkforceConfig into deterministic formatted JSON. */
+export function serializeProjectWorkforce(value) {
+  const normalized = normalizeProjectWorkforceConfig(value);
   return `${JSON.stringify(normalized, null, 2)}\n`;
 }

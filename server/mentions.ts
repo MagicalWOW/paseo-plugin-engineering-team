@@ -8,11 +8,11 @@ import {
 } from "../shared/types";
 import { isDreamAgent } from "./knowledge";
 import {
-  findEngineerByHandle,
-  findGuildByHandle,
-  listWorkspaceTeam,
-  messageGuild,
-  startOrMessageEngineer,
+  findTeamByHandle,
+  findWorkerByHandle,
+  listWorkspaceWorkforce,
+  messageTeam,
+  startOrMessageWorker,
 } from "./orchestrator";
 import { ATTRIBUTED_MESSAGE_PREFIX, stripInlineContextBlocks } from "./prompts";
 
@@ -54,13 +54,13 @@ function markTurnProcessed(turnKey: string): void {
 
 function buildMentionSummary(deliveries: RoutingDelivery[], warnings: string[]): string {
   if (deliveries.length === 0) {
-    return warnings[0] ?? "No Engineers notified.";
+    return warnings[0] ?? "No Workers notified.";
   }
 
   const formatGroup = (action: RoutingDelivery["action"], verb: string): string => {
     const list = deliveries
       .filter((d) => d.action === action)
-      .map((d) => `${d.engineerName} (@${d.engineerSlug})`);
+      .map((d) => `${d.workerName} (@${d.workerSlug})`);
     return list.length > 0 ? `${verb} ${list.join(", ")}` : "";
   };
 
@@ -112,10 +112,10 @@ export async function handleTurnMentions(
       return;
     }
 
-    const team = await listWorkspaceTeam(paseo, agent.workspaceId, agent.cwd);
+    const workforce = await listWorkspaceWorkforce(paseo, agent.workspaceId, agent.cwd);
     // Mark processed before dispatching so concurrent turn.before / turn.after cannot double-dispatch.
     markTurnProcessed(turnKey);
-    if (team.assigned.length === 0) {
+    if (workforce.assigned.length === 0) {
       return;
     }
 
@@ -124,24 +124,24 @@ export async function handleTurnMentions(
       message: userText,
       fromAgentId: agent.id,
       fromLabel: `User (from ${agent.title?.trim() || "current tab"})`,
-      fromWorkspaceName: team.workspaceName,
+      fromWorkspaceName: workforce.workspaceName,
       source: "mention" as const,
-      team,
+      workforce,
     };
-    const seenEngineerSlugs = new Set<string>();
-    const seenGuildSlugs = new Set<string>();
+    const seenWorkerSlugs = new Set<string>();
+    const seenTeamSlugs = new Set<string>();
     const notifiedAgentIds = new Set<string>([agent.id]);
     const deliveries: RoutingDelivery[] = [];
     const warnings: string[] = [];
 
     for (const handle of handles) {
-      const entry = findEngineerByHandle(team.assigned, handle);
+      const entry = findWorkerByHandle(workforce.assigned, handle);
       if (entry) {
-        const slug = entry.engineer.slug;
-        if (seenEngineerSlugs.has(slug)) continue;
-        seenEngineerSlugs.add(slug);
+        const slug = entry.worker.slug;
+        if (seenWorkerSlugs.has(slug)) continue;
+        seenWorkerSlugs.add(slug);
 
-        // Skip sole self-mentions and engineers already notified via another target in this message.
+        // Skip sole self-mentions and workers already notified via another target in this message.
         if (
           entry.activeInstances.length > 0 &&
           (entry.activeInstances.every((inst) => inst.agentId === agent.id) ||
@@ -153,17 +153,17 @@ export async function handleTurnMentions(
         }
 
         try {
-          const result = await startOrMessageEngineer(paseo, {
+          const result = await startOrMessageWorker(paseo, {
             ...commonDispatch,
-            engineerSlug: slug,
+            workerSlug: slug,
             skipAgentId: agent.id,
           });
           notifiedAgentIds.add(result.agentId);
           deliveries.push({
-            targetType: "engineer",
-            targetHandle: `@${result.engineerSlug}`,
-            engineerSlug: result.engineerSlug,
-            engineerName: result.engineerName,
+            targetType: "worker",
+            targetHandle: `@${result.workerSlug}`,
+            workerSlug: result.workerSlug,
+            workerName: result.workerName,
             agentId: result.agentId,
             action: result.action,
           });
@@ -175,14 +175,14 @@ export async function handleTurnMentions(
         continue;
       }
 
-      const guildMatch = findGuildByHandle(team.assigned, handle);
-      if (!guildMatch || seenGuildSlugs.has(guildMatch.guildSlug)) continue;
-      seenGuildSlugs.add(guildMatch.guildSlug);
+      const teamMatch = findTeamByHandle(workforce.assigned, handle);
+      if (!teamMatch || seenTeamSlugs.has(teamMatch.teamSlug)) continue;
+      seenTeamSlugs.add(teamMatch.teamSlug);
 
       try {
-        const result = await messageGuild(paseo, {
+        const result = await messageTeam(paseo, {
           ...commonDispatch,
-          guild: guildMatch.guildSlug,
+          team: teamMatch.teamSlug,
           alreadyNotifiedAgentIds: notifiedAgentIds,
         });
         for (const delivery of result.deliveries) {
@@ -192,7 +192,7 @@ export async function handleTurnMentions(
         warnings.push(...result.warnings);
       } catch (error) {
         warnings.push(
-          `Failed to notify guild @${guildMatch.guildSlug}: ${error instanceof Error ? error.message : String(error)}`,
+          `Failed to notify team @${teamMatch.teamSlug}: ${error instanceof Error ? error.message : String(error)}`,
         );
       }
     }

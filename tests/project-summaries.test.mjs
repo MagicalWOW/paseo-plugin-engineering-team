@@ -4,9 +4,9 @@ import path from "node:path";
 import test from "node:test";
 import contribute from "../index.server.ts";
 import { listProjectSummaries } from "../server/project-summaries.ts";
-import { readProjectTeam, writeProjectTeam } from "../server/storage.ts";
+import { readProjectWorkforce, writeProjectWorkforce } from "../server/storage.ts";
 import { listProjectSummariesRpc } from "../shared/rpc.ts";
-import { ProjectTeamSummarySchema } from "../shared/types.ts";
+import { ProjectWorkforceSummarySchema } from "../shared/types.ts";
 import {
   captureConsoleErrors,
   createMockPaseo,
@@ -16,8 +16,8 @@ import {
 
 const SUMMARY_KEYS = ["assignedCount", "defaultSlug", "projectId", "projectPath", "status"];
 
-test("listProjectSummaries and project_engineers.list_summaries return empty array when no projects are registered", async () => {
-  const env = await createTempEnv("paseo-engineers-summaries-empty-");
+test("listProjectSummaries and project_factory.list_summaries return empty array when no projects are registered", async () => {
+  const env = await createTempEnv("factory-summaries-empty-");
   const server = createMockPluginServer();
   const cleanup = contribute(server);
 
@@ -33,8 +33,8 @@ test("listProjectSummaries and project_engineers.list_summaries return empty arr
   }
 });
 
-test("project_engineers.list_summaries handles ok/invalid/unavailable states, isolates errors, and preserves order", async () => {
-  const env = await createTempEnv("paseo-engineers-summaries-all-");
+test("project_factory.list_summaries handles ok/invalid/unavailable states, isolates errors, and preserves order", async () => {
+  const env = await createTempEnv("factory-summaries-all-");
   const server = createMockPluginServer();
   const cleanup = contribute(server);
 
@@ -52,38 +52,38 @@ test("project_engineers.list_summaries handles ok/invalid/unavailable states, is
 
     await Promise.all([
       mkdir(okDefaultDir, { recursive: true }),
-      mkdir(path.join(badJsonDir, ".paseo"), { recursive: true }),
+      mkdir(path.join(badJsonDir, ".paseo-factory"), { recursive: true }),
       mkdir(noConfigDir, { recursive: true }),
       mkdir(symlinkDotPaseoDir, { recursive: true }),
       mkdir(externalDir, { recursive: true }),
       mkdir(okNoDefaultDir, { recursive: true }),
-      mkdir(path.join(badSchemaDir, ".paseo"), { recursive: true }),
+      mkdir(path.join(badSchemaDir, ".paseo-factory"), { recursive: true }),
     ]);
 
-    await mkdir(path.join(okDefaultDir, ".paseo"), { recursive: true });
+    await mkdir(path.join(okDefaultDir, ".paseo-factory"), { recursive: true });
     await writeFile(
-      path.join(okDefaultDir, ".paseo", "engineers.json"),
+      path.join(okDefaultDir, ".paseo-factory", "config.json"),
       JSON.stringify({
         version: 1,
-        engineers: {
+        workers: {
           alpha: { default: true, instructions: "Legacy instruction ignored by summary scan" },
           beta: { instructions: "Also ignored" },
         },
       }),
       "utf8",
     );
-    await writeFile(path.join(badJsonDir, ".paseo", "engineers.json"), "{ not valid json", "utf8");
-    await symlink(externalDir, path.join(symlinkDotPaseoDir, ".paseo"));
+    await writeFile(path.join(badJsonDir, ".paseo-factory", "config.json"), "{ not valid json", "utf8");
+    await symlink(externalDir, path.join(symlinkDotPaseoDir, ".paseo-factory"));
     await writeFile(fileRootPath, "plain file", "utf8");
-    await writeProjectTeam(okNoDefaultDir, {
+    await writeProjectWorkforce(okNoDefaultDir, {
       version: 1,
-      engineers: {
+      workers: {
         gamma: {},
       },
     });
     await writeFile(
-      path.join(badSchemaDir, ".paseo", "engineers.json"),
-      '{"version":2,"engineers":{}}',
+      path.join(badSchemaDir, ".paseo-factory", "config.json"),
+      '{"version":2,"workers":{}}',
       "utf8",
     );
     await symlink(okDefaultDir, symlinkRootPath);
@@ -214,7 +214,7 @@ test("project_engineers.list_summaries handles ok/invalid/unavailable states, is
     assert.equal(rpcCapture.errors.length, 2);
 
     for (const summary of parsedOutput.summaries) {
-      ProjectTeamSummarySchema.parse(summary);
+      ProjectWorkforceSummarySchema.parse(summary);
       assert.deepEqual(Object.keys(summary).sort(), SUMMARY_KEYS);
     }
   } finally {
@@ -223,18 +223,18 @@ test("project_engineers.list_summaries handles ok/invalid/unavailable states, is
   }
 });
 
-test("readProjectTeam throwOnIoError and listProjectSummaries classify EACCES as unavailable while directory engineers.json is invalid", async () => {
-  const env = await createTempEnv("paseo-engineers-summaries-io-");
+test("readProjectWorkforce throwOnIoError and listProjectSummaries classify EACCES as unavailable while directory config.json is invalid", async () => {
+  const env = await createTempEnv("factory-summaries-io-");
   let unreadableFile = null;
 
   try {
     const okDir = path.join(env.root, "proj-ok");
     const dirFileProj = path.join(env.root, "proj-dir-file");
     await mkdir(okDir, { recursive: true });
-    await mkdir(path.join(dirFileProj, ".paseo", "engineers.json"), { recursive: true });
-    await writeProjectTeam(okDir, {
+    await mkdir(path.join(dirFileProj, ".paseo-factory", "config.json"), { recursive: true });
+    await writeProjectWorkforce(okDir, {
       version: 1,
-      engineers: { alpha: { default: true } },
+      workers: { alpha: { default: true } },
     });
 
     const projects = [
@@ -262,19 +262,19 @@ test("readProjectTeam throwOnIoError and listProjectSummaries classify EACCES as
     if (isNonRoot) {
       const unreadableDir = path.join(env.root, "proj-unreadable");
       await mkdir(unreadableDir, { recursive: true });
-      await writeProjectTeam(unreadableDir, {
+      await writeProjectWorkforce(unreadableDir, {
         version: 1,
-        engineers: { beta: {} },
+        workers: { beta: {} },
       });
-      unreadableFile = path.join(unreadableDir, ".paseo", "engineers.json");
+      unreadableFile = path.join(unreadableDir, ".paseo-factory", "config.json");
       await chmod(unreadableFile, 0o000);
 
       await assert.rejects(
-        () => readProjectTeam(unreadableDir, undefined, { throwOnIoError: true }),
+        () => readProjectWorkforce(unreadableDir, undefined, { throwOnIoError: true }),
         (error) => error?.code === "EACCES",
       );
 
-      const defaultRead = await captureConsoleErrors(() => readProjectTeam(unreadableDir));
+      const defaultRead = await captureConsoleErrors(() => readProjectWorkforce(unreadableDir));
       assert.equal(defaultRead.result.exists, true);
       assert.match(defaultRead.result.parseError ?? "", /EACCES|permission/i);
       assert.equal(defaultRead.errors.length, 1);

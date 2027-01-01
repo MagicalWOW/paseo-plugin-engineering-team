@@ -14,16 +14,18 @@ import {
 import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import {
-  ENGINEER_SLUG_REGEX,
-  type EngineerConfig,
   isGlobalMemoryEnabled,
   isGlobalSkillsEnabled,
   type KnowledgeTarget,
   type ModelConfigMode,
-  normalizeGuilds,
+  normalizeTeams,
   type ProviderOptionValue,
   slugify,
+  WORKER_SLUG_REGEX,
+  type WorkerConfig,
 } from "../shared/types";
+import { DiscardConfirmation, FactoryDialog } from "./factory-dialog";
+import { CollapsibleSectionHeader, FactoryButton, FactoryErrorBanner } from "./factory-ui";
 import {
   buildSelectOptions,
   EMPTY_SELECT_VALUE,
@@ -34,19 +36,17 @@ import {
   useProviderControls,
   useProviderModels,
   useProviderModes,
-  useSaveEngineer,
+  useSaveWorker,
 } from "./host-data";
-import { useTeamTranslation } from "./i18n";
+import { useFactoryTranslation } from "./i18n";
 import { KnowledgeManagerDialog } from "./knowledge-manager";
-import { DiscardConfirmation, TeamDialog } from "./team-dialog";
-import { CollapsibleSectionHeader, TeamButton, TeamErrorBanner } from "./team-ui";
 
-export interface EngineerEditorModalProps {
+export interface WorkerEditorModalProps {
   open: boolean;
   onOpenChange(open: boolean): void;
-  engineer: EngineerConfig | null;
-  initialDraft?: EngineerConfig | null;
-  existingGuilds: readonly string[];
+  worker: WorkerConfig | null;
+  initialDraft?: WorkerConfig | null;
+  existingTeams: readonly string[];
   existingSlugs: readonly string[];
   hostId: string;
   theme: PluginTheme;
@@ -72,11 +72,11 @@ const CUSTOM_MODEL_FIELDS = [
   "thinkingOptionId",
 ] as const;
 
-function createEmptyEngineer(): EngineerConfig {
+function createEmptyWorker(): WorkerConfig {
   return {
     slug: "",
     name: "",
-    guilds: [],
+    teams: [],
     goal: "",
     jobDescription: "",
     successCriteria: "",
@@ -92,17 +92,17 @@ function createEmptyEngineer(): EngineerConfig {
   };
 }
 
-function cloneEngineerDraft(source: EngineerConfig | null | undefined): EngineerConfig {
-  if (!source) return createEmptyEngineer();
+function cloneWorkerDraft(source: WorkerConfig | null | undefined): WorkerConfig {
+  if (!source) return createEmptyWorker();
   return {
     ...source,
     successCriteria: source.successCriteria ?? "",
-    guilds: [...source.guilds],
+    teams: [...source.teams],
     providerOptions: { ...source.providerOptions },
   };
 }
 
-const parseGuildInput = (raw: string) =>
+const parseTeamInput = (raw: string) =>
   raw.split(",").map((item) => item.trim()).filter(Boolean);
 
 const fromSelectValue = (value: string) => (value === EMPTY_SELECT_VALUE ? "" : value);
@@ -123,13 +123,13 @@ function providerOptionsEqual(
   return count === 0;
 }
 
-export function isEngineerDraftDirty(
-  draft: EngineerConfig,
-  initialDraft: EngineerConfig,
-  guildInput = "",
+export function isWorkerDraftDirty(
+  draft: WorkerConfig,
+  initialDraft: WorkerConfig,
+  teamInput = "",
 ): boolean {
   if (
-    guildInput.trim().length > 0 ||
+    teamInput.trim().length > 0 ||
     SCALAR_DIRTY_FIELDS.some((k) => draft[k] !== initialDraft[k]) ||
     (draft.successCriteria ?? "") !== (initialDraft.successCriteria ?? "") ||
     isGlobalMemoryEnabled(draft) !== isGlobalMemoryEnabled(initialDraft) ||
@@ -145,10 +145,10 @@ export function isEngineerDraftDirty(
   ) {
     return true;
   }
-  if (draft.guilds === initialDraft.guilds) return false;
-  const a = normalizeGuilds(draft.guilds);
-  const b = normalizeGuilds(initialDraft.guilds);
-  return a.length !== b.length || a.some((g, i) => g !== b[i]);
+  if (draft.teams === initialDraft.teams) return false;
+  const a = normalizeTeams(draft.teams);
+  const b = normalizeTeams(initialDraft.teams);
+  return a.length !== b.length || a.some((team, i) => team !== b[i]);
 }
 
 function FieldGroup({
@@ -173,22 +173,22 @@ function FieldGroup({
   );
 }
 
-export function EngineerEditorModal({
+export function WorkerEditorModal({
   open,
   onOpenChange,
-  engineer,
+  worker,
   initialDraft = null,
-  existingGuilds,
+  existingTeams,
   existingSlugs,
   hostId,
   theme,
   compact,
   platform,
   defaultCwd,
-}: EngineerEditorModalProps) {
-  const { t } = useTeamTranslation();
+}: WorkerEditorModalProps) {
+  const { t } = useFactoryTranslation();
   const toast = useToast();
-  const saveMutation = useSaveEngineer();
+  const saveMutation = useSaveWorker();
 
   const modelConfigModeOptions = useMemo<readonly { label: string; value: ModelConfigMode }[]>(
     () => [
@@ -202,16 +202,16 @@ export function EngineerEditorModal({
     [t],
   );
 
-  const isEditing = engineer !== null;
+  const isEditing = worker !== null;
   const isDuplicating = !isEditing && initialDraft !== null;
-  const [openingDraft, setOpeningDraft] = useState<EngineerConfig>(() =>
-    cloneEngineerDraft(engineer ?? initialDraft),
+  const [openingDraft, setOpeningDraft] = useState<WorkerConfig>(() =>
+    cloneWorkerDraft(worker ?? initialDraft),
   );
-  const [draft, setDraft] = useState<EngineerConfig>(() =>
-    cloneEngineerDraft(engineer ?? initialDraft),
+  const [draft, setDraft] = useState<WorkerConfig>(() =>
+    cloneWorkerDraft(worker ?? initialDraft),
   );
   const [slugTouched, setSlugTouched] = useState(isEditing);
-  const [guildInput, setGuildInput] = useState("");
+  const [teamInput, setTeamInput] = useState("");
   const [validationError, setValidationError] = useState<string | null>(null);
   const [confirmingDiscard, setConfirmingDiscard] = useState(false);
   const [knowledgeOpen, setKnowledgeOpen] = useState(false);
@@ -222,13 +222,13 @@ export function EngineerEditorModal({
     setKnowledgeOpen(false);
     setKnowledgeSectionExpanded(false);
     if (!open) return;
-    const seed = cloneEngineerDraft(engineer ?? initialDraft);
+    const seed = cloneWorkerDraft(worker ?? initialDraft);
     setOpeningDraft(seed);
-    setDraft(cloneEngineerDraft(seed));
-    setSlugTouched(engineer !== null);
-    setGuildInput("");
+    setDraft(cloneWorkerDraft(seed));
+    setSlugTouched(worker !== null);
+    setTeamInput("");
     setValidationError(null);
-  }, [open, engineer, initialDraft]);
+  }, [open, worker, initialDraft]);
 
   const isProfileMode = draft.modelConfigMode === "profile";
   const customEnabled = open && !isProfileMode;
@@ -322,15 +322,15 @@ export function EngineerEditorModal({
     return map;
   }, [controlsQuery.data?.controls, draft.providerOptions, t, formatSaved]);
 
-  const suggestedGuilds = useMemo(() => {
-    const assigned = new Set(draft.guilds.map(slugify));
-    return existingGuilds.filter((g) => {
-      const key = slugify(g);
+  const suggestedTeams = useMemo(() => {
+    const assigned = new Set(draft.teams.map(slugify));
+    return existingTeams.filter((team) => {
+      const key = slugify(team);
       return key.length > 0 && !assigned.has(key);
     });
-  }, [draft.guilds, existingGuilds]);
+  }, [draft.teams, existingTeams]);
 
-  const updateDraft = (patch: Partial<EngineerConfig>) =>
+  const updateDraft = (patch: Partial<WorkerConfig>) =>
     setDraft((prev) => ({ ...prev, ...patch }));
 
   function handleNameChange(name: string) {
@@ -344,16 +344,16 @@ export function EngineerEditorModal({
     updateDraft({ slug: raw.toLowerCase().replace(/\s+/g, "-") });
   }
 
-  function addGuildsFromText(raw: string) {
-    const parts = parseGuildInput(raw);
+  function addTeamsFromText(raw: string) {
+    const parts = parseTeamInput(raw);
     if (!parts.length) return;
-    setDraft((prev) => ({ ...prev, guilds: normalizeGuilds([...prev.guilds, ...parts]) }));
-    setGuildInput("");
+    setDraft((prev) => ({ ...prev, teams: normalizeTeams([...prev.teams, ...parts]) }));
+    setTeamInput("");
   }
 
-  function removeGuild(guildToRemove: string) {
-    const key = slugify(guildToRemove);
-    setDraft((prev) => ({ ...prev, guilds: prev.guilds.filter((g) => slugify(g) !== key) }));
+  function removeTeam(teamToRemove: string) {
+    const key = slugify(teamToRemove);
+    setDraft((prev) => ({ ...prev, teams: prev.teams.filter((team) => slugify(team) !== key) }));
   }
 
   function setProviderOption(key: string, value: ProviderOptionValue | undefined) {
@@ -371,7 +371,7 @@ export function EngineerEditorModal({
   ) {
     setDraft((prev) => {
       const next = { ...prev };
-      if (nextVal && engineer?.[field] === undefined) delete next[field];
+      if (nextVal && worker?.[field] === undefined) delete next[field];
       else next[field] = nextVal;
       return next;
     });
@@ -381,15 +381,15 @@ export function EngineerEditorModal({
     if (saveMutation.isPending) return;
     const name = draft.name.trim();
     const slug = slugify(draft.slug || name);
-    const previousSlug = engineer?.slug;
+    const previousSlug = worker?.slug;
     const slugChanged = !previousSlug || previousSlug !== slug;
 
     const error = !name
-      ? t("engineerEditor.nameRequired")
-      : !slug || !ENGINEER_SLUG_REGEX.test(slug)
-        ? t("engineerEditor.invalidSlug")
+      ? t("workerEditor.nameRequired")
+      : !slug || !WORKER_SLUG_REGEX.test(slug)
+        ? t("workerEditor.invalidSlug")
         : slugChanged && existingSlugs.includes(slug)
-          ? t("engineerEditor.duplicateSlug", { slug })
+          ? t("workerEditor.duplicateSlug", { slug })
           : null;
     if (error) {
       setValidationError(error);
@@ -398,11 +398,11 @@ export function EngineerEditorModal({
     }
 
     const isCustom = draft.modelConfigMode === "custom";
-    const payload: EngineerConfig = {
+    const payload: WorkerConfig = {
       ...draft,
       name,
       slug,
-      guilds: normalizeGuilds([...draft.guilds, ...parseGuildInput(guildInput)]),
+      teams: normalizeTeams([...draft.teams, ...parseTeamInput(teamInput)]),
       goal: draft.goal.trim(),
       jobDescription: draft.jobDescription.trim(),
       successCriteria: draft.successCriteria.trim(),
@@ -419,12 +419,12 @@ export function EngineerEditorModal({
     try {
       setValidationError(null);
       await saveMutation.mutateAsync({
-        engineer: payload,
+        worker: payload,
         ...(previousSlug && previousSlug !== slug ? { previousSlug } : {}),
       });
       setConfirmingDiscard(false);
       toast.show(
-        t(isEditing ? "engineerEditor.savedToast" : "engineerEditor.createdToast", {
+        t(isEditing ? "workerEditor.savedToast" : "workerEditor.createdToast", {
           name: payload.name,
         }),
         { variant: "success" },
@@ -439,10 +439,10 @@ export function EngineerEditorModal({
   }
 
   const busy = saveMutation.isPending;
-  const hasGuildInput = guildInput.trim().length > 0;
+  const hasTeamInput = teamInput.trim().length > 0;
   const isDirty = useMemo(
-    () => isEngineerDraftDirty(draft, openingDraft, guildInput),
-    [draft, openingDraft, guildInput],
+    () => isWorkerDraftDirty(draft, openingDraft, teamInput),
+    [draft, openingDraft, teamInput],
   );
 
   useEffect(() => {
@@ -473,8 +473,8 @@ export function EngineerEditorModal({
   const themedMultilineStyle = [...themedInputStyle, styles.multilineInput];
 
   const globalKnowledgeTarget = useMemo<KnowledgeTarget | null>(
-    () => (engineer ? { scope: "global", engineerSlug: engineer.slug } : null),
-    [engineer],
+    () => (worker ? { scope: "global", workerSlug: worker.slug } : null),
+    [worker],
   );
 
   const globalMemoryOn = isGlobalMemoryEnabled(draft);
@@ -482,16 +482,16 @@ export function EngineerEditorModal({
   const activeCount = (globalMemoryOn ? 1 : 0) + (globalSkillsOn ? 1 : 0);
   const summaryLabel =
     activeCount === 2
-      ? t("engineerEditor.summaryAllActive")
+      ? t("workerEditor.summaryAllActive")
       : activeCount === 0
-        ? t("engineerEditor.summaryOff")
-        : t("engineerEditor.summaryPartial", { active: activeCount });
+        ? t("workerEditor.summaryOff")
+        : t("workerEditor.summaryPartial", { active: activeCount });
   const summaryTone: "active" | "partial" | "off" =
     activeCount === 2 ? "active" : activeCount === 0 ? "off" : "partial";
   const hasUnsavedKnowledgeToggles =
     isEditing &&
-    (globalMemoryOn !== isGlobalMemoryEnabled(engineer) ||
-      globalSkillsOn !== isGlobalSkillsEnabled(engineer));
+    (globalMemoryOn !== isGlobalMemoryEnabled(worker) ||
+      globalSkillsOn !== isGlobalSkillsEnabled(worker));
 
   const footerNode = (
     <View style={[styles.row, styles.footerActions]}>
@@ -505,13 +505,13 @@ export function EngineerEditorModal({
           {t("common.cancel")}
         </Text>
       </Pressable>
-      <TeamButton
+      <FactoryButton
         theme={theme}
         variant="primary"
         icon="Check"
         loading={busy}
         disabled={busy}
-        label={t(isEditing ? "common.saveChanges" : "engineerEditor.createEngineer")}
+        label={t(isEditing ? "common.saveChanges" : "workerEditor.createWorker")}
         onPress={() => void handleSave()}
       />
     </View>
@@ -520,7 +520,7 @@ export function EngineerEditorModal({
   const discardConfirmationNode =
     confirmingDiscard && isDirty ? (
       <DiscardConfirmation
-        message={t("engineerEditor.discardMessage")}
+        message={t("workerEditor.discardMessage")}
         theme={theme}
         compact={compact}
         busy={busy}
@@ -539,13 +539,13 @@ export function EngineerEditorModal({
 
   return (
     <>
-      <TeamDialog
+      <FactoryDialog
         title={
           isEditing
-            ? t("engineerEditor.titleEdit", { name: engineer.name })
-            : t(isDuplicating ? "engineerEditor.titleDuplicate" : "common.newEngineer")
+            ? t("workerEditor.titleEdit", { name: worker.name })
+            : t(isDuplicating ? "workerEditor.titleDuplicate" : "common.newWorker")
         }
-        icon={<Icon name={isDuplicating ? "Copy" : "Users"} size={18} color={theme.colors.foreground} />}
+        icon={<Icon name={isDuplicating ? "Copy" : "Factory"} size={18} color={theme.colors.foreground} />}
         open={open}
         suspended={knowledgeOpen}
         onRequestClose={handleRequestClose}
@@ -555,16 +555,16 @@ export function EngineerEditorModal({
         footer={footerNode}
         confirmation={discardConfirmationNode}
       >
-        {validationError ? <TeamErrorBanner theme={theme} message={validationError} /> : null}
+        {validationError ? <FactoryErrorBanner theme={theme} message={validationError} /> : null}
 
-        <SettingsSection title={t("engineerEditor.sectionIdentity")}>
+        <SettingsSection title={t("workerEditor.sectionIdentity")}>
           <SettingsCard>
             <View style={styles.cardPadding}>
-              <FieldGroup label={t("engineerEditor.nameLabel")} theme={theme}>
+              <FieldGroup label={t("workerEditor.nameLabel")} theme={theme}>
                 <TextInput
                   value={draft.name}
                   onChangeText={handleNameChange}
-                  placeholder={t("engineerEditor.namePlaceholder")}
+                  placeholder={t("workerEditor.namePlaceholder")}
                   placeholderTextColor={muted}
                   editable={!busy}
                   style={themedInputStyle}
@@ -572,8 +572,8 @@ export function EngineerEditorModal({
               </FieldGroup>
 
               <FieldGroup
-                label={t("engineerEditor.handleLabel")}
-                hint={t("engineerEditor.handleHint", { slug: draft.slug || "slug" })}
+                label={t("workerEditor.handleLabel")}
+                hint={t("workerEditor.handleHint", { slug: draft.slug || "slug" })}
                 theme={theme}
               >
                 <View
@@ -600,31 +600,31 @@ export function EngineerEditorModal({
           </SettingsCard>
         </SettingsSection>
 
-        <SettingsSection title={t("common.guilds")}>
+        <SettingsSection title={t("common.teams")}>
           <SettingsCard>
             <View style={styles.cardPadding}>
-              {draft.guilds.length > 0 ? (
+              {draft.teams.length > 0 ? (
                 <View style={styles.chipsWrap}>
-                  {draft.guilds.map((guild) => (
+                  {draft.teams.map((team) => (
                     <View
-                      key={guild}
+                      key={team}
                       style={[
                         styles.row,
-                        styles.guildChip,
-                        styles.guildRemovableChip,
+                        styles.teamChip,
+                        styles.teamRemovableChip,
                         { backgroundColor: theme.colors.surface2, borderColor: theme.colors.border },
                       ]}
                     >
                       <Icon name="Tag" size={12} color={theme.colors.accent} />
-                      <Text style={[styles.guildRemovableText, { color: theme.colors.foreground }]}>
-                        {guild}
+                      <Text style={[styles.teamRemovableText, { color: theme.colors.foreground }]}>
+                        {team}
                       </Text>
                       <Pressable
                         accessibilityRole="button"
-                        accessibilityLabel={t("engineerEditor.removeGuild", { guild })}
+                        accessibilityLabel={t("workerEditor.removeTeam", { team })}
                         disabled={busy}
-                        onPress={() => removeGuild(guild)}
-                        style={styles.guildRemoveButton}
+                        onPress={() => removeTeam(team)}
+                        style={styles.teamRemoveButton}
                       >
                         <Icon name="X" size={12} color={muted} />
                       </Pressable>
@@ -633,28 +633,28 @@ export function EngineerEditorModal({
                 </View>
               ) : null}
 
-              {suggestedGuilds.length > 0 ? (
+              {suggestedTeams.length > 0 ? (
                 <View style={styles.fieldGroup}>
                   <Text style={[styles.fieldHint, { color: muted }]}>
-                    {t("engineerEditor.existingGuilds")}
+                    {t("workerEditor.existingTeams")}
                   </Text>
                   <View style={styles.chipsWrap}>
-                    {suggestedGuilds.map((guild) => (
+                    {suggestedTeams.map((team) => (
                       <Pressable
-                        key={guild}
+                        key={team}
                         accessibilityRole="button"
                         disabled={busy}
-                        onPress={() => addGuildsFromText(guild)}
+                        onPress={() => addTeamsFromText(team)}
                         style={[
                           styles.row,
-                          styles.guildChip,
-                          styles.suggestedGuildPill,
+                          styles.teamChip,
+                          styles.suggestedTeamPill,
                           { backgroundColor: theme.colors.surface0, borderColor: theme.colors.border },
                         ]}
                       >
                         <Icon name="Plus" size={11} color={muted} />
                         <Text style={[styles.fieldHint, { color: theme.colors.foreground }]}>
-                          {guild}
+                          {team}
                         </Text>
                       </Pressable>
                     ))}
@@ -662,37 +662,37 @@ export function EngineerEditorModal({
                 </View>
               ) : null}
 
-              <View style={[styles.row, styles.guildInputRow]}>
+              <View style={[styles.row, styles.teamInputRow]}>
                 <TextInput
-                  value={guildInput}
-                  onChangeText={setGuildInput}
-                  onSubmitEditing={() => addGuildsFromText(guildInput)}
-                  placeholder={t("engineerEditor.guildsPlaceholder")}
+                  value={teamInput}
+                  onChangeText={setTeamInput}
+                  onSubmitEditing={() => addTeamsFromText(teamInput)}
+                  placeholder={t("workerEditor.teamsPlaceholder")}
                   placeholderTextColor={muted}
                   editable={!busy}
                   style={[...themedInputStyle, styles.flexOne]}
                 />
-                <TeamButton
+                <FactoryButton
                   theme={theme}
                   icon="Plus"
                   label={t("common.add")}
-                  variant={hasGuildInput ? "primary" : "secondary"}
-                  disabled={busy || !hasGuildInput}
-                  onPress={() => addGuildsFromText(guildInput)}
+                  variant={hasTeamInput ? "primary" : "secondary"}
+                  disabled={busy || !hasTeamInput}
+                  onPress={() => addTeamsFromText(teamInput)}
                 />
               </View>
             </View>
           </SettingsCard>
         </SettingsSection>
 
-        <SettingsSection title={t("engineerEditor.sectionRoleGuidance")}>
+        <SettingsSection title={t("workerEditor.sectionRoleGuidance")}>
           <SettingsCard>
             <View style={styles.cardPadding}>
-              <FieldGroup label={t("engineerEditor.goalLabel")} theme={theme}>
+              <FieldGroup label={t("workerEditor.goalLabel")} theme={theme}>
                 <TextInput
                   value={draft.goal}
                   onChangeText={(goal) => updateDraft({ goal })}
-                  placeholder={t("engineerEditor.goalPlaceholder")}
+                  placeholder={t("workerEditor.goalPlaceholder")}
                   placeholderTextColor={muted}
                   multiline
                   numberOfLines={3}
@@ -701,11 +701,11 @@ export function EngineerEditorModal({
                 />
               </FieldGroup>
 
-              <FieldGroup label={t("engineerEditor.jobDescriptionLabel")} theme={theme}>
+              <FieldGroup label={t("workerEditor.jobDescriptionLabel")} theme={theme}>
                 <TextInput
                   value={draft.jobDescription}
                   onChangeText={(jobDescription) => updateDraft({ jobDescription })}
-                  placeholder={t("engineerEditor.jobDescriptionPlaceholder")}
+                  placeholder={t("workerEditor.jobDescriptionPlaceholder")}
                   placeholderTextColor={muted}
                   multiline
                   numberOfLines={10}
@@ -714,11 +714,11 @@ export function EngineerEditorModal({
                 />
               </FieldGroup>
 
-              <FieldGroup label={t("engineerEditor.successCriteriaLabel")} theme={theme}>
+              <FieldGroup label={t("workerEditor.successCriteriaLabel")} theme={theme}>
                 <TextInput
                   value={draft.successCriteria}
                   onChangeText={(successCriteria) => updateDraft({ successCriteria })}
-                  placeholder={t("engineerEditor.successCriteriaPlaceholder")}
+                  placeholder={t("workerEditor.successCriteriaPlaceholder")}
                   placeholderTextColor={muted}
                   multiline
                   numberOfLines={3}
@@ -727,11 +727,11 @@ export function EngineerEditorModal({
                 />
               </FieldGroup>
 
-              <FieldGroup label={t("engineerEditor.whenToCallLabel")} theme={theme}>
+              <FieldGroup label={t("workerEditor.whenToCallLabel")} theme={theme}>
                 <TextInput
                   value={draft.whenToCall}
                   onChangeText={(whenToCall) => updateDraft({ whenToCall })}
-                  placeholder={t("engineerEditor.whenToCallPlaceholder")}
+                  placeholder={t("workerEditor.whenToCallPlaceholder")}
                   placeholderTextColor={muted}
                   multiline
                   numberOfLines={3}
@@ -740,11 +740,11 @@ export function EngineerEditorModal({
                 />
               </FieldGroup>
 
-              <FieldGroup label={t("engineerEditor.whatNotToDoLabel")} theme={theme}>
+              <FieldGroup label={t("workerEditor.whatNotToDoLabel")} theme={theme}>
                 <TextInput
                   value={draft.whatNotToDo}
                   onChangeText={(whatNotToDo) => updateDraft({ whatNotToDo })}
-                  placeholder={t("engineerEditor.whatNotToDoPlaceholder")}
+                  placeholder={t("workerEditor.whatNotToDoPlaceholder")}
                   placeholderTextColor={muted}
                   multiline
                   numberOfLines={3}
@@ -756,10 +756,10 @@ export function EngineerEditorModal({
           </SettingsCard>
         </SettingsSection>
 
-        <SettingsSection title={t("engineerEditor.sectionModelProvider")}>
+        <SettingsSection title={t("workerEditor.sectionModelProvider")}>
           <SettingsCard>
             <SettingsSelect
-              label={t("engineerEditor.configSource")}
+              label={t("workerEditor.configSource")}
               value={draft.modelConfigMode}
               options={modelConfigModeOptions}
               disabled={busy}
@@ -769,7 +769,7 @@ export function EngineerEditorModal({
             {isProfileMode ? (
               <SettingsSelect
                 label={t("common.paseoAgentProfile")}
-                hint={profilesQuery.data?.length === 0 ? t("engineerEditor.noProfilesHint") : undefined}
+                hint={profilesQuery.data?.length === 0 ? t("workerEditor.noProfilesHint") : undefined}
                 value={draft.agentProfileId || EMPTY_SELECT_VALUE}
                 options={profileOptions}
                 disabled={busy}
@@ -867,16 +867,16 @@ export function EngineerEditorModal({
           </SettingsCard>
         </SettingsSection>
 
-        <SettingsSection title={t("engineerEditor.sectionMemorySkills")}>
+        <SettingsSection title={t("workerEditor.sectionMemorySkills")}>
           <SettingsCard>
             <CollapsibleSectionHeader
               theme={theme}
-              title={t("engineerEditor.globalMemorySkillsTitle")}
+              title={t("workerEditor.globalMemorySkillsTitle")}
               summaryLabel={summaryLabel}
               summaryTone={summaryTone}
               quiet={activeCount === 2}
               expanded={knowledgeSectionExpanded}
-              accessibilityLabel={t("engineerEditor.globalMemorySkillsA11y", { summary: summaryLabel })}
+              accessibilityLabel={t("workerEditor.globalMemorySkillsA11y", { summary: summaryLabel })}
               onToggle={() => setKnowledgeSectionExpanded((prev) => !prev)}
             />
 
@@ -884,25 +884,25 @@ export function EngineerEditorModal({
               <View style={[styles.knowledgeDisclosureBody, { borderTopColor: theme.colors.border }]}>
                 <SettingsSwitch
                   label={t("common.globalMemoryLabel")}
-                  hint={t("engineerEditor.globalMemoryHint")}
+                  hint={t("workerEditor.globalMemoryHint")}
                   value={globalMemoryOn}
                   disabled={busy}
                   onValueChange={(v) => setGlobalKnowledgeFlag("globalMemoryEnabled", v)}
                 />
                 <SettingsSwitch
-                  label={t("engineerEditor.globalSkillsLabel")}
-                  hint={t("engineerEditor.globalSkillsHint")}
+                  label={t("workerEditor.globalSkillsLabel")}
+                  hint={t("workerEditor.globalSkillsHint")}
                   value={globalSkillsOn}
                   disabled={busy}
                   onValueChange={(v) => setGlobalKnowledgeFlag("globalSkillsEnabled", v)}
                 />
                 {isEditing ? (
                   <SettingsAction
-                    label={t("engineerEditor.globalKnowledgeFiles")}
+                    label={t("workerEditor.globalKnowledgeFiles")}
                     hint={t(
                       hasUnsavedKnowledgeToggles
-                        ? "engineerEditor.globalKnowledgeHintUnsaved"
-                        : "engineerEditor.globalKnowledgeHint",
+                        ? "workerEditor.globalKnowledgeHintUnsaved"
+                        : "workerEditor.globalKnowledgeHint",
                     )}
                     actionLabel={t("common.manageKnowledge")}
                     disabled={busy}
@@ -910,7 +910,7 @@ export function EngineerEditorModal({
                   />
                 ) : (
                   <SettingsRow
-                    label={t("engineerEditor.globalKnowledgeFiles")}
+                    label={t("workerEditor.globalKnowledgeFiles")}
                     hint={t("common.saveFirstHint")}
                   />
                 )}
@@ -918,7 +918,7 @@ export function EngineerEditorModal({
             ) : null}
           </SettingsCard>
         </SettingsSection>
-      </TeamDialog>
+      </FactoryDialog>
 
       {isEditing && open && knowledgeOpen ? (
         <KnowledgeManagerDialog
@@ -926,10 +926,10 @@ export function EngineerEditorModal({
           onRequestClose={() => setKnowledgeOpen(false)}
           hostId={hostId}
           target={globalKnowledgeTarget}
-          title={t("engineerEditor.knowledgeDialogTitle", { name: engineer.name })}
-          subtitle={t("engineerEditor.knowledgeDialogSubtitle", { slug: engineer.slug })}
+          title={t("workerEditor.knowledgeDialogTitle", { name: worker.name })}
+          subtitle={t("workerEditor.knowledgeDialogSubtitle", { slug: worker.slug })}
           pendingToggleNotice={
-            hasUnsavedKnowledgeToggles ? t("engineerEditor.pendingToggleNotice") : undefined
+            hasUnsavedKnowledgeToggles ? t("workerEditor.pendingToggleNotice") : undefined
           }
           theme={theme}
           compact={compact}
@@ -960,12 +960,12 @@ const styles = StyleSheet.create({
   slugAtPrefix: { fontSize: 14, fontWeight: "600", marginRight: 4 },
   slugInput: { flex: 1, paddingVertical: 10, fontSize: 14 },
   chipsWrap: { flexDirection: "row", flexWrap: "wrap", gap: 6 },
-  guildChip: { borderWidth: 1, borderRadius: 999, paddingVertical: 4 },
-  guildRemovableChip: { gap: 6, paddingLeft: 10, paddingRight: 6 },
-  guildRemovableText: { fontSize: 12, fontWeight: "500" },
-  guildRemoveButton: { padding: 2 },
-  suggestedGuildPill: { gap: 4, paddingHorizontal: 10 },
-  guildInputRow: { gap: 8 },
+  teamChip: { borderWidth: 1, borderRadius: 999, paddingVertical: 4 },
+  teamRemovableChip: { gap: 6, paddingLeft: 10, paddingRight: 6 },
+  teamRemovableText: { fontSize: 12, fontWeight: "500" },
+  teamRemoveButton: { padding: 2 },
+  suggestedTeamPill: { gap: 4, paddingHorizontal: 10 },
+  teamInputRow: { gap: 8 },
   footerActions: { justifyContent: "flex-end", gap: 10 },
   cancelButton: {
     borderRadius: 8,

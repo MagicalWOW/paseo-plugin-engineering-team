@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
-# Push a checked tag from main. GitHub Actions publishes to npm and creates the GitHub Release.
+# Push a checked tag from main and publish directly to npm via ephemeral web auth (zero stored tokens).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 usage() { echo "Usage: bin/release [--dry-run] <major|minor|patch|security|X.Y.Z>"; }
 fail() { echo "release: $*" >&2; exit 1; }
+
+expected_package="@presswow/factory"
+npm_registry="https://registry.npmjs.org"
 
 dry_run=0 bump= title=Release
 for arg in "$@"; do
@@ -24,7 +27,8 @@ case "$bump" in
     *) [[ "$bump" =~ $semver_re ]] || fail "expected a stable X.Y.Z version" ;;
 esac
 
-current="$(node -p "require('./package.json').version")"
+IFS=$'\t' read -r package_name current <<<"$(node -p 'const p = require("./package.json"); `${p.name ?? ""}\t${p.version ?? ""}`')"
+[[ "$package_name" == "$expected_package" ]] || fail "expected package name $expected_package, got ${package_name:-<empty>}"
 [[ "$current" =~ $semver_re ]] || fail "invalid current version $current"
 IFS=. read -r maj min pat <<<"$current"
 case "$bump" in
@@ -38,10 +42,9 @@ case "$bump" in
 esac
 tag="v$version"
 
-export npm_config_offline=true
 if (( dry_run )); then
-    echo "Dry run: $current -> $version, push main and $tag, then GitHub Actions publishes to npm and creates the GitHub Release"
-    ./bin/check
+    echo "Dry run: $package_name $current -> $version, push main and $tag, then publish $package_name@$version to npm via ephemeral web auth (zero stored tokens)"
+    npm_config_offline=true ./bin/check
     exit 0
 fi
 
@@ -72,8 +75,12 @@ for (const f of ["package.json", "package-lock.json"]) {
     git commit -m "$title $tag" -- package.json package-lock.json
 fi
 
+IFS=$'\t' read -r verified_name verified_version <<<"$(node -p 'const p = require("./package.json"); `${p.name ?? ""}\t${p.version ?? ""}`')"
+[[ "$verified_name" == "$expected_package" ]] || fail "expected package name $expected_package, got ${verified_name:-<empty>}"
+[[ "$verified_version" == "$version" && "$verified_version" =~ $semver_re ]] || fail "package.json version mismatch: expected $version, got ${verified_version:-<empty>}"
+
 commit="$(git rev-parse HEAD)"
-./bin/check || fail "checks failed before tagging or pushing. Inspect local main before retrying."
+npm_config_offline=true ./bin/check || fail "checks failed before tagging or pushing. Inspect local main before retrying."
 [[ "$(git rev-parse HEAD)" == "$commit" && -z "$(git status --porcelain)" ]] || fail "checkout changed during checks"
 git tag -a "$tag" -m "$title $tag"
 if ! git push --atomic origin main "refs/tags/$tag"; then
@@ -81,5 +88,40 @@ if ! git push --atomic origin main "refs/tags/$tag"; then
     fail "push failed; removed local tag $tag"
 fi
 
-echo "Pushed main and $tag. GitHub Actions will publish to npm, then create the GitHub Release."
-echo "https://github.com/PressWOW/paseo-plugin-engineering-team/actions/workflows/release.yml"
+npmrc="$(mktemp "${TMPDIR:-/tmp}/factory-release-npmrc.XXXXXX")"
+chmod 600 "$npmrc"
+printf 'browser=false\n' > "$npmrc"
+logged_in=0
+cleanup_npm() {
+    if (( logged_in )) && [[ -f "$npmrc" ]]; then
+        NPM_CONFIG_USERCONFIG="$npmrc" \
+        NPM_CONFIG_REGISTRY="$npm_registry" \
+        npm logout --registry="$npm_registry" >/dev/null 2>&1 || true
+    fi
+    rm -f "$npmrc"
+}
+trap cleanup_npm EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+unset npm_config_offline NPM_CONFIG_OFFLINE npm_config_userconfig NPM_CONFIG_USERCONFIG npm_config_registry NPM_CONFIG_REGISTRY npm_config_browser NPM_CONFIG_BROWSER NPM_TOKEN NODE_AUTH_TOKEN
+export NPM_CONFIG_USERCONFIG="$npmrc"
+export NPM_CONFIG_REGISTRY="$npm_registry"
+
+echo "Pushed main and $tag. Approving ephemeral npm web login for $package_name@$version..."
+if ! npm login --auth-type=web --registry="$npm_registry"; then
+    fail "tag $tag was pushed to origin, but npm login failed. To retry publishing $package_name@$version without storing a token, run with a temporary NPM_CONFIG_USERCONFIG: npm login --auth-type=web --registry=$npm_registry && npm publish --access public --ignore-scripts --auth-type=web --registry=$npm_registry && npm logout --registry=$npm_registry"
+fi
+logged_in=1
+
+if ! npm publish --access public --ignore-scripts --auth-type=web --registry="$npm_registry"; then
+    fail "tag $tag was pushed to origin, but npm publish failed. To retry publishing $package_name@$version without storing a token, run with a temporary NPM_CONFIG_USERCONFIG: npm login --auth-type=web --registry=$npm_registry && npm publish --access public --ignore-scripts --auth-type=web --registry=$npm_registry && npm logout --registry=$npm_registry"
+fi
+
+logged_in=0
+if ! npm logout --registry="$npm_registry"; then
+    echo "release: warning: npm logout failed after publishing $package_name@$version; ephemeral config will still be removed" >&2
+fi
+
+echo "Published $package_name@$version to npm and pushed main and $tag."
+echo "Verify fresh install: paseo plugin add npm:$package_name@$version"

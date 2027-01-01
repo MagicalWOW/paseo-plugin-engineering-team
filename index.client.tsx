@@ -10,49 +10,49 @@ import {
   SettingsSection,
   SidebarRow,
 } from "@getpaseo/plugin/client/ui";
-import { createComposerEngineerPicker } from "./client/composer-engineer-picker";
+import { createComposerWorkerPicker } from "./client/composer-worker-picker";
 import { createContextDriftPill } from "./client/context-drift-notice";
-import { createTeamSyncHub, withTeamSyncHub } from "./client/host-data";
-import { messages, useTeamTranslation } from "./client/i18n";
+import { FactoryScreen } from "./client/factory-screen";
+import { FactoryWorkspacePanel } from "./client/factory-workspace-panel";
+import { createFactorySyncHub, withFactorySyncHub } from "./client/host-data";
+import { messages, useFactoryTranslation } from "./client/i18n";
 import { NewWorkspaceProjectTracker } from "./client/project-context-store";
 import { createRoutingTimelineItem } from "./client/routing-timeline-item";
-import { registerTeamSlashCommands } from "./client/slash-commands";
-import { createTeamComposerPill } from "./client/team-composer-pill";
-import { TeamScreen } from "./client/team-screen";
-import { TeamWorkspacePanel } from "./client/team-workspace-panel";
-import { registerWorkspaceTeamHeaderButtons } from "./client/workspace-header-team";
+import { registerFactorySlashCommands } from "./client/slash-commands";
+import { createWorkforceComposerPill } from "./client/workforce-composer-pill";
+import { registerWorkspaceFactoryHeaderButtons } from "./client/workspace-header-factory";
 import {
   ROUTING_TIMELINE_KIND,
   ROUTING_TIMELINE_VERSION,
   RoutingTimelineDataSchema,
 } from "./shared/types";
 
-const ENGINEERING_TEAM_TITLE = messages.message("nav.engineeringTeam");
+const FACTORY_TITLE = messages.message("nav.factory");
 
-function EngineeringTeamSidebarItem({
+function FactorySidebarItem({
   currentScreen,
   openScreen,
 }: PluginSidebarItemProps) {
   return (
     <SidebarRow
-      icon="Users"
-      active={currentScreen?.screenId === "engineering-team"}
-      onPress={() => openScreen({ screenId: "engineering-team" })}
+      icon="Factory"
+      active={currentScreen?.screenId === "factory"}
+      onPress={() => openScreen({ screenId: "factory" })}
     />
   );
 }
 
-function createEngineeringTeamSettingsScreen(client: PluginClientContext) {
-  return function EngineeringTeamSettingsScreen(_props: PluginSurfaceProps) {
-    const { t } = useTeamTranslation();
+function createFactorySettingsScreen(client: PluginClientContext) {
+  return function FactorySettingsScreen(_props: PluginSurfaceProps) {
+    const { t } = useFactoryTranslation();
     return (
-      <SettingsSection title={t("nav.engineeringTeam")}>
+      <SettingsSection title={t("nav.factory")}>
         <SettingsCard>
           <SettingsAction
-            label={t("nav.engineeringTeam")}
+            label={t("nav.factory")}
             hint={t("settings.hint")}
-            actionLabel={t("command.openEngineeringTeam")}
-            onPress={() => client.openScreen({ screenId: "engineering-team" })}
+            actionLabel={t("command.openFactory")}
+            onPress={() => client.openScreen({ screenId: "factory" })}
           />
         </SettingsCard>
       </SettingsSection>
@@ -62,13 +62,13 @@ function createEngineeringTeamSettingsScreen(client: PluginClientContext) {
 
 export default function contribute(client: PluginClientContext) {
   const cleanups: PluginCleanup[] = [];
-  const syncHub = createTeamSyncHub(client);
+  const syncHub = createFactorySyncHub(client);
 
   cleanups.push(
     client.addScreen({
-      id: "engineering-team",
-      title: ENGINEERING_TEAM_TITLE,
-      Component: withTeamSyncHub(syncHub, TeamScreen),
+      id: "factory",
+      title: FACTORY_TITLE,
+      Component: withFactorySyncHub(syncHub, FactoryScreen),
     }),
   );
 
@@ -76,48 +76,48 @@ export default function contribute(client: PluginClientContext) {
     client.addSettingsScreen({
       id: "general",
       title: messages.message("nav.general"),
-      icon: "Users",
-      Component: createEngineeringTeamSettingsScreen(client),
+      icon: "Factory",
+      Component: createFactorySettingsScreen(client),
     }),
   );
 
   cleanups.push(
     client.addSidebarHeaderItem({
-      id: "engineering-team",
-      title: ENGINEERING_TEAM_TITLE,
-      Component: EngineeringTeamSidebarItem,
+      id: "factory",
+      title: FACTORY_TITLE,
+      Component: FactorySidebarItem,
     }),
   );
 
   cleanups.push(
     client.addWorkspacePanel({
-      id: "team",
-      title: ENGINEERING_TEAM_TITLE,
-      icon: "Users",
+      id: "factory",
+      title: FACTORY_TITLE,
+      icon: "Factory",
       locations: ["workspace", "explorer"],
-      Component: withTeamSyncHub(syncHub, TeamWorkspacePanel),
+      Component: withFactorySyncHub(syncHub, FactoryWorkspacePanel),
     }),
   );
 
   cleanups.push(
     client.addNewWorkspaceItem({
       id: "project-tracker",
-      Component: withTeamSyncHub(syncHub, NewWorkspaceProjectTracker),
+      Component: withFactorySyncHub(syncHub, NewWorkspaceProjectTracker),
     }),
   );
 
   cleanups.push(
     client.addComposerItem({
-      id: "engineer-picker",
-      Component: withTeamSyncHub(syncHub, createComposerEngineerPicker(client)),
+      id: "worker-picker",
+      Component: withFactorySyncHub(syncHub, createComposerWorkerPicker(client)),
     }),
   );
 
   cleanups.push(
     client.addComposerPillItem({
-      id: "team-pill",
-      title: messages.message("nav.engineers"),
-      Component: createTeamComposerPill(client, syncHub),
+      id: "workforce-pill",
+      title: messages.message("nav.workers"),
+      Component: createWorkforceComposerPill(client, syncHub),
     }),
   );
 
@@ -140,32 +140,32 @@ export default function contribute(client: PluginClientContext) {
 
   cleanups.push(
     client.addCommandCenterItem({
-      id: "open-engineering-team",
-      title: messages.message("command.openEngineeringTeam"),
-      icon: "Users",
+      id: "open-factory",
+      title: messages.message("command.openFactory"),
+      icon: "Factory",
       context: "global",
-      keywords: ["team", "engineers", "guilds", "roles", "agentic"],
+      keywords: ["factory", "workforce", "workers", "teams", "roles", "agentic"],
       onSelect({ openScreen }) {
-        openScreen({ screenId: "engineering-team" });
+        openScreen({ screenId: "factory" });
       },
     }),
   );
 
   cleanups.push(
     client.addCommandCenterItem({
-      id: "open-workspace-team",
-      title: messages.message("command.openWorkspaceTeam"),
-      icon: "Users",
+      id: "open-workspace-factory",
+      title: messages.message("command.openWorkspaceFactory"),
+      icon: "Factory",
       context: "workspace",
-      keywords: ["team", "engineers", "guilds", "workspace"],
+      keywords: ["factory", "workforce", "workers", "teams", "workspace"],
       onSelect({ workspaceLayout }) {
-        workspaceLayout.open({ panelId: "team" });
+        workspaceLayout.open({ panelId: "factory" });
       },
     }),
   );
 
-  cleanups.push(registerWorkspaceTeamHeaderButtons(client, syncHub));
-  cleanups.push(registerTeamSlashCommands(client, syncHub));
+  cleanups.push(registerWorkspaceFactoryHeaderButtons(client, syncHub));
+  cleanups.push(registerFactorySlashCommands(client, syncHub));
 
   return async () => {
     for (const cleanup of cleanups) {

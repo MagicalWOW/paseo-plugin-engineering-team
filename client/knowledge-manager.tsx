@@ -4,7 +4,7 @@ import { Icon, Markdown, TextInput, useToast } from "@getpaseo/plugin/client/ui"
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from "react-native";
 import type { KnowledgeFile, KnowledgeItem, KnowledgeTarget } from "../shared/types";
-import { defaultEnglishT, type TeamTranslator, useTeamTranslation } from "./i18n";
+import { defaultEnglishT, type FactoryTranslator, useFactoryTranslation } from "./i18n";
 import { JournalView } from "./journal-view";
 import {
   formatBytes,
@@ -21,17 +21,17 @@ import {
   useKnowledgeRead,
   useKnowledgeWrite,
 } from "./knowledge-data";
-import { DiscardConfirmation, TeamDialog } from "./team-dialog";
+import { DiscardConfirmation, FactoryDialog } from "./factory-dialog";
 import {
   MONOSPACE_FONT,
   SegmentedTabs,
   SplitPaneLayout,
-  TeamButton,
-  TeamEmptyCard,
-  TeamErrorBanner,
-  TeamIconButton,
-  TeamLoadingBox,
-} from "./team-ui";
+  FactoryButton,
+  FactoryEmptyCard,
+  FactoryErrorBanner,
+  FactoryIconButton,
+  FactoryLoadingBox,
+} from "./factory-ui";
 
 type KnowledgeSectionTab = "memory" | "skills" | "history";
 type PendingNavigation =
@@ -137,7 +137,7 @@ export function buildKnowledgeConfirmationMessage(
     hasInlineInput: boolean;
     canSaveBeforeProceeding: boolean;
   },
-  t: TeamTranslator = defaultEnglishT,
+  t: FactoryTranslator = defaultEnglishT,
 ): string {
   const fileName = options.fileLabel ?? t("knowledge.currentFileFallback");
   const isClose = options.kind === "close";
@@ -233,8 +233,8 @@ function InlineCreateForm({
         <Text style={[styles.smallText, { color: theme.colors.statusDanger }]}>{form.error}</Text>
       ) : null}
       <View style={styles.inlineFormActions}>
-        <TeamButton theme={theme} size="sm" variant="secondary" label={cancelLabel} onPress={actions.onCancel} />
-        <TeamButton theme={theme} size="sm" variant="primary" label={submitLabel} onPress={actions.onSubmit} />
+        <FactoryButton theme={theme} size="sm" variant="secondary" label={cancelLabel} onPress={actions.onCancel} />
+        <FactoryButton theme={theme} size="sm" variant="primary" label={submitLabel} onPress={actions.onSubmit} />
       </View>
     </View>
   );
@@ -294,7 +294,7 @@ const MemorySidebar = memo(function MemorySidebar({
   onSelectFile,
 }: {
   theme: PluginTheme;
-  t: TeamTranslator;
+  t: FactoryTranslator;
   itemsByKey: ReadonlyMap<string, KnowledgeItem>;
   topicItems: readonly KnowledgeItem[];
   selectedFileKey: string | null;
@@ -330,7 +330,7 @@ const MemorySidebar = memo(function MemorySidebar({
         <Text style={[styles.groupLabel, { color: theme.colors.foregroundMuted }]}>
           {t("knowledge.topicsCount", { count: topicItems.length })}
         </Text>
-        <TeamButton
+        <FactoryButton
           theme={theme}
           size="sm"
           variant="surface"
@@ -389,7 +389,7 @@ const SkillsSidebar = memo(function SkillsSidebar({
   onSelectFile,
 }: {
   theme: PluginTheme;
-  t: TeamTranslator;
+  t: FactoryTranslator;
   scope: KnowledgeTarget["scope"];
   skillGroups: readonly SkillGroup[];
   selectedFileKey: string | null;
@@ -407,7 +407,7 @@ const SkillsSidebar = memo(function SkillsSidebar({
         <Text style={[styles.groupLabel, { color: theme.colors.foregroundMuted }]}>
           {t("knowledge.skillsCount", { count: skillGroups.length })}
         </Text>
-        <TeamButton
+        <FactoryButton
           theme={theme}
           size="sm"
           variant="surface"
@@ -429,7 +429,7 @@ const SkillsSidebar = memo(function SkillsSidebar({
       ) : null}
 
       {skillGroups.length === 0 ? (
-        <TeamEmptyCard theme={theme} compact title={t("knowledge.noSkillsYet")} />
+        <FactoryEmptyCard theme={theme} compact title={t("knowledge.noSkillsYet")} />
       ) : (
         <View style={styles.skillCardsList}>
           {skillGroups.map((group) => (
@@ -554,7 +554,7 @@ export function KnowledgeManager({
   compact,
   active = true,
 }: KnowledgeManagerProps) {
-  const { t } = useTeamTranslation();
+  const { t } = useFactoryTranslation();
   const toast = useToast();
   const targetSig = knowledgeTargetSignature(hostId, target);
   // biome-ignore lint/correctness/useExhaustiveDependencies: targetSig captures all normalized target fields
@@ -1031,7 +1031,7 @@ export function KnowledgeManager({
 
         <View style={styles.editorActions}>
           {isMarkdownFile ? (
-            <TeamButton
+            <FactoryButton
               theme={theme}
               size="sm"
               variant="surface"
@@ -1041,7 +1041,7 @@ export function KnowledgeManager({
             />
           ) : null}
 
-          <TeamIconButton
+          <FactoryIconButton
             theme={theme}
             icon="RefreshCw"
             size={13}
@@ -1052,7 +1052,7 @@ export function KnowledgeManager({
           />
 
           {fileExistsOnDisk ? (
-            <TeamIconButton
+            <FactoryIconButton
               theme={theme}
               icon="Trash2"
               size={13}
@@ -1064,7 +1064,7 @@ export function KnowledgeManager({
             />
           ) : null}
 
-          <TeamButton
+          <FactoryButton
             theme={theme}
             size="sm"
             variant="primary"
@@ -1078,7 +1078,7 @@ export function KnowledgeManager({
       </View>
 
       {remoteUpdatedWhileDirty && !editorConflict ? (
-        <TeamErrorBanner
+        <FactoryErrorBanner
           theme={theme}
           tone="warning"
           message={t("knowledge.remoteUpdatedNotice")}
@@ -1088,7 +1088,7 @@ export function KnowledgeManager({
       ) : null}
 
       {editorError ? (
-        <TeamErrorBanner
+        <FactoryErrorBanner
           theme={theme}
           message={editorError}
           icon="AlertTriangle"
@@ -1110,7 +1110,7 @@ export function KnowledgeManager({
               : t("knowledge.confirmDeleteFile", { file: selectedFileLabel ?? "" })}
           </Text>
           <View style={styles.confirmActions}>
-            <TeamButton
+            <FactoryButton
               theme={theme}
               size="sm"
               variant="surface"
@@ -1118,7 +1118,7 @@ export function KnowledgeManager({
               disabled={deleteMutation.isPending}
               onPress={() => setConfirmingDelete(false)}
             />
-            <TeamButton
+            <FactoryButton
               theme={theme}
               size="sm"
               variant="danger"
@@ -1132,9 +1132,9 @@ export function KnowledgeManager({
       ) : null}
 
       {readQuery.isLoading ? (
-        <TeamLoadingBox theme={theme} label={t("knowledge.loadingFile")} />
+        <FactoryLoadingBox theme={theme} label={t("knowledge.loadingFile")} />
       ) : readQuery.error ? (
-        <TeamErrorBanner
+        <FactoryErrorBanner
           theme={theme}
           message={t("knowledge.readFileError", { error: getErrorMessage(readQuery.error) })}
         />
@@ -1179,7 +1179,7 @@ export function KnowledgeManager({
       )}
     </View>
   ) : (
-    <TeamEmptyCard theme={theme} icon="FileText" title={t("knowledge.selectAFile")} />
+    <FactoryEmptyCard theme={theme} icon="FileText" title={t("knowledge.selectAFile")} />
   );
 
   const pendingConfirmation =
@@ -1229,7 +1229,7 @@ export function KnowledgeManager({
       : null;
 
   const content = !normalizedTarget ? (
-    <TeamErrorBanner
+    <FactoryErrorBanner
       theme={theme}
       tone="muted"
       icon="Info"
@@ -1238,7 +1238,7 @@ export function KnowledgeManager({
   ) : (
     <View style={styles.root}>
       {pendingToggleNotice ? (
-        <TeamErrorBanner theme={theme} tone="muted" message={pendingToggleNotice} />
+        <FactoryErrorBanner theme={theme} tone="muted" message={pendingToggleNotice} />
       ) : null}
 
       {!dialog && pendingConfirmation ? pendingConfirmation : null}
@@ -1255,7 +1255,7 @@ export function KnowledgeManager({
         </View>
 
         {activeTab !== "history" ? (
-          <TeamIconButton
+          <FactoryIconButton
             theme={theme}
             icon="RefreshCw"
             size={14}
@@ -1267,7 +1267,7 @@ export function KnowledgeManager({
       </View>
 
       {listQuery.error && activeTab !== "history" ? (
-        <TeamErrorBanner
+        <FactoryErrorBanner
           theme={theme}
           icon="AlertTriangle"
           message={t("knowledge.loadKnowledgeError", { error: getErrorMessage(listQuery.error) })}
@@ -1285,7 +1285,7 @@ export function KnowledgeManager({
       ) : (
         <View style={styles.sectionStack}>
           {scopeDisabledNotice ? (
-            <TeamErrorBanner theme={theme} tone="warning" icon="Info" message={scopeDisabledNotice} />
+            <FactoryErrorBanner theme={theme} tone="warning" icon="Info" message={scopeDisabledNotice} />
           ) : null}
 
           {isMemoryTab ? (
@@ -1314,7 +1314,7 @@ export function KnowledgeManager({
                 ) : null}
               </View>
 
-              <TeamButton
+              <FactoryButton
                 theme={theme}
                 size="sm"
                 variant="primary"
@@ -1329,7 +1329,7 @@ export function KnowledgeManager({
           ) : null}
 
           {listQuery.isLoading ? (
-            <TeamLoadingBox
+            <FactoryLoadingBox
               theme={theme}
               label={t(isMemoryTab ? "knowledge.loadingMemoryFiles" : "knowledge.loadingSkills")}
             />
@@ -1376,7 +1376,7 @@ export function KnowledgeManager({
   if (!dialog) return content;
 
   return (
-    <TeamDialog
+    <FactoryDialog
       title={dialog.title}
       subtitle={dialog.subtitle}
       icon={<Icon name="BookOpen" size={18} color={theme.colors.foreground} />}
@@ -1390,7 +1390,7 @@ export function KnowledgeManager({
       fullHeight
     >
       {content}
-    </TeamDialog>
+    </FactoryDialog>
   );
 }
 

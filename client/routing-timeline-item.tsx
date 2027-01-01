@@ -6,8 +6,8 @@ import { useAgent } from "@getpaseo/plugin/client";
 import { Icon, useToast } from "@getpaseo/plugin/client/ui";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import type { RoutingTimelineData } from "../shared/types";
-import { type TeamTranslator, useTeamTranslation } from "./i18n";
-import { PillBadge } from "./team-ui";
+import { PillBadge } from "./factory-ui";
+import { type FactoryTranslator, useFactoryTranslation } from "./i18n";
 
 const SOURCE_LABEL_KEYS = {
   mention: "routing.source.mention",
@@ -16,18 +16,18 @@ const SOURCE_LABEL_KEYS = {
   ui: "routing.source.ui",
 } as const;
 
-function formatLocalizedSummary(data: RoutingTimelineData, t: TeamTranslator): string {
+function formatLocalizedSummary(data: RoutingTimelineData, t: FactoryTranslator): string {
   if (data.deliveries.length === 0) {
     if (data.warnings.length > 0) return data.warnings[0];
-    return data.summary && data.summary !== "No Engineers notified."
+    return data.summary && data.summary !== "No Workers notified."
       ? data.summary
-      : t("routing.noEngineersNotified");
+      : t("routing.noWorkersNotified");
   }
 
   const started: string[] = [];
   const messaged: string[] = [];
   for (const d of data.deliveries) {
-    const label = `${d.engineerName} (@${d.engineerSlug})`;
+    const label = `${d.workerName} (@${d.workerSlug})`;
     if (d.action === "started") started.push(label);
     else if (d.action === "messaged") messaged.push(label);
   }
@@ -46,12 +46,12 @@ export function createRoutingTimelineItem(client: PluginClientContext) {
     theme,
     layout,
   }: PluginTimelineItemProps<RoutingTimelineData>) {
-    const { t } = useTeamTranslation();
+    const { t } = useFactoryTranslation();
     const toast = useToast();
     const workspaceId = useAgent(agentId, (agent) => agent?.workspaceId ?? null) ?? null;
     const { data } = item;
 
-    function focusEngineerTab(targetAgentId: string) {
+    function focusWorkerTab(targetAgentId: string) {
       if (!workspaceId) return;
       try {
         client.workspaceLayout(workspaceId).open({
@@ -90,11 +90,11 @@ export function createRoutingTimelineItem(client: PluginClientContext) {
                   key={`${delivery.agentId}-${delivery.targetHandle}`}
                   accessibilityRole="button"
                   disabled={!workspaceId}
-                  onPress={() => focusEngineerTab(delivery.agentId)}
+                  onPress={() => focusWorkerTab(delivery.agentId)}
                 >
                   <PillBadge
                     theme={theme}
-                    label={`${delivery.engineerName} · ${t(
+                    label={`${delivery.workerName} · ${t(
                       isStarted ? "routing.action.started" : "routing.action.messaged",
                     )}`}
                     icon={isStarted ? "Play" : "MessageSquare"}

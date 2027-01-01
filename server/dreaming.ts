@@ -9,8 +9,8 @@ import {
   isGlobalMemoryIncluded,
   type DreamConfig,
   type DreamState,
-  type EngineerConfig,
   type KnowledgeTarget,
+  type WorkerConfig,
 } from "../shared/types";
 import {
   assertRevisionMatches,
@@ -38,7 +38,7 @@ import {
   writeOperationalFileAtomic,
   type ResolvedKnowledgeTarget,
 } from "./knowledge";
-import { emitTeamChange } from "./storage";
+import { emitFactoryChange } from "./storage";
 
 type PaseoApi = PluginHandlerContext["paseo"];
 type PaseoAgentConfig = Parameters<PaseoApi["agents"]["create"]>[0]["config"];
@@ -142,7 +142,7 @@ export async function saveDreamSettings(input: {
     assertRevisionMatches(input.expectedRevision, currentRevision, "dream settings");
     const serialized = `${JSON.stringify(normalized, null, 2)}\n`;
     await writeOperationalFileAtomic(filePath, serialized);
-    emitTeamChange("settings");
+    emitFactoryChange("settings");
     return { config: normalized, revision: sha256Text(serialized) };
   });
 }
@@ -244,7 +244,7 @@ async function cancelMatchingDreams(
   if (helpersToArchive.length > 0) {
     await Promise.all(helpersToArchive.map((archive) => archive()));
   }
-  if (emitted) emitTeamChange("dream");
+  if (emitted) emitFactoryChange("dream");
 }
 
 export async function cancelDreamsForTarget(targetKey: string): Promise<void> {
@@ -252,7 +252,7 @@ export async function cancelDreamsForTarget(targetKey: string): Promise<void> {
   await cancelMatchingDreams((key) => key === targetKey);
 }
 
-export async function cancelDreamsForEngineer(slug: string): Promise<void> {
+export async function cancelDreamsForWorker(slug: string): Promise<void> {
   const normalized = slug.trim().toLowerCase();
   if (!normalized) return;
   await ensureDreamRecovered();
@@ -347,7 +347,7 @@ async function runRecoverAbandonedDreamJobs(paseo?: PaseoApi | null): Promise<vo
   } else {
     for (const agentId of abandonedAgentIds) pendingAbandonedHelperIds.add(agentId);
   }
-  if (changed) emitTeamChange("dream");
+  if (changed) emitFactoryChange("dream");
 }
 
 export async function recoverAbandonedDreamJobs(paseo?: PaseoApi | null): Promise<void> {
@@ -408,7 +408,7 @@ async function resolveProfileToAgentConfig(
 
 export async function resolveDreamAgentConfig(
   paseo: PaseoApi,
-  engineer: EngineerConfig | null,
+  worker: WorkerConfig | null,
   dreamSettings: DreamConfig,
 ): Promise<PaseoAgentConfig> {
   if (dreamSettings.mode === "profile") {
@@ -420,23 +420,23 @@ export async function resolveDreamAgentConfig(
     return { provider: formatProviderModelSpec(provider, dreamSettings.model) };
   }
 
-  if (engineer) {
-    if (engineer.modelConfigMode === "profile" && engineer.agentProfileId.trim()) {
+  if (worker) {
+    if (worker.modelConfigMode === "profile" && worker.agentProfileId.trim()) {
       return resolveProfileToAgentConfig(
         paseo,
-        engineer.agentProfileId.trim(),
-        `engineer @${engineer.slug}`,
+        worker.agentProfileId.trim(),
+        `worker @${worker.slug}`,
       );
     }
-    if (engineer.provider.trim()) {
+    if (worker.provider.trim()) {
       return {
-        provider: formatProviderModelSpec(engineer.provider, engineer.model),
-        ...(engineer.modeId.trim() ? { modeId: engineer.modeId.trim() } : {}),
-        ...(engineer.thinkingOptionId.trim()
-          ? { thinkingOptionId: engineer.thinkingOptionId.trim() }
+        provider: formatProviderModelSpec(worker.provider, worker.model),
+        ...(worker.modeId.trim() ? { modeId: worker.modeId.trim() } : {}),
+        ...(worker.thinkingOptionId.trim()
+          ? { thinkingOptionId: worker.thinkingOptionId.trim() }
           : {}),
-        ...(Object.keys(engineer.providerOptions).length > 0
-          ? { options: { ...engineer.providerOptions } }
+        ...(Object.keys(worker.providerOptions).length > 0
+          ? { options: { ...worker.providerOptions } }
           : {}),
       };
     }
@@ -449,7 +449,7 @@ export async function resolveDreamAgentConfig(
   if (!readyEntry) {
     throw knowledgeError(
       "UNAVAILABLE",
-      "No enabled ready provider is available to run Engineer dreaming.",
+      "No enabled ready provider is available to run Worker dreaming.",
     );
   }
   const defaultModel = readyEntry.models?.find(
@@ -468,8 +468,8 @@ export async function resolveDreamAgentConfig(
 
 function buildDreamPrompt(input: {
   scope: "project" | "global";
-  engineerSlug: string;
-  engineerName: string;
+  workerSlug: string;
+  workerName: string;
   referenceDate: string;
   memoryText: string;
   decisionsText: string;
@@ -479,11 +479,11 @@ function buildDreamPrompt(input: {
     input.existingTopicIds.length > 0 ? input.existingTopicIds.join(", ") : "(none)";
 
   return [
-    "You are performing an offline memory and decision consolidation pass (dreaming) for an Engineer.",
+    "You are performing an offline memory and decision consolidation pass (dreaming) for a Worker.",
     "Do NOT run tools, do NOT edit files, and do NOT output any prose outside the JSON object.",
     "",
     `Reference date: ${input.referenceDate}`,
-    `Engineer: ${input.engineerName} (@${input.engineerSlug})`,
+    `Worker: ${input.workerName} (@${input.workerSlug})`,
     `Scope: ${input.scope}`,
     `Existing topic IDs (do NOT reuse these IDs; create NEW topic IDs only): ${existingTopicsText}`,
     "",
@@ -631,7 +631,7 @@ async function updateDreamStateIfGeneration(
     await dreamStateStore.write(data);
     updated = true;
   });
-  if (updated) emitTeamChange("dream");
+  if (updated) emitFactoryChange("dream");
   return updated;
 }
 
@@ -643,41 +643,41 @@ async function revalidateTargetForDreamCommit(
   const resolved = await resolveKnowledgeTarget(paseo, target);
   if (target.scope === "project") {
     if (resolved.parseError) {
-      throw knowledgeError("UNAVAILABLE", `Project team configuration is malformed: ${resolved.parseError}`);
+      throw knowledgeError("UNAVAILABLE", `Project workforce configuration is malformed: ${resolved.parseError}`);
     }
-    if (!resolved.engineer || !resolved.assigned) {
-      throw knowledgeError("UNASSIGNED", `Engineer @${target.engineerSlug} is no longer assigned.`);
+    if (!resolved.worker || !resolved.assigned) {
+      throw knowledgeError("UNASSIGNED", `Worker @${target.workerSlug} is no longer assigned.`);
     }
     if (!resolved.memoryEnabled) {
-      throw knowledgeError("DISABLED", `Project memory is disabled for @${target.engineerSlug}.`);
+      throw knowledgeError("DISABLED", `Project memory is disabled for @${target.workerSlug}.`);
     }
     return resolved;
   }
 
-  if (!resolved.engineer) {
-    throw knowledgeError("UNASSIGNED", `Global engineer @${target.engineerSlug} no longer exists.`);
+  if (!resolved.worker) {
+    throw knowledgeError("UNASSIGNED", `Global worker @${target.workerSlug} no longer exists.`);
   }
   if (!resolved.memoryEnabled) {
-    throw knowledgeError("DISABLED", `Global memory is disabled for @${target.engineerSlug}.`);
+    throw knowledgeError("DISABLED", `Global memory is disabled for @${target.workerSlug}.`);
   }
 
   if (sourceProjectPath) {
     const projectResolved = await resolveKnowledgeTarget(paseo, {
       scope: "project",
       projectPath: sourceProjectPath,
-      engineerSlug: target.engineerSlug,
+      workerSlug: target.workerSlug,
     });
     if (projectResolved.parseError) {
-      throw knowledgeError("UNAVAILABLE", `Project team configuration is malformed: ${projectResolved.parseError}`);
+      throw knowledgeError("UNAVAILABLE", `Project workforce configuration is malformed: ${projectResolved.parseError}`);
     }
     if (!projectResolved.assigned) {
       throw knowledgeError(
         "UNASSIGNED",
-        `Engineer @${target.engineerSlug} is no longer assigned to project "${sourceProjectPath}".`,
+        `Worker @${target.workerSlug} is no longer assigned to project "${sourceProjectPath}".`,
       );
     }
     if (projectResolved.muteGlobalMemory) {
-      throw knowledgeError("DISABLED", `Global memory is muted for @${target.engineerSlug} in this project.`);
+      throw knowledgeError("DISABLED", `Global memory is muted for @${target.workerSlug} in this project.`);
     }
   }
 
@@ -727,7 +727,7 @@ async function executeDreamJob(input: {
     const { config: dreamSettings } = await getDreamSettings();
     const agentConfig = await resolveDreamAgentConfig(
       paseo,
-      snapshot.resolved.engineer,
+      snapshot.resolved.worker,
       dreamSettings,
     );
     if (!(await isGenerationCurrent(targetKey, generation))) return;
@@ -738,7 +738,7 @@ async function executeDreamJob(input: {
       background: true,
       config: agentConfig,
       metadata: { [DREAM_METADATA_KEY]: jobId },
-      title: "Engineer dream",
+      title: "Worker dream",
     });
     helperAgentId = handle.id;
     let helperArchived = false;
@@ -756,8 +756,8 @@ async function executeDreamJob(input: {
 
     const prompt = buildDreamPrompt({
       scope: target.scope,
-      engineerSlug: target.engineerSlug,
-      engineerName: snapshot.resolved.engineer?.name ?? target.engineerSlug,
+      workerSlug: target.workerSlug,
+      workerName: snapshot.resolved.worker?.name ?? target.workerSlug,
       referenceDate: new Date().toISOString().slice(0, 10),
       memoryText: snapshot.memoryText ?? "",
       decisionsText: snapshot.decisionsText ?? "",
@@ -911,7 +911,7 @@ export async function startManualDream(
   if ("target" in input) {
     target = input.target;
   } else {
-    const { engineer, assignment, bound } = await resolveAssignedAgentById(
+    const { worker, assignment, bound } = await resolveAssignedAgentById(
       paseo,
       input.workspaceId,
       input.agentId,
@@ -921,13 +921,13 @@ export async function startManualDream(
     if (input.scope === "global" && !isGlobalMemoryIncluded(assignment)) {
       throw knowledgeError(
         "DISABLED",
-        `Global memory is muted for @${engineer.slug} in project "${bound.projectName ?? bound.projectPath}".`,
+        `Global memory is muted for @${worker.slug} in project "${bound.projectName ?? bound.projectPath}".`,
       );
     }
     target =
       input.scope === "project"
-        ? { scope: "project", projectPath: bound.projectPath, engineerSlug: engineer.slug }
-        : { scope: "global", engineerSlug: engineer.slug };
+        ? { scope: "project", projectPath: bound.projectPath, workerSlug: worker.slug }
+        : { scope: "global", workerSlug: worker.slug };
   }
 
   const resolved = await revalidateTargetForDreamCommit(paseo, target, sourceProjectPath);
@@ -961,7 +961,7 @@ export async function startManualDream(
     await dreamStateStore.write(data);
   });
 
-  emitTeamChange("dream");
+  emitFactoryChange("dream");
   setImmediate(() => {
     void executeDreamJob({
       paseo,
@@ -1052,7 +1052,7 @@ export async function maybeQueueAutomaticDreamsAfterTurn(
 
     if (scheduledJob) {
       const { jobId, generation } = scheduledJob;
-      emitTeamChange("dream");
+      emitFactoryChange("dream");
       setImmediate(() => {
         void executeDreamJob({
           paseo,

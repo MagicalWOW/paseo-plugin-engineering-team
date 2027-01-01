@@ -71,19 +71,19 @@ async function assertSafeLstat(
 }
 
 /**
- * Reject symlinked `.paseo` directories or `.paseo/engineers.json` files
- * (and non-directory `.paseo` / non-file `engineers.json`) so team config I/O
+ * Reject symlinked `.paseo-factory` directories or `.paseo-factory/config.json` files
+ * (and non-directory `.paseo-factory` / non-file `config.json`) so workforce config I/O
  * cannot escape the bound project directory.
  */
-export async function assertSafeProjectTeamLocation(
+export async function assertSafeProjectWorkforceLocation(
   projectDir: string,
-): Promise<{ dotPaseoDir: string; configPath: string }> {
-  const dotPaseoDir = path.join(projectDir, ".paseo");
-  const configPath = path.join(dotPaseoDir, "engineers.json");
-  if (await assertSafeLstat(dotPaseoDir, "dir", ".paseo", projectDir)) {
-    await assertSafeLstat(configPath, "file", ".paseo/engineers.json", projectDir);
+): Promise<{ factoryDir: string; configPath: string }> {
+  const factoryDir = path.join(projectDir, ".paseo-factory");
+  const configPath = path.join(factoryDir, "config.json");
+  if (await assertSafeLstat(factoryDir, "dir", ".paseo-factory", projectDir)) {
+    await assertSafeLstat(configPath, "file", ".paseo-factory/config.json", projectDir);
   }
-  return { dotPaseoDir, configPath };
+  return { factoryDir, configPath };
 }
 
 /** Paginate `paseo.workspaces.list()` until exhausted (with cursor-loop and page-limit guards). */
@@ -141,16 +141,16 @@ async function assertSafeProjectLocations(
   primaryPath: string,
   rootPath: string,
 ): Promise<void> {
-  await assertSafeProjectTeamLocation(primaryPath);
+  await assertSafeProjectWorkforceLocation(primaryPath);
   if (rootPath !== primaryPath) {
-    await assertSafeProjectTeamLocation(rootPath);
+    await assertSafeProjectWorkforceLocation(rootPath);
   }
 }
 
 /**
  * Validate a requested `projectPath` against local `paseo.projects.list()`
  * (`projects[].projectRootPath`) or paginated registered `workspaceDirectory`
- * linked by `projectId`. Exact canonical matches only — no descendant/prefix
+ * linked by `projectId`. Exact canonical matches only - no descendant/prefix
  * matching and no cwd fallback.
  */
 export async function resolveBoundProjectPath(
@@ -181,7 +181,7 @@ export async function resolveBoundProjectPath(
     const canonicalRoot = canonicalRoots[i]!;
     projectsById.set(project.projectId, { project, canonicalRoot });
     if (canonicalRoot === canonicalRequested) {
-      await assertSafeProjectTeamLocation(canonicalRequested);
+      await assertSafeProjectWorkforceLocation(canonicalRequested);
       return {
         projectPath: canonicalRequested,
         projectRootPath: canonicalRoot,

@@ -11,14 +11,8 @@ import {
   TextInput,
   useToast,
 } from "@getpaseo/plugin/client/ui";
-import { useEffect, useMemo, useState } from "react";
-import {
-  ActivityIndicator,
-  Pressable,
-  StyleSheet,
-  Text,
-  View,
-} from "react-native";
+import { type ReactNode, useEffect, useMemo, useState } from "react";
+import { Pressable, StyleSheet, Text, View } from "react-native";
 import {
   ENGINEER_SLUG_REGEX,
   type EngineerConfig,
@@ -31,8 +25,8 @@ import {
   slugify,
 } from "../shared/types";
 import {
+  buildSelectOptions,
   EMPTY_SELECT_VALUE,
-  ensureOptionPresent,
   formatAgentProfileOptionLabel,
   getErrorMessage,
   useAgentProfiles,
@@ -45,7 +39,7 @@ import {
 import { useTeamTranslation } from "./i18n";
 import { KnowledgeManagerDialog } from "./knowledge-manager";
 import { DiscardConfirmation, TeamDialog } from "./team-dialog";
-import { CollapsibleSectionHeader } from "./team-ui";
+import { CollapsibleSectionHeader, TeamButton, TeamErrorBanner } from "./team-ui";
 
 export interface EngineerEditorModalProps {
   open: boolean;
@@ -60,6 +54,23 @@ export interface EngineerEditorModalProps {
   platform: PluginHostProps["layout"]["platform"];
   defaultCwd?: string;
 }
+
+const SCALAR_DIRTY_FIELDS = [
+  "name",
+  "slug",
+  "goal",
+  "jobDescription",
+  "whenToCall",
+  "whatNotToDo",
+  "modelConfigMode",
+] as const;
+
+const CUSTOM_MODEL_FIELDS = [
+  "provider",
+  "model",
+  "modeId",
+  "thinkingOptionId",
+] as const;
 
 function createEmptyEngineer(): EngineerConfig {
   return {
@@ -81,12 +92,8 @@ function createEmptyEngineer(): EngineerConfig {
   };
 }
 
-function cloneEngineerDraft(
-  source: EngineerConfig | null | undefined,
-): EngineerConfig {
-  if (!source) {
-    return createEmptyEngineer();
-  }
+function cloneEngineerDraft(source: EngineerConfig | null | undefined): EngineerConfig {
+  if (!source) return createEmptyEngineer();
   return {
     ...source,
     successCriteria: source.successCriteria ?? "",
@@ -95,26 +102,25 @@ function cloneEngineerDraft(
   };
 }
 
+const parseGuildInput = (raw: string) =>
+  raw.split(",").map((item) => item.trim()).filter(Boolean);
+
+const fromSelectValue = (value: string) => (value === EMPTY_SELECT_VALUE ? "" : value);
+
 function providerOptionsEqual(
   left: Record<string, ProviderOptionValue>,
   right: Record<string, ProviderOptionValue>,
 ): boolean {
-  const leftEntries = Object.entries(left).filter(
-    ([, value]) => value !== undefined,
-  );
-  const rightEntries = Object.entries(right).filter(
-    ([, value]) => value !== undefined,
-  );
-  if (leftEntries.length !== rightEntries.length) return false;
-  for (const [key, value] of leftEntries) {
-    if (
-      !Object.prototype.hasOwnProperty.call(right, key) ||
-      right[key] !== value
-    ) {
-      return false;
-    }
+  let count = 0;
+  for (const key in left) {
+    if (!Object.prototype.hasOwnProperty.call(left, key) || left[key] === undefined) continue;
+    count += 1;
+    if (!Object.prototype.hasOwnProperty.call(right, key) || right[key] !== left[key]) return false;
   }
-  return true;
+  for (const key in right) {
+    if (Object.prototype.hasOwnProperty.call(right, key) && right[key] !== undefined) count -= 1;
+  }
+  return count === 0;
 }
 
 export function isEngineerDraftDirty(
@@ -122,48 +128,49 @@ export function isEngineerDraftDirty(
   initialDraft: EngineerConfig,
   guildInput = "",
 ): boolean {
-  if (guildInput.trim().length > 0) return true;
-  if (draft.name !== initialDraft.name) return true;
-  if (draft.slug !== initialDraft.slug) return true;
-  if (draft.goal !== initialDraft.goal) return true;
-  if (draft.jobDescription !== initialDraft.jobDescription) return true;
-  if ((draft.successCriteria ?? "") !== (initialDraft.successCriteria ?? "")) {
+  if (
+    guildInput.trim().length > 0 ||
+    SCALAR_DIRTY_FIELDS.some((k) => draft[k] !== initialDraft[k]) ||
+    (draft.successCriteria ?? "") !== (initialDraft.successCriteria ?? "") ||
+    isGlobalMemoryEnabled(draft) !== isGlobalMemoryEnabled(initialDraft) ||
+    isGlobalSkillsEnabled(draft) !== isGlobalSkillsEnabled(initialDraft)
+  ) {
     return true;
   }
-  if (draft.whenToCall !== initialDraft.whenToCall) return true;
-  if (draft.whatNotToDo !== initialDraft.whatNotToDo) return true;
-  if (draft.modelConfigMode !== initialDraft.modelConfigMode) return true;
   if (draft.modelConfigMode === "profile") {
     if (draft.agentProfileId !== initialDraft.agentProfileId) return true;
-  } else {
-    if (draft.provider !== initialDraft.provider) return true;
-    if (draft.model !== initialDraft.model) return true;
-    if (draft.modeId !== initialDraft.modeId) return true;
-    if (draft.thinkingOptionId !== initialDraft.thinkingOptionId) return true;
-    if (
-      !providerOptionsEqual(draft.providerOptions, initialDraft.providerOptions)
-    ) {
-      return true;
-    }
-  }
-  if (isGlobalMemoryEnabled(draft) !== isGlobalMemoryEnabled(initialDraft)) {
+  } else if (
+    CUSTOM_MODEL_FIELDS.some((k) => draft[k] !== initialDraft[k]) ||
+    !providerOptionsEqual(draft.providerOptions, initialDraft.providerOptions)
+  ) {
     return true;
   }
-  if (isGlobalSkillsEnabled(draft) !== isGlobalSkillsEnabled(initialDraft)) {
-    return true;
-  }
+  if (draft.guilds === initialDraft.guilds) return false;
+  const a = normalizeGuilds(draft.guilds);
+  const b = normalizeGuilds(initialDraft.guilds);
+  return a.length !== b.length || a.some((g, i) => g !== b[i]);
+}
 
-  if (draft.guilds === initialDraft.guilds) {
-    return false;
-  }
-  const draftGuilds = normalizeGuilds(draft.guilds);
-  const initialGuilds = normalizeGuilds(initialDraft.guilds);
-  if (draftGuilds.length !== initialGuilds.length) return true;
-  for (let i = 0; i < draftGuilds.length; i++) {
-    if (draftGuilds[i] !== initialGuilds[i]) return true;
-  }
-
-  return false;
+function FieldGroup({
+  label,
+  hint,
+  theme,
+  children,
+}: {
+  label: string;
+  hint?: string;
+  theme: PluginTheme;
+  children: ReactNode;
+}) {
+  return (
+    <View style={styles.fieldGroup}>
+      <Text style={[styles.fieldLabel, { color: theme.colors.foreground }]}>{label}</Text>
+      {children}
+      {hint ? (
+        <Text style={[styles.fieldHint, { color: theme.colors.foregroundMuted }]}>{hint}</Text>
+      ) : null}
+    </View>
+  );
 }
 
 export function EngineerEditorModal({
@@ -183,13 +190,15 @@ export function EngineerEditorModal({
   const toast = useToast();
   const saveMutation = useSaveEngineer();
 
-  const modelConfigModeOptions = useMemo<
-    readonly { label: string; value: ModelConfigMode }[]
-  >(
+  const modelConfigModeOptions = useMemo<readonly { label: string; value: ModelConfigMode }[]>(
     () => [
       { label: t("common.paseoAgentProfile"), value: "profile" },
       { label: t("common.customProviderModel"), value: "custom" },
     ],
+    [t],
+  );
+  const formatSaved = useMemo(
+    () => (value: string) => t("common.savedSuffix", { value }),
     [t],
   );
 
@@ -221,26 +230,12 @@ export function EngineerEditorModal({
     setValidationError(null);
   }, [open, engineer, initialDraft]);
 
-  const profilesQuery = useAgentProfiles(
-    open && draft.modelConfigMode === "profile",
-    hostId,
-  );
-  const providersQuery = useAvailableProviders(
-    open && draft.modelConfigMode === "custom",
-    hostId,
-  );
-  const modelsQuery = useProviderModels(
-    draft.provider,
-    defaultCwd,
-    open && draft.modelConfigMode === "custom",
-    hostId,
-  );
-  const modesQuery = useProviderModes(
-    draft.provider,
-    defaultCwd,
-    open && draft.modelConfigMode === "custom",
-    hostId,
-  );
+  const isProfileMode = draft.modelConfigMode === "profile";
+  const customEnabled = open && !isProfileMode;
+  const profilesQuery = useAgentProfiles(open && isProfileMode, hostId);
+  const providersQuery = useAvailableProviders(customEnabled, hostId);
+  const modelsQuery = useProviderModels(draft.provider, defaultCwd, customEnabled, hostId);
+  const modesQuery = useProviderModes(draft.provider, defaultCwd, customEnabled, hostId);
   const controlsQuery = useProviderControls(
     draft.provider,
     draft.model,
@@ -248,100 +243,64 @@ export function EngineerEditorModal({
     draft.thinkingOptionId,
     draft.providerOptions,
     defaultCwd,
-    open && draft.modelConfigMode === "custom",
+    customEnabled,
     hostId,
   );
 
-  const profileOptions = useMemo(() => {
-    const list = [
-      {
-        label: profilesQuery.isLoading
-          ? t("common.loadingProfiles")
-          : t("common.selectProfile"),
-        value: EMPTY_SELECT_VALUE,
-      },
-      ...(profilesQuery.data ?? []).map((profile) => ({
-        label: formatAgentProfileOptionLabel(profile),
-        value: profile.id,
-      })),
-    ];
-    return ensureOptionPresent(list, draft.agentProfileId, (value) =>
-      t("common.savedSuffix", { value }),
-    );
-  }, [profilesQuery.data, profilesQuery.isLoading, draft.agentProfileId, t]);
-
-  const providerOptions = useMemo(() => {
-    const list = [
-      {
-        label: providersQuery.isLoading
-          ? t("common.loadingProviders")
-          : t("common.selectProvider"),
-        value: EMPTY_SELECT_VALUE,
-      },
-      ...(providersQuery.data ?? []).map((provider) => ({
-        label: provider,
-        value: provider,
-      })),
-    ];
-    return ensureOptionPresent(list, draft.provider, (value) =>
-      t("common.savedSuffix", { value }),
-    );
-  }, [providersQuery.data, providersQuery.isLoading, draft.provider, t]);
-
-  const modelOptions = useMemo(() => {
-    const list = [
-      {
-        label: modelsQuery.isLoading
-          ? t("common.loadingModels")
-          : t("common.providerDefault"),
-        value: EMPTY_SELECT_VALUE,
-      },
-      ...(modelsQuery.data ?? []).map((model) => ({
-        label: model.label,
-        value: model.id,
-      })),
-    ];
-    return ensureOptionPresent(list, draft.model, (value) =>
-      t("common.savedSuffix", { value }),
-    );
-  }, [modelsQuery.data, modelsQuery.isLoading, draft.model, t]);
-
-  const modeOptions = useMemo(() => {
-    const list = [
-      {
-        label: modesQuery.isLoading
-          ? t("common.loadingModes")
-          : t("common.providerDefault"),
-        value: EMPTY_SELECT_VALUE,
-      },
-      ...(modesQuery.data ?? []).map((mode) => ({
-        label: mode.label,
-        value: mode.id,
-      })),
-    ];
-    return ensureOptionPresent(list, draft.modeId, (value) =>
-      t("common.savedSuffix", { value }),
-    );
-  }, [modesQuery.data, modesQuery.isLoading, draft.modeId, t]);
-
+  const profileOptions = useMemo(
+    () =>
+      buildSelectOptions(
+        (profilesQuery.data ?? []).map((p) => ({ label: formatAgentProfileOptionLabel(p), value: p.id })),
+        draft.agentProfileId,
+        t(profilesQuery.isLoading ? "common.loadingProfiles" : "common.selectProfile"),
+        formatSaved,
+      ),
+    [profilesQuery.data, profilesQuery.isLoading, draft.agentProfileId, t, formatSaved],
+  );
+  const providerOptions = useMemo(
+    () =>
+      buildSelectOptions(
+        (providersQuery.data ?? []).map((p) => ({ label: p, value: p })),
+        draft.provider,
+        t(providersQuery.isLoading ? "common.loadingProviders" : "common.selectProvider"),
+        formatSaved,
+      ),
+    [providersQuery.data, providersQuery.isLoading, draft.provider, t, formatSaved],
+  );
+  const modelOptions = useMemo(
+    () =>
+      buildSelectOptions(
+        (modelsQuery.data ?? []).map((m) => ({ label: m.label, value: m.id })),
+        draft.model,
+        t(modelsQuery.isLoading ? "common.loadingModels" : "common.providerDefault"),
+        formatSaved,
+      ),
+    [modelsQuery.data, modelsQuery.isLoading, draft.model, t, formatSaved],
+  );
+  const modeOptions = useMemo(
+    () =>
+      buildSelectOptions(
+        (modesQuery.data ?? []).map((m) => ({ label: m.label, value: m.id })),
+        draft.modeId,
+        t(modesQuery.isLoading ? "common.loadingModes" : "common.providerDefault"),
+        formatSaved,
+      ),
+    [modesQuery.data, modesQuery.isLoading, draft.modeId, t, formatSaved],
+  );
   const selectedModel = useMemo(
     () => (modelsQuery.data ?? []).find((entry) => entry.id === draft.model) ?? null,
     [modelsQuery.data, draft.model],
   );
-
-  const thinkingOptions = useMemo(() => {
-    const list = [
-      { label: t("common.modelDefault"), value: EMPTY_SELECT_VALUE },
-      ...(selectedModel?.thinkingOptions ?? []).map((opt) => ({
-        label: opt.label,
-        value: opt.id,
-      })),
-    ];
-    return ensureOptionPresent(list, draft.thinkingOptionId, (value) =>
-      t("common.savedSuffix", { value }),
-    );
-  }, [selectedModel, draft.thinkingOptionId, t]);
-
+  const thinkingOptions = useMemo(
+    () =>
+      buildSelectOptions(
+        (selectedModel?.thinkingOptions ?? []).map((o) => ({ label: o.label, value: o.id })),
+        draft.thinkingOptionId,
+        t("common.modelDefault"),
+        formatSaved,
+      ),
+    [selectedModel, draft.thinkingOptionId, t, formatSaved],
+  );
   const controlSelectOptionsByKey = useMemo(() => {
     const map = new Map<string, { label: string; value: string }[]>();
     const controls = controlsQuery.data?.controls;
@@ -349,83 +308,72 @@ export function EngineerEditorModal({
     const defaultLabel = t("common.providerDefault");
     for (const control of controls) {
       if (control.type !== "select") continue;
-      const rawStored = draft.providerOptions[control.key];
-      const currentSelect =
-        typeof rawStored === "string" && rawStored.length > 0 ? rawStored : "";
+      const raw = draft.providerOptions[control.key];
       map.set(
         control.key,
-        ensureOptionPresent(
-          [
-            { label: defaultLabel, value: EMPTY_SELECT_VALUE },
-            ...control.choices.map((choice) => ({
-              label: choice.label,
-              value: choice.value,
-            })),
-          ],
-          currentSelect,
-          (value) => t("common.savedSuffix", { value }),
+        buildSelectOptions(
+          control.choices.map((c) => ({ label: c.label, value: c.value })),
+          typeof raw === "string" ? raw : "",
+          defaultLabel,
+          formatSaved,
         ),
       );
     }
     return map;
-  }, [controlsQuery.data?.controls, draft.providerOptions, t]);
+  }, [controlsQuery.data?.controls, draft.providerOptions, t, formatSaved]);
 
   const suggestedGuilds = useMemo(() => {
-    const assignedKeys = new Set(draft.guilds.map((g) => slugify(g)));
-    return existingGuilds.filter((guild) => {
-      const key = slugify(guild);
-      return key.length > 0 && !assignedKeys.has(key);
+    const assigned = new Set(draft.guilds.map(slugify));
+    return existingGuilds.filter((g) => {
+      const key = slugify(g);
+      return key.length > 0 && !assigned.has(key);
     });
   }, [draft.guilds, existingGuilds]);
 
+  const updateDraft = (patch: Partial<EngineerConfig>) =>
+    setDraft((prev) => ({ ...prev, ...patch }));
+
   function handleNameChange(name: string) {
     setValidationError(null);
-    setDraft((prev) => ({
-      ...prev,
-      name,
-      slug: !slugTouched ? slugify(name) : prev.slug,
-    }));
+    setDraft((prev) => ({ ...prev, name, slug: slugTouched ? prev.slug : slugify(name) }));
   }
 
   function handleSlugChange(raw: string) {
     setValidationError(null);
     setSlugTouched(true);
-    setDraft((prev) => ({
-      ...prev,
-      slug: raw.toLowerCase().replace(/\s+/g, "-"),
-    }));
+    updateDraft({ slug: raw.toLowerCase().replace(/\s+/g, "-") });
   }
 
   function addGuildsFromText(raw: string) {
-    const parts = raw
-      .split(",")
-      .map((item) => item.trim())
-      .filter(Boolean);
-    if (parts.length === 0) return;
-    setDraft((prev) => ({
-      ...prev,
-      guilds: normalizeGuilds([...prev.guilds, ...parts]),
-    }));
+    const parts = parseGuildInput(raw);
+    if (!parts.length) return;
+    setDraft((prev) => ({ ...prev, guilds: normalizeGuilds([...prev.guilds, ...parts]) }));
     setGuildInput("");
   }
 
   function removeGuild(guildToRemove: string) {
-    const removeKey = slugify(guildToRemove);
-    setDraft((prev) => ({
-      ...prev,
-      guilds: prev.guilds.filter((guild) => slugify(guild) !== removeKey),
-    }));
+    const key = slugify(guildToRemove);
+    setDraft((prev) => ({ ...prev, guilds: prev.guilds.filter((g) => slugify(g) !== key) }));
   }
 
   function setProviderOption(key: string, value: ProviderOptionValue | undefined) {
     setDraft((prev) => {
       const next = { ...prev.providerOptions };
-      if (value === undefined) {
-        delete next[key];
-      } else {
-        next[key] = value;
-      }
+      if (value === undefined) delete next[key];
+      else next[key] = value;
       return { ...prev, providerOptions: next };
+    });
+  }
+
+  function setGlobalKnowledgeFlag(
+    field: "globalMemoryEnabled" | "globalSkillsEnabled",
+    nextVal: boolean,
+  ) {
+    setDraft((prev) => {
+      const next = { ...prev };
+      if (nextVal && engineer?.[field] === undefined) delete next[field];
+      else next[field] = nextVal;
+      return next;
     });
   }
 
@@ -433,48 +381,39 @@ export function EngineerEditorModal({
     if (saveMutation.isPending) return;
     const name = draft.name.trim();
     const slug = slugify(draft.slug || name);
-
-    if (!name) {
-      setValidationError(t("engineerEditor.nameRequired"));
-      setConfirmingDiscard(false);
-      return;
-    }
-    if (!slug || !ENGINEER_SLUG_REGEX.test(slug)) {
-      setValidationError(t("engineerEditor.invalidSlug"));
-      setConfirmingDiscard(false);
-      return;
-    }
-
     const previousSlug = engineer?.slug;
     const slugChanged = !previousSlug || previousSlug !== slug;
-    if (slugChanged && existingSlugs.includes(slug)) {
-      setValidationError(t("engineerEditor.duplicateSlug", { slug }));
+
+    const error = !name
+      ? t("engineerEditor.nameRequired")
+      : !slug || !ENGINEER_SLUG_REGEX.test(slug)
+        ? t("engineerEditor.invalidSlug")
+        : slugChanged && existingSlugs.includes(slug)
+          ? t("engineerEditor.duplicateSlug", { slug })
+          : null;
+    if (error) {
+      setValidationError(error);
       setConfirmingDiscard(false);
       return;
     }
 
-    const pendingGuilds = guildInput
-      .split(",")
-      .map((item) => item.trim())
-      .filter(Boolean);
-
+    const isCustom = draft.modelConfigMode === "custom";
     const payload: EngineerConfig = {
       ...draft,
       name,
       slug,
-      guilds: normalizeGuilds([...draft.guilds, ...pendingGuilds]),
+      guilds: normalizeGuilds([...draft.guilds, ...parseGuildInput(guildInput)]),
       goal: draft.goal.trim(),
       jobDescription: draft.jobDescription.trim(),
       successCriteria: draft.successCriteria.trim(),
       whenToCall: draft.whenToCall.trim(),
       whatNotToDo: draft.whatNotToDo.trim(),
-      agentProfileId: draft.modelConfigMode === "profile" ? draft.agentProfileId.trim() : "",
-      provider: draft.modelConfigMode === "custom" ? draft.provider.trim() : "",
-      model: draft.modelConfigMode === "custom" ? draft.model.trim() : "",
-      modeId: draft.modelConfigMode === "custom" ? draft.modeId.trim() : "",
-      thinkingOptionId:
-        draft.modelConfigMode === "custom" ? draft.thinkingOptionId.trim() : "",
-      providerOptions: draft.modelConfigMode === "custom" ? draft.providerOptions : {},
+      agentProfileId: isCustom ? "" : draft.agentProfileId.trim(),
+      provider: isCustom ? draft.provider.trim() : "",
+      model: isCustom ? draft.model.trim() : "",
+      modeId: isCustom ? draft.modeId.trim() : "",
+      thinkingOptionId: isCustom ? draft.thinkingOptionId.trim() : "",
+      providerOptions: isCustom ? draft.providerOptions : {},
     };
 
     try {
@@ -485,16 +424,14 @@ export function EngineerEditorModal({
       });
       setConfirmingDiscard(false);
       toast.show(
-        isEditing
-          ? t("engineerEditor.savedToast", { name: payload.name })
-          : t("engineerEditor.createdToast", { name: payload.name }),
-        {
-          variant: "success",
-        },
+        t(isEditing ? "engineerEditor.savedToast" : "engineerEditor.createdToast", {
+          name: payload.name,
+        }),
+        { variant: "success" },
       );
       onOpenChange(false);
-    } catch (error) {
-      const message = getErrorMessage(error);
+    } catch (err) {
+      const message = getErrorMessage(err);
       setValidationError(message);
       setConfirmingDiscard(false);
       toast.error(message);
@@ -509,15 +446,11 @@ export function EngineerEditorModal({
   );
 
   useEffect(() => {
-    if (!isDirty && confirmingDiscard) {
-      setConfirmingDiscard(false);
-    }
+    if (!isDirty && confirmingDiscard) setConfirmingDiscard(false);
   }, [isDirty, confirmingDiscard]);
 
   function handleRequestClose() {
-    if (!open || knowledgeOpen || busy) {
-      return;
-    }
+    if (!open || knowledgeOpen || busy) return;
     if (confirmingDiscard) {
       setConfirmingDiscard(false);
       return;
@@ -537,51 +470,50 @@ export function EngineerEditorModal({
       color: theme.colors.foreground,
     },
   ];
-
   const themedMultilineStyle = [...themedInputStyle, styles.multilineInput];
 
+  const globalKnowledgeTarget = useMemo<KnowledgeTarget | null>(
+    () => (engineer ? { scope: "global", engineerSlug: engineer.slug } : null),
+    [engineer],
+  );
+
+  const globalMemoryOn = isGlobalMemoryEnabled(draft);
+  const globalSkillsOn = isGlobalSkillsEnabled(draft);
+  const activeCount = (globalMemoryOn ? 1 : 0) + (globalSkillsOn ? 1 : 0);
+  const summaryLabel =
+    activeCount === 2
+      ? t("engineerEditor.summaryAllActive")
+      : activeCount === 0
+        ? t("engineerEditor.summaryOff")
+        : t("engineerEditor.summaryPartial", { active: activeCount });
+  const summaryTone: "active" | "partial" | "off" =
+    activeCount === 2 ? "active" : activeCount === 0 ? "off" : "partial";
+  const hasUnsavedKnowledgeToggles =
+    isEditing &&
+    (globalMemoryOn !== isGlobalMemoryEnabled(engineer) ||
+      globalSkillsOn !== isGlobalSkillsEnabled(engineer));
+
   const footerNode = (
-    <View style={styles.footerActions}>
+    <View style={[styles.row, styles.footerActions]}>
       <Pressable
         accessibilityRole="button"
         disabled={busy}
         onPress={handleRequestClose}
-        style={[
-          styles.cancelButton,
-          { backgroundColor: theme.colors.surface2 },
-        ]}
+        style={[styles.cancelButton, { backgroundColor: theme.colors.surface2 }]}
       >
-        <Text style={[styles.footerButtonText, { color: theme.colors.foreground }]}>
+        <Text style={[styles.cancelButtonText, { color: theme.colors.foreground }]}>
           {t("common.cancel")}
         </Text>
       </Pressable>
-
-      <Pressable
-        accessibilityRole="button"
+      <TeamButton
+        theme={theme}
+        variant="primary"
+        icon="Check"
+        loading={busy}
         disabled={busy}
+        label={t(isEditing ? "common.saveChanges" : "engineerEditor.createEngineer")}
         onPress={() => void handleSave()}
-        style={[
-          styles.saveButton,
-          {
-            backgroundColor: theme.colors.accent,
-            opacity: busy ? 0.7 : 1,
-          },
-        ]}
-      >
-        {saveMutation.isPending ? (
-          <ActivityIndicator size="small" color={theme.colors.accentForeground} />
-        ) : (
-          <Icon name="Check" size={15} color={theme.colors.accentForeground} />
-        )}
-        <Text
-          style={[
-            styles.footerButtonText,
-            { color: theme.colors.accentForeground },
-          ]}
-        >
-          {isEditing ? t("common.saveChanges") : t("engineerEditor.createEngineer")}
-        </Text>
-      </Pressable>
+      />
     </View>
   );
 
@@ -592,7 +524,7 @@ export function EngineerEditorModal({
         theme={theme}
         compact={compact}
         busy={busy}
-        saveLabel={isEditing ? t("dialog.saveAndClose") : t("dialog.createAndClose")}
+        saveLabel={t(isEditing ? "dialog.saveAndClose" : "dialog.createAndClose")}
         onKeepEditing={() => setConfirmingDiscard(false)}
         onDiscard={() => {
           setConfirmingDiscard(false);
@@ -602,52 +534,8 @@ export function EngineerEditorModal({
       />
     ) : undefined;
 
-  const globalKnowledgeTarget = useMemo<KnowledgeTarget | null>(
-    () =>
-      engineer ? { scope: "global", engineerSlug: engineer.slug } : null,
-    [engineer],
-  );
-
-  const globalMemoryOn = isGlobalMemoryEnabled(draft);
-  const globalSkillsOn = isGlobalSkillsEnabled(draft);
-  const activeGlobalKnowledgeCount =
-    (globalMemoryOn ? 1 : 0) + (globalSkillsOn ? 1 : 0);
-  const globalKnowledgeSummaryLabel =
-    activeGlobalKnowledgeCount === 2
-      ? t("engineerEditor.summaryAllActive")
-      : activeGlobalKnowledgeCount === 0
-        ? t("engineerEditor.summaryOff")
-        : t("engineerEditor.summaryPartial", { active: activeGlobalKnowledgeCount });
-  const globalKnowledgeSummaryTone: "active" | "partial" | "off" =
-    activeGlobalKnowledgeCount === 2
-      ? "active"
-      : activeGlobalKnowledgeCount === 0
-        ? "off"
-        : "partial";
-
-  const hasUnsavedKnowledgeToggles =
-    isEditing &&
-    (globalMemoryOn !== isGlobalMemoryEnabled(engineer) ||
-      globalSkillsOn !== isGlobalSkillsEnabled(engineer));
-
-  const pendingToggleNotice = hasUnsavedKnowledgeToggles
-    ? t("engineerEditor.pendingToggleNotice")
-    : undefined;
-
-  function setGlobalKnowledgeFlag(
-    field: "globalMemoryEnabled" | "globalSkillsEnabled",
-    nextVal: boolean,
-  ) {
-    setDraft((prev) => {
-      const next = { ...prev };
-      if (nextVal && engineer?.[field] === undefined) {
-        delete next[field];
-      } else {
-        next[field] = nextVal;
-      }
-      return next;
-    });
-  }
+  const controls = controlsQuery.data?.controls ?? [];
+  const muted = theme.colors.foregroundMuted;
 
   return (
     <>
@@ -655,17 +543,9 @@ export function EngineerEditorModal({
         title={
           isEditing
             ? t("engineerEditor.titleEdit", { name: engineer.name })
-            : isDuplicating
-              ? t("engineerEditor.titleDuplicate")
-              : t("common.newEngineer")
+            : t(isDuplicating ? "engineerEditor.titleDuplicate" : "common.newEngineer")
         }
-        icon={
-          <Icon
-            name={isDuplicating ? "Copy" : "Users"}
-            size={18}
-            color={theme.colors.foreground}
-          />
-        }
+        icon={<Icon name={isDuplicating ? "Copy" : "Users"} size={18} color={theme.colors.foreground} />}
         open={open}
         suspended={knowledgeOpen}
         onRequestClose={handleRequestClose}
@@ -675,103 +555,68 @@ export function EngineerEditorModal({
         footer={footerNode}
         confirmation={discardConfirmationNode}
       >
-        {validationError ? (
-          <View
-            style={[
-              styles.errorBanner,
-              {
-                backgroundColor: theme.colors.surface2,
-                borderColor: theme.colors.statusDanger,
-              },
-            ]}
-          >
-            <Text style={[styles.errorText, { color: theme.colors.statusDanger }]}>
-              {validationError}
-            </Text>
-          </View>
-        ) : null}
+        {validationError ? <TeamErrorBanner theme={theme} message={validationError} /> : null}
 
         <SettingsSection title={t("engineerEditor.sectionIdentity")}>
           <SettingsCard>
             <View style={styles.cardPadding}>
-              <View style={styles.fieldGroup}>
-                <Text style={[styles.fieldLabel, { color: theme.colors.foreground }]}>
-                  {t("engineerEditor.nameLabel")}
-                </Text>
+              <FieldGroup label={t("engineerEditor.nameLabel")} theme={theme}>
                 <TextInput
                   value={draft.name}
                   onChangeText={handleNameChange}
                   placeholder={t("engineerEditor.namePlaceholder")}
-                  placeholderTextColor={theme.colors.foregroundMuted}
+                  placeholderTextColor={muted}
                   editable={!busy}
                   style={themedInputStyle}
                 />
-              </View>
+              </FieldGroup>
 
-              <View style={styles.fieldGroup}>
-                <Text style={[styles.fieldLabel, { color: theme.colors.foreground }]}>
-                  {t("engineerEditor.handleLabel")}
-                </Text>
+              <FieldGroup
+                label={t("engineerEditor.handleLabel")}
+                hint={t("engineerEditor.handleHint", { slug: draft.slug || "slug" })}
+                theme={theme}
+              >
                 <View
                   style={[
+                    styles.row,
                     styles.slugInputRow,
-                    {
-                      backgroundColor: theme.colors.surface0,
-                      borderColor: theme.colors.border,
-                    },
+                    { backgroundColor: theme.colors.surface0, borderColor: theme.colors.border },
                   ]}
                 >
-                  <Text
-                    style={[styles.slugAtPrefix, { color: theme.colors.foregroundMuted }]}
-                  >
-                    @
-                  </Text>
+                  <Text style={[styles.slugAtPrefix, { color: muted }]}>@</Text>
                   <TextInput
                     value={draft.slug}
                     onChangeText={handleSlugChange}
                     placeholder="frontend-architect"
-                    placeholderTextColor={theme.colors.foregroundMuted}
+                    placeholderTextColor={muted}
                     autoCapitalize="none"
                     autoCorrect={false}
                     editable={!busy}
                     style={[styles.slugInput, { color: theme.colors.foreground }]}
                   />
                 </View>
-                <Text style={[styles.fieldHint, { color: theme.colors.foregroundMuted }]}>
-                  {t("engineerEditor.handleHint", { slug: draft.slug || "slug" })}
-                </Text>
-              </View>
+              </FieldGroup>
             </View>
           </SettingsCard>
         </SettingsSection>
 
         <SettingsSection title={t("common.guilds")}>
           <SettingsCard>
-            <View style={styles.guildsCardPadding}>
-              <Text style={[styles.fieldHint, { color: theme.colors.foregroundMuted }]}>
-                {t("engineerEditor.guildsHint")}
-              </Text>
-
+            <View style={styles.cardPadding}>
               {draft.guilds.length > 0 ? (
-                <View style={styles.guildsChipsWrap}>
+                <View style={styles.chipsWrap}>
                   {draft.guilds.map((guild) => (
                     <View
                       key={guild}
                       style={[
+                        styles.row,
+                        styles.guildChip,
                         styles.guildRemovableChip,
-                        {
-                          backgroundColor: theme.colors.surface2,
-                          borderColor: theme.colors.border,
-                        },
+                        { backgroundColor: theme.colors.surface2, borderColor: theme.colors.border },
                       ]}
                     >
                       <Icon name="Tag" size={12} color={theme.colors.accent} />
-                      <Text
-                        style={[
-                          styles.guildRemovableText,
-                          { color: theme.colors.foreground },
-                        ]}
-                      >
+                      <Text style={[styles.guildRemovableText, { color: theme.colors.foreground }]}>
                         {guild}
                       </Text>
                       <Pressable
@@ -781,72 +626,19 @@ export function EngineerEditorModal({
                         onPress={() => removeGuild(guild)}
                         style={styles.guildRemoveButton}
                       >
-                        <Icon
-                          name="X"
-                          size={12}
-                          color={theme.colors.foregroundMuted}
-                        />
+                        <Icon name="X" size={12} color={muted} />
                       </Pressable>
                     </View>
                   ))}
                 </View>
               ) : null}
 
-              <View style={styles.guildInputRow}>
-                <TextInput
-                  value={guildInput}
-                  onChangeText={setGuildInput}
-                  onSubmitEditing={() => addGuildsFromText(guildInput)}
-                  placeholder={t("engineerEditor.guildsPlaceholder")}
-                  placeholderTextColor={theme.colors.foregroundMuted}
-                  editable={!busy}
-                  style={[...themedInputStyle, styles.flexOne]}
-                />
-                <Pressable
-                  accessibilityRole="button"
-                  disabled={busy || !hasGuildInput}
-                  onPress={() => addGuildsFromText(guildInput)}
-                  style={[
-                    styles.addGuildButton,
-                    {
-                      backgroundColor: hasGuildInput
-                        ? theme.colors.accent
-                        : theme.colors.surface2,
-                    },
-                  ]}
-                >
-                  <Icon
-                    name="Plus"
-                    size={14}
-                    color={
-                      hasGuildInput
-                        ? theme.colors.accentForeground
-                        : theme.colors.foregroundMuted
-                    }
-                  />
-                  <Text
-                    style={[
-                      styles.addGuildText,
-                      {
-                        color: hasGuildInput
-                          ? theme.colors.accentForeground
-                          : theme.colors.foregroundMuted,
-                      },
-                    ]}
-                  >
-                    {t("common.add")}
-                  </Text>
-                </Pressable>
-              </View>
-
               {suggestedGuilds.length > 0 ? (
-                <View style={styles.suggestedGuildsBlock}>
-                  <Text
-                    style={[styles.fieldHint, { color: theme.colors.foregroundMuted }]}
-                  >
+                <View style={styles.fieldGroup}>
+                  <Text style={[styles.fieldHint, { color: muted }]}>
                     {t("engineerEditor.existingGuilds")}
                   </Text>
-                  <View style={styles.suggestedGuildsWrap}>
+                  <View style={styles.chipsWrap}>
                     {suggestedGuilds.map((guild) => (
                       <Pressable
                         key={guild}
@@ -854,24 +646,14 @@ export function EngineerEditorModal({
                         disabled={busy}
                         onPress={() => addGuildsFromText(guild)}
                         style={[
+                          styles.row,
+                          styles.guildChip,
                           styles.suggestedGuildPill,
-                          {
-                            backgroundColor: theme.colors.surface0,
-                            borderColor: theme.colors.border,
-                          },
+                          { backgroundColor: theme.colors.surface0, borderColor: theme.colors.border },
                         ]}
                       >
-                        <Icon
-                          name="Plus"
-                          size={11}
-                          color={theme.colors.foregroundMuted}
-                        />
-                        <Text
-                          style={[
-                            styles.suggestedGuildText,
-                            { color: theme.colors.foreground },
-                          ]}
-                        >
+                        <Icon name="Plus" size={11} color={muted} />
+                        <Text style={[styles.fieldHint, { color: theme.colors.foreground }]}>
                           {guild}
                         </Text>
                       </Pressable>
@@ -879,6 +661,26 @@ export function EngineerEditorModal({
                   </View>
                 </View>
               ) : null}
+
+              <View style={[styles.row, styles.guildInputRow]}>
+                <TextInput
+                  value={guildInput}
+                  onChangeText={setGuildInput}
+                  onSubmitEditing={() => addGuildsFromText(guildInput)}
+                  placeholder={t("engineerEditor.guildsPlaceholder")}
+                  placeholderTextColor={muted}
+                  editable={!busy}
+                  style={[...themedInputStyle, styles.flexOne]}
+                />
+                <TeamButton
+                  theme={theme}
+                  icon="Plus"
+                  label={t("common.add")}
+                  variant={hasGuildInput ? "primary" : "secondary"}
+                  disabled={busy || !hasGuildInput}
+                  onPress={() => addGuildsFromText(guildInput)}
+                />
+              </View>
             </View>
           </SettingsCard>
         </SettingsSection>
@@ -886,93 +688,70 @@ export function EngineerEditorModal({
         <SettingsSection title={t("engineerEditor.sectionRoleGuidance")}>
           <SettingsCard>
             <View style={styles.cardPadding}>
-              <View style={styles.fieldGroup}>
-                <Text style={[styles.fieldLabel, { color: theme.colors.foreground }]}>
-                  {t("engineerEditor.goalLabel")}
-                </Text>
+              <FieldGroup label={t("engineerEditor.goalLabel")} theme={theme}>
                 <TextInput
                   value={draft.goal}
-                  onChangeText={(goal) => setDraft((prev) => ({ ...prev, goal }))}
+                  onChangeText={(goal) => updateDraft({ goal })}
                   placeholder={t("engineerEditor.goalPlaceholder")}
-                  placeholderTextColor={theme.colors.foregroundMuted}
+                  placeholderTextColor={muted}
                   multiline
                   numberOfLines={3}
                   editable={!busy}
                   style={themedMultilineStyle}
                 />
-              </View>
+              </FieldGroup>
 
-              <View style={styles.fieldGroup}>
-                <Text style={[styles.fieldLabel, { color: theme.colors.foreground }]}>
-                  {t("engineerEditor.jobDescriptionLabel")}
-                </Text>
+              <FieldGroup label={t("engineerEditor.jobDescriptionLabel")} theme={theme}>
                 <TextInput
                   value={draft.jobDescription}
-                  onChangeText={(jobDescription) =>
-                    setDraft((prev) => ({ ...prev, jobDescription }))
-                  }
+                  onChangeText={(jobDescription) => updateDraft({ jobDescription })}
                   placeholder={t("engineerEditor.jobDescriptionPlaceholder")}
-                  placeholderTextColor={theme.colors.foregroundMuted}
+                  placeholderTextColor={muted}
                   multiline
                   numberOfLines={10}
                   editable={!busy}
                   style={[...themedMultilineStyle, styles.jobDescriptionInput]}
                 />
-              </View>
+              </FieldGroup>
 
-              <View style={styles.fieldGroup}>
-                <Text style={[styles.fieldLabel, { color: theme.colors.foreground }]}>
-                  {t("engineerEditor.successCriteriaLabel")}
-                </Text>
+              <FieldGroup label={t("engineerEditor.successCriteriaLabel")} theme={theme}>
                 <TextInput
                   value={draft.successCriteria}
-                  onChangeText={(successCriteria) =>
-                    setDraft((prev) => ({ ...prev, successCriteria }))
-                  }
+                  onChangeText={(successCriteria) => updateDraft({ successCriteria })}
                   placeholder={t("engineerEditor.successCriteriaPlaceholder")}
-                  placeholderTextColor={theme.colors.foregroundMuted}
+                  placeholderTextColor={muted}
                   multiline
                   numberOfLines={3}
                   editable={!busy}
                   style={themedMultilineStyle}
                 />
-              </View>
+              </FieldGroup>
 
-              <View style={styles.fieldGroup}>
-                <Text style={[styles.fieldLabel, { color: theme.colors.foreground }]}>
-                  {t("engineerEditor.whenToCallLabel")}
-                </Text>
+              <FieldGroup label={t("engineerEditor.whenToCallLabel")} theme={theme}>
                 <TextInput
                   value={draft.whenToCall}
-                  onChangeText={(whenToCall) =>
-                    setDraft((prev) => ({ ...prev, whenToCall }))
-                  }
+                  onChangeText={(whenToCall) => updateDraft({ whenToCall })}
                   placeholder={t("engineerEditor.whenToCallPlaceholder")}
-                  placeholderTextColor={theme.colors.foregroundMuted}
+                  placeholderTextColor={muted}
                   multiline
                   numberOfLines={3}
                   editable={!busy}
                   style={themedMultilineStyle}
                 />
-              </View>
+              </FieldGroup>
 
-              <View style={styles.fieldGroup}>
-                <Text style={[styles.fieldLabel, { color: theme.colors.foreground }]}>
-                  {t("engineerEditor.whatNotToDoLabel")}
-                </Text>
+              <FieldGroup label={t("engineerEditor.whatNotToDoLabel")} theme={theme}>
                 <TextInput
                   value={draft.whatNotToDo}
-                  onChangeText={(whatNotToDo) =>
-                    setDraft((prev) => ({ ...prev, whatNotToDo }))
-                  }
+                  onChangeText={(whatNotToDo) => updateDraft({ whatNotToDo })}
                   placeholder={t("engineerEditor.whatNotToDoPlaceholder")}
-                  placeholderTextColor={theme.colors.foregroundMuted}
+                  placeholderTextColor={muted}
                   multiline
                   numberOfLines={3}
                   editable={!busy}
                   style={themedMultilineStyle}
                 />
-              </View>
+              </FieldGroup>
             </View>
           </SettingsCard>
         </SettingsSection>
@@ -984,110 +763,67 @@ export function EngineerEditorModal({
               value={draft.modelConfigMode}
               options={modelConfigModeOptions}
               disabled={busy}
-              onValueChange={(nextMode) => {
-                setDraft((prev) => ({
-                  ...prev,
-                  modelConfigMode: nextMode,
-                }));
-              }}
+              onValueChange={(modelConfigMode) => updateDraft({ modelConfigMode })}
             />
 
-            {draft.modelConfigMode === "profile" ? (
+            {isProfileMode ? (
               <SettingsSelect
                 label={t("common.paseoAgentProfile")}
-                hint={
-                  profilesQuery.data && profilesQuery.data.length === 0
-                    ? t("engineerEditor.noProfilesHint")
-                    : undefined
-                }
+                hint={profilesQuery.data?.length === 0 ? t("engineerEditor.noProfilesHint") : undefined}
                 value={draft.agentProfileId || EMPTY_SELECT_VALUE}
                 options={profileOptions}
                 disabled={busy}
-                onValueChange={(nextId) => {
-                  setDraft((prev) => ({
-                    ...prev,
-                    agentProfileId: nextId === EMPTY_SELECT_VALUE ? "" : nextId,
-                  }));
-                }}
+                onValueChange={(nextId) => updateDraft({ agentProfileId: fromSelectValue(nextId) })}
               />
             ) : (
               <>
                 <SettingsSelect
                   label={t("common.provider")}
-                  hint={
-                    providersQuery.data && providersQuery.data.length === 0
-                      ? t("common.noProvidersHint")
-                      : undefined
-                  }
+                  hint={providersQuery.data?.length === 0 ? t("common.noProvidersHint") : undefined}
                   value={draft.provider || EMPTY_SELECT_VALUE}
                   options={providerOptions}
                   disabled={busy}
-                  onValueChange={(nextProvider) => {
-                    const provider = nextProvider === EMPTY_SELECT_VALUE ? "" : nextProvider;
-                    setDraft((prev) => ({
-                      ...prev,
-                      provider,
+                  onValueChange={(nextProvider) =>
+                    updateDraft({
+                      provider: fromSelectValue(nextProvider),
                       model: "",
                       modeId: "",
                       thinkingOptionId: "",
                       providerOptions: {},
-                    }));
-                  }}
+                    })
+                  }
                 />
 
                 {draft.provider ? (
-                  <SettingsSelect
-                    label={t("common.model")}
-                    value={draft.model || EMPTY_SELECT_VALUE}
-                    options={modelOptions}
-                    disabled={busy}
-                    onValueChange={(nextModel) => {
-                      setDraft((prev) => ({
-                        ...prev,
-                        model: nextModel === EMPTY_SELECT_VALUE ? "" : nextModel,
-                        thinkingOptionId: "",
-                      }));
-                    }}
-                  />
-                ) : null}
-
-                {draft.provider ? (
-                  <SettingsSelect
-                    label={t("common.mode")}
-                    value={draft.modeId || EMPTY_SELECT_VALUE}
-                    options={modeOptions}
-                    disabled={busy}
-                    onValueChange={(nextMode) => {
-                      setDraft((prev) => ({
-                        ...prev,
-                        modeId: nextMode === EMPTY_SELECT_VALUE ? "" : nextMode,
-                      }));
-                    }}
-                  />
-                ) : null}
-
-                {draft.provider &&
-                (thinkingOptions.length > 1 || draft.thinkingOptionId.length > 0) ? (
-                  <SettingsSelect
-                    label={t("common.thinking")}
-                    value={draft.thinkingOptionId || EMPTY_SELECT_VALUE}
-                    options={thinkingOptions}
-                    disabled={busy}
-                    onValueChange={(nextThinking) => {
-                      setDraft((prev) => ({
-                        ...prev,
-                        thinkingOptionId:
-                          nextThinking === EMPTY_SELECT_VALUE ? "" : nextThinking,
-                      }));
-                    }}
-                  />
-                ) : null}
-
-                {draft.provider && (controlsQuery.data?.controls.length ?? 0) > 0
-                  ? controlsQuery.data!.controls.map((control) => {
+                  <>
+                    <SettingsSelect
+                      label={t("common.model")}
+                      value={draft.model || EMPTY_SELECT_VALUE}
+                      options={modelOptions}
+                      disabled={busy}
+                      onValueChange={(nextModel) =>
+                        updateDraft({ model: fromSelectValue(nextModel), thinkingOptionId: "" })
+                      }
+                    />
+                    <SettingsSelect
+                      label={t("common.mode")}
+                      value={draft.modeId || EMPTY_SELECT_VALUE}
+                      options={modeOptions}
+                      disabled={busy}
+                      onValueChange={(nextMode) => updateDraft({ modeId: fromSelectValue(nextMode) })}
+                    />
+                    {thinkingOptions.length > 1 || draft.thinkingOptionId.length > 0 ? (
+                      <SettingsSelect
+                        label={t("common.thinking")}
+                        value={draft.thinkingOptionId || EMPTY_SELECT_VALUE}
+                        options={thinkingOptions}
+                        disabled={busy}
+                        onValueChange={(next) => updateDraft({ thinkingOptionId: fromSelectValue(next) })}
+                      />
+                    ) : null}
+                    {controls.map((control) => {
                       const rawStored = draft.providerOptions[control.key];
                       const effective = controlsQuery.data?.effectiveOptions[control.key];
-
                       if (control.type === "toggle") {
                         const checked =
                           typeof rawStored === "boolean"
@@ -1102,37 +838,30 @@ export function EngineerEditorModal({
                             hint={control.description}
                             value={checked}
                             disabled={busy}
-                            onValueChange={(nextVal) =>
-                              setProviderOption(control.key, nextVal)
-                            }
+                            onValueChange={(v) => setProviderOption(control.key, v)}
                           />
                         );
                       }
-
-                      const currentSelect =
-                        typeof rawStored === "string" && rawStored.length > 0
-                          ? rawStored
-                          : EMPTY_SELECT_VALUE;
-                      const selectOpts = controlSelectOptionsByKey.get(control.key) ?? [];
-
                       return (
                         <SettingsSelect
                           key={control.key}
                           label={control.label}
                           hint={control.description}
-                          value={currentSelect}
-                          options={selectOpts}
+                          value={
+                            typeof rawStored === "string" && rawStored.length > 0
+                              ? rawStored
+                              : EMPTY_SELECT_VALUE
+                          }
+                          options={controlSelectOptionsByKey.get(control.key) ?? []}
                           disabled={busy}
-                          onValueChange={(nextVal) =>
-                            setProviderOption(
-                              control.key,
-                              nextVal === EMPTY_SELECT_VALUE ? undefined : nextVal,
-                            )
+                          onValueChange={(v) =>
+                            setProviderOption(control.key, v === EMPTY_SELECT_VALUE ? undefined : v)
                           }
                         />
                       );
-                    })
-                  : null}
+                    })}
+                  </>
+                ) : null}
               </>
             )}
           </SettingsCard>
@@ -1143,51 +872,38 @@ export function EngineerEditorModal({
             <CollapsibleSectionHeader
               theme={theme}
               title={t("engineerEditor.globalMemorySkillsTitle")}
-              summaryLabel={globalKnowledgeSummaryLabel}
-              summaryTone={globalKnowledgeSummaryTone}
-              quiet={activeGlobalKnowledgeCount === 2}
+              summaryLabel={summaryLabel}
+              summaryTone={summaryTone}
+              quiet={activeCount === 2}
               expanded={knowledgeSectionExpanded}
-              accessibilityLabel={t("engineerEditor.globalMemorySkillsA11y", {
-                summary: globalKnowledgeSummaryLabel,
-              })}
+              accessibilityLabel={t("engineerEditor.globalMemorySkillsA11y", { summary: summaryLabel })}
               onToggle={() => setKnowledgeSectionExpanded((prev) => !prev)}
             />
 
             {knowledgeSectionExpanded ? (
-              <View
-                style={[
-                  styles.knowledgeDisclosureBody,
-                  { borderTopColor: theme.colors.border },
-                ]}
-              >
+              <View style={[styles.knowledgeDisclosureBody, { borderTopColor: theme.colors.border }]}>
                 <SettingsSwitch
                   label={t("common.globalMemoryLabel")}
                   hint={t("engineerEditor.globalMemoryHint")}
                   value={globalMemoryOn}
                   disabled={busy}
-                  onValueChange={(nextVal) =>
-                    setGlobalKnowledgeFlag("globalMemoryEnabled", nextVal)
-                  }
+                  onValueChange={(v) => setGlobalKnowledgeFlag("globalMemoryEnabled", v)}
                 />
-
                 <SettingsSwitch
                   label={t("engineerEditor.globalSkillsLabel")}
                   hint={t("engineerEditor.globalSkillsHint")}
                   value={globalSkillsOn}
                   disabled={busy}
-                  onValueChange={(nextVal) =>
-                    setGlobalKnowledgeFlag("globalSkillsEnabled", nextVal)
-                  }
+                  onValueChange={(v) => setGlobalKnowledgeFlag("globalSkillsEnabled", v)}
                 />
-
                 {isEditing ? (
                   <SettingsAction
                     label={t("engineerEditor.globalKnowledgeFiles")}
-                    hint={
+                    hint={t(
                       hasUnsavedKnowledgeToggles
-                        ? t("engineerEditor.globalKnowledgeHintUnsaved")
-                        : t("engineerEditor.globalKnowledgeHint")
-                    }
+                        ? "engineerEditor.globalKnowledgeHintUnsaved"
+                        : "engineerEditor.globalKnowledgeHint",
+                    )}
                     actionLabel={t("common.manageKnowledge")}
                     disabled={busy}
                     onPress={() => setKnowledgeOpen(true)}
@@ -1212,7 +928,9 @@ export function EngineerEditorModal({
           target={globalKnowledgeTarget}
           title={t("engineerEditor.knowledgeDialogTitle", { name: engineer.name })}
           subtitle={t("engineerEditor.knowledgeDialogSubtitle", { slug: engineer.slug })}
-          pendingToggleNotice={pendingToggleNotice}
+          pendingToggleNotice={
+            hasUnsavedKnowledgeToggles ? t("engineerEditor.pendingToggleNotice") : undefined
+          }
           theme={theme}
           compact={compact}
           platform={platform}
@@ -1223,32 +941,12 @@ export function EngineerEditorModal({
 }
 
 const styles = StyleSheet.create({
-  errorBanner: {
-    borderWidth: 1,
-    borderRadius: 8,
-    padding: 12,
-  },
-  errorText: {
-    fontSize: 13,
-  },
-  cardPadding: {
-    padding: 14,
-    gap: 14,
-  },
-  guildsCardPadding: {
-    padding: 14,
-    gap: 12,
-  },
-  fieldGroup: {
-    gap: 6,
-  },
-  fieldLabel: {
-    fontSize: 13,
-    fontWeight: "600",
-  },
-  fieldHint: {
-    fontSize: 12,
-  },
+  row: { flexDirection: "row", alignItems: "center" },
+  flexOne: { flex: 1 },
+  cardPadding: { padding: 14, gap: 14 },
+  fieldGroup: { gap: 6 },
+  fieldLabel: { fontSize: 13, fontWeight: "600" },
+  fieldHint: { fontSize: 12 },
   textInput: {
     borderWidth: 1,
     borderRadius: 8,
@@ -1256,98 +954,19 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
     fontSize: 14,
   },
-  multilineInput: {
-    minHeight: 74,
-    textAlignVertical: "top",
-  },
-  jobDescriptionInput: {
-    minHeight: 240,
-  },
-  slugInputRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    borderWidth: 1,
-    borderRadius: 8,
-    paddingHorizontal: 12,
-  },
-  slugAtPrefix: {
-    fontSize: 14,
-    fontWeight: "600",
-    marginRight: 4,
-  },
-  slugInput: {
-    flex: 1,
-    paddingVertical: 10,
-    fontSize: 14,
-  },
-  guildsChipsWrap: {
-    flexDirection: "row",
-    flexWrap: "wrap",
-    gap: 8,
-  },
-  guildRemovableChip: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 6,
-    borderWidth: 1,
-    borderRadius: 999,
-    paddingLeft: 10,
-    paddingRight: 6,
-    paddingVertical: 4,
-  },
-  guildRemovableText: {
-    fontSize: 12,
-    fontWeight: "500",
-  },
-  guildRemoveButton: {
-    padding: 2,
-  },
-  guildInputRow: {
-    flexDirection: "row",
-    gap: 8,
-    alignItems: "center",
-  },
-  flexOne: {
-    flex: 1,
-  },
-  addGuildButton: {
-    borderRadius: 8,
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 6,
-  },
-  addGuildText: {
-    fontSize: 13,
-    fontWeight: "600",
-  },
-  suggestedGuildsBlock: {
-    gap: 6,
-  },
-  suggestedGuildsWrap: {
-    flexDirection: "row",
-    flexWrap: "wrap",
-    gap: 6,
-  },
-  suggestedGuildPill: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 4,
-    borderWidth: 1,
-    borderRadius: 999,
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-  },
-  suggestedGuildText: {
-    fontSize: 12,
-  },
-  footerActions: {
-    flexDirection: "row",
-    justifyContent: "flex-end",
-    alignItems: "center",
-    gap: 10,
-  },
+  multilineInput: { minHeight: 74, textAlignVertical: "top" },
+  jobDescriptionInput: { minHeight: 240 },
+  slugInputRow: { borderWidth: 1, borderRadius: 8, paddingHorizontal: 12 },
+  slugAtPrefix: { fontSize: 14, fontWeight: "600", marginRight: 4 },
+  slugInput: { flex: 1, paddingVertical: 10, fontSize: 14 },
+  chipsWrap: { flexDirection: "row", flexWrap: "wrap", gap: 6 },
+  guildChip: { borderWidth: 1, borderRadius: 999, paddingVertical: 4 },
+  guildRemovableChip: { gap: 6, paddingLeft: 10, paddingRight: 6 },
+  guildRemovableText: { fontSize: 12, fontWeight: "500" },
+  guildRemoveButton: { padding: 2 },
+  suggestedGuildPill: { gap: 4, paddingHorizontal: 10 },
+  guildInputRow: { gap: 8 },
+  footerActions: { justifyContent: "flex-end", gap: 10 },
   cancelButton: {
     borderRadius: 8,
     paddingHorizontal: 16,
@@ -1355,20 +974,6 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  saveButton: {
-    borderRadius: 8,
-    paddingHorizontal: 18,
-    paddingVertical: 10,
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: 8,
-  },
-  footerButtonText: {
-    fontSize: 13,
-    fontWeight: "600",
-  },
-  knowledgeDisclosureBody: {
-    borderTopWidth: 1,
-  },
+  cancelButtonText: { fontSize: 13, fontWeight: "600" },
+  knowledgeDisclosureBody: { borderTopWidth: 1 },
 });

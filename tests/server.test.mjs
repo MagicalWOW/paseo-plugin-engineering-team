@@ -4,6 +4,7 @@ import path from "node:path";
 import test from "node:test";
 import {
   buildDuplicateEngineer,
+  ENGINEER_METADATA_KEY,
   EngineerConfigSchema,
   extractMentions,
   getDefaultProjectEngineerSlug,
@@ -11,6 +12,7 @@ import {
   ROUTING_TIMELINE_KIND,
   slugify,
 } from "../shared/types.ts";
+import contribute from "../index.server.ts";
 import * as rpcContracts from "../shared/rpc.ts";
 import { createEngineerTools } from "../server/tools.ts";
 import {
@@ -41,9 +43,11 @@ import {
 import {
   captureConsoleErrors,
   createMockPaseo,
+  createMockPluginServer,
   createTempEnv,
   makeAgent,
   makeEngineer,
+  makeToolContext,
   makeWorkspace,
 } from "./helpers/mock-paseo.mjs";
 
@@ -130,16 +134,13 @@ test("server storage CRUD, rename, collision rejection, and project team fallbac
     await writeProjectTeam(repoRoot, {
       version: 1,
       engineers: {
-        uxlead: { instructions: "Follow mobile-first layout." },
+        uxlead: { default: true },
       },
     });
 
     const fallbackRead = await readProjectTeam(worktreeDir, repoRoot);
     assert.equal(fallbackRead.exists, true);
-    assert.equal(
-      fallbackRead.config.engineers.uxlead?.instructions,
-      "Follow mobile-first layout.",
-    );
+    assert.equal(fallbackRead.config.engineers.uxlead?.default, true);
 
     // Deleting engineers removes them
     assert.deepEqual(await deleteEngineer("uxlead"), { deleted: true, slug: "uxlead" });
@@ -293,7 +294,7 @@ test("malformed .paseo/engineers.json returns parseError, blocks silent overwrit
       () =>
         writeProjectTeam(env.projectDir, {
           version: 1,
-          engineers: { alpha: { instructions: "Recovered" } },
+          engineers: { alpha: {} },
         }),
       /Refusing to overwrite malformed or unreadable project team file/,
     );
@@ -321,14 +322,14 @@ test("malformed .paseo/engineers.json returns parseError, blocks silent overwrit
       env.projectDir,
       {
         version: 1,
-        engineers: { alpha: { instructions: "Recovered", default: true } },
+        engineers: { alpha: { default: true } },
       },
       { force: true },
     );
     assert.equal(recovered.config.engineers.alpha?.default, true);
     const readRecovered = await readProjectTeam(env.projectDir);
     assert.equal(readRecovered.parseError, undefined);
-    assert.equal(readRecovered.config.engineers.alpha?.instructions, "Recovered");
+    assert.equal(readRecovered.config.engineers.alpha?.default, true);
   } finally {
     await env.cleanup();
   }
@@ -547,16 +548,15 @@ test("prompt builders preserve additive engineer context and user messages", () 
     model: "",
   });
 
-  const role = buildEngineerRolePrompt(eng, "Use Paseo theme tokens.");
+  const role = buildEngineerRolePrompt(eng);
   assert.match(role, /FrontendDev/);
-  assert.match(role, /Use Paseo theme tokens\./);
+  assert.match(role, /Own UI quality\./);
   assert.match(role, /Skip typechecks\./);
 
   const roster = buildTeamRosterPrompt(
     [
       {
         engineer: eng,
-        projectInstructions: "Use Paseo theme tokens.",
         activeInstances: [],
       },
     ],
@@ -645,19 +645,19 @@ test("prompts and orchestrator enforce project-assigned-only Engineers", async (
     await writeProjectTeam(env.projectDir, {
       version: 1,
       engineers: {
-        frontenddev: { instructions: "Use React Native." },
+        frontenddev: {},
       },
     });
 
     const assignedEng = await getEngineer("frontenddev");
     assert.ok(assignedEng);
     assert.match(
-      buildEngineerRolePrompt(assignedEng, "Use React Native."),
+      buildEngineerRolePrompt(assignedEng),
       /Only collaborate with Engineers who are assigned to the current project/,
     );
 
     const soloRoster = buildTeamRosterPrompt(
-      [{ engineer: assignedEng, projectInstructions: "Use React Native.", activeInstances: [] }],
+      [{ engineer: assignedEng, activeInstances: [] }],
       "frontenddev",
       "demo-project",
     );
@@ -711,7 +711,7 @@ test("messaging active Engineers and guilds defaults to steer and honors activeT
     await saveEngineer(makeEngineer({ slug: "frontenddev", name: "FrontendDev", guilds: ["UX"] }));
     await writeProjectTeam(env.projectDir, {
       version: 1,
-      engineers: { frontenddev: { instructions: "" } },
+      engineers: { frontenddev: {} },
     });
 
     const { paseo, calls } = createMockPaseo({
@@ -786,8 +786,8 @@ test("project default engineer flag normalizes to at most one default and persis
     const written = await writeProjectTeam(env.projectDir, {
       version: 1,
       engineers: {
-        alpha: { instructions: "A", default: true },
-        beta: { instructions: "B", default: true },
+        alpha: { default: true },
+        beta: { default: true },
       },
     });
     assert.equal(getDefaultProjectEngineerSlug(written.config), "alpha");
@@ -800,8 +800,8 @@ test("project default engineer flag normalizes to at most one default and persis
     const cleared = await writeProjectTeam(env.projectDir, {
       version: 1,
       engineers: {
-        alpha: { instructions: "A" },
-        beta: { instructions: "B", default: true },
+        alpha: {},
+        beta: { default: true },
       },
     });
     assert.equal(getDefaultProjectEngineerSlug(cleared.config), "beta");
@@ -827,13 +827,12 @@ test("buildTeamRosterPrompt is deterministic across activeInstances changes and 
   });
 
   const emptyEntries = [
-    { engineer: fe, projectInstructions: "Use tokens.", activeInstances: [] },
-    { engineer: qa, projectInstructions: "Run suite.", activeInstances: [] },
+    { engineer: fe, activeInstances: [] },
+    { engineer: qa, activeInstances: [] },
   ];
   const populatedEntries = [
     {
       engineer: fe,
-      projectInstructions: "Use tokens.",
       activeInstances: [
         {
           agentId: "agent_fe_run",
@@ -857,7 +856,6 @@ test("buildTeamRosterPrompt is deterministic across activeInstances changes and 
     },
     {
       engineer: qa,
-      projectInstructions: "Run suite.",
       activeInstances: [
         {
           agentId: "agent_qa_closed",
@@ -911,7 +909,7 @@ test("buildEngineerRolePrompt includes Success Criteria right after Job Descript
     whatNotToDo: "Avoid slop tests.",
   });
 
-  const role = buildEngineerRolePrompt(eng, "Run focused tests first.");
+  const role = buildEngineerRolePrompt(eng);
   assert.match(role, new RegExp(`### Success Criteria\\n\\n${sentinel}`));
   const jobIdx = role.indexOf("### Job Description");
   const scIdx = role.indexOf("### Success Criteria");
@@ -919,21 +917,21 @@ test("buildEngineerRolePrompt includes Success Criteria right after Job Descript
   assert.ok(jobIdx !== -1 && jobIdx < scIdx && scIdx < callIdx);
 
   // Without jobDescription, Success Criteria still renders before When to Call.
-  const noJobRole = buildEngineerRolePrompt({ ...eng, jobDescription: "" }, "");
+  const noJobRole = buildEngineerRolePrompt({ ...eng, jobDescription: "" });
   assert.ok(noJobRole.includes("### Success Criteria"));
   assert.equal(noJobRole.includes("### Job Description"), false);
   assert.ok(noJobRole.indexOf("### Success Criteria") < noJobRole.indexOf("### When to Call"));
 
   // Empty and whitespace-only successCriteria omit the section.
-  assert.doesNotMatch(buildEngineerRolePrompt({ ...eng, successCriteria: "" }, ""), /Success Criteria/);
+  assert.doesNotMatch(buildEngineerRolePrompt({ ...eng, successCriteria: "" }), /Success Criteria/);
   assert.doesNotMatch(
-    buildEngineerRolePrompt({ ...eng, successCriteria: "   \n  " }, ""),
+    buildEngineerRolePrompt({ ...eng, successCriteria: "   \n  " }),
     /Success Criteria/,
   );
 
   // Roster prompt omits successCriteria to keep routing summaries concise.
   const roster = buildTeamRosterPrompt(
-    [{ engineer: eng, projectInstructions: "Run focused tests first.", activeInstances: [] }],
+    [{ engineer: eng, activeInstances: [] }],
     "fe",
     "Demo",
   );
@@ -975,7 +973,7 @@ test("saveEngineer, getEngineer, and buildEngineerRolePrompt preserve full field
     const reloaded = await getEngineer("markdown-heavy");
     assert.deepEqual(reloaded, input);
 
-    const rolePrompt = buildEngineerRolePrompt(reloaded, "");
+    const rolePrompt = buildEngineerRolePrompt(reloaded);
     assert.ok(rolePrompt.includes(`### Goal\n\n${input.goal}`));
     assert.ok(rolePrompt.includes(`### Job Description\n\n${input.jobDescription}`));
     assert.ok(rolePrompt.includes(`### Success Criteria\n\n${input.successCriteria}`));
@@ -991,8 +989,8 @@ test("buildTeamRosterPrompt and formatAttributedMessage include steering and ant
   const fe = makeEngineer({ slug: "fe", name: "Frontend", guilds: ["UX"] });
   const qa = makeEngineer({ slug: "qa", name: "QA", guilds: ["QA"] });
   const entries = [
-    { engineer: fe, projectInstructions: "", activeInstances: [] },
-    { engineer: qa, projectInstructions: "", activeInstances: [] },
+    { engineer: fe, activeInstances: [] },
+    { engineer: qa, activeInstances: [] },
   ];
 
   for (const selfSlug of ["fe", null]) {
@@ -1028,4 +1026,148 @@ test("buildTeamRosterPrompt and formatAttributedMessage include steering and ant
     fromAgentId: null,
   });
   assert.doesNotMatch(withoutSender, /engineers_message/);
+});
+
+test("legacy .paseo/engineers.json with saved instructions is silently ignored across read/context RPCs and dropped on next save without force", async () => {
+  const env = await createTempEnv("paseo-engineers-legacy-instr-");
+  const server = createMockPluginServer();
+  const cleanup = contribute(server);
+
+  try {
+    const fe = makeEngineer({ slug: "fe", name: "Frontend", guilds: ["UX"] });
+    await saveEngineer(fe);
+
+    const legacyText = "LEGACY_PROJECT_INSTRUCTIONS_SHOULD_NOT_APPEAR";
+    const configPath = path.join(env.projectDir, ".paseo", "engineers.json");
+    await mkdir(path.dirname(configPath), { recursive: true });
+    await writeFile(
+      configPath,
+      JSON.stringify(
+        {
+          version: 1,
+          engineers: {
+            fe: {
+              instructions: legacyText,
+              default: true,
+              projectMemoryEnabled: false,
+              projectSkillsEnabled: true,
+            },
+          },
+        },
+        null,
+        2,
+      ) + "\n",
+      "utf8",
+    );
+
+    const ws = makeWorkspace({
+      id: "ws_leg",
+      projectId: "prj_leg",
+      projectDisplayName: "LegacyProj",
+      projectRootPath: env.projectDir,
+    });
+    const mock = createMockPaseo({
+      projects: [{ projectId: "prj_leg", projectDisplayName: "LegacyProj", projectRootPath: env.projectDir }],
+      workspaces: [ws],
+    });
+
+    // 1. Storage read and getProjectTeamRpc succeed without parseError and strip instructions
+    const directRead = await readProjectTeam(env.projectDir);
+    assert.equal(directRead.parseError, undefined);
+    assert.equal(directRead.exists, true);
+    assert.deepEqual(directRead.config.engineers.fe, {
+      default: true,
+      projectMemoryEnabled: false,
+      projectSkillsEnabled: true,
+    });
+    assert.equal("instructions" in directRead.config.engineers.fe, false);
+
+    const rpcRead = await server.invokeRpc(
+      rpcContracts.getProjectTeamRpc,
+      { projectPath: env.projectDir },
+      { paseo: mock.paseo },
+    );
+    assert.equal(rpcRead.parseError, undefined);
+    assert.equal("instructions" in rpcRead.config.engineers.fe, false);
+
+    // 2. Context injection (open.before, previewRoleContextRpc, engineers_get_context) ignores legacy instructions
+    const openRes = await server.invokeHook(
+      "agent.open.before",
+      {
+        request: {
+          agentId: "a_leg",
+          workspaceId: "ws_leg",
+          provider: "codex",
+          cwd: env.projectDir,
+          reason: "create",
+          purpose: "interactive",
+          background: false,
+          labels: {},
+          metadata: { [ENGINEER_METADATA_KEY]: { engineerSlug: "fe" } },
+          capabilities: { tools: true, disabledTools: [], appendSystemPrompt: true, mcpServers: false },
+          tools: [],
+        },
+      },
+      { paseo: mock.paseo },
+    );
+    const appendedText = (openRes?.appendSystemPrompt ?? []).join("\n");
+    assert.match(appendedText, /Engineer Role: Frontend \(@fe\)/);
+    assert.equal(appendedText.includes(legacyText), false);
+
+    const preview = await server.invokeRpc(
+      rpcContracts.previewRoleContextRpc,
+      { engineerSlug: "fe", projectPath: env.projectDir, provider: "acp" },
+      { paseo: mock.paseo },
+    );
+    assert.equal(preview.assigned, true);
+    assert.equal(preview.needsInlineContext, true);
+    assert.match(preview.contextBlock, /Engineer Role: Frontend \(@fe\)/);
+    assert.equal(preview.contextBlock.includes(legacyText), false);
+
+    const getCtxTool = createEngineerTools().find((t) => t.name === "engineers_get_context");
+    const ctxRes = await getCtxTool.execute(
+      {},
+      makeToolContext(mock.paseo, {
+        id: "a_leg",
+        workspaceId: "ws_leg",
+        cwd: env.projectDir,
+        metadata: { [ENGINEER_METADATA_KEY]: { engineerSlug: "fe" } },
+      }),
+    );
+    assert.match(ctxRes.text, /Engineer: Frontend \(@fe\)/);
+    assert.equal(ctxRes.text.includes(legacyText), false);
+    assert.equal(JSON.stringify(ctxRes.structuredContent).includes(legacyText), false);
+
+    // 3. saveProjectTeamRpc (without force) succeeds and drops instructions from disk even if a stale caller payload still carries them
+    const stalePayload = {
+      version: 1,
+      engineers: {
+        fe: {
+          ...rpcRead.config.engineers.fe,
+          instructions: legacyText,
+        },
+      },
+    };
+    const saved = await server.invokeRpc(
+      rpcContracts.saveProjectTeamRpc,
+      { projectPath: env.projectDir, config: stalePayload },
+      { paseo: mock.paseo },
+    );
+    assert.deepEqual(saved.config.engineers.fe, {
+      default: true,
+      projectMemoryEnabled: false,
+      projectSkillsEnabled: true,
+    });
+    const rawOnDisk = await readFile(configPath, "utf8");
+    assert.equal(rawOnDisk.includes("instructions"), false);
+    assert.equal(rawOnDisk.includes(legacyText), false);
+    assert.deepEqual(JSON.parse(rawOnDisk).engineers.fe, {
+      default: true,
+      projectMemoryEnabled: false,
+      projectSkillsEnabled: true,
+    });
+  } finally {
+    cleanup();
+    await env.cleanup();
+  }
 });

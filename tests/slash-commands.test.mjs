@@ -13,17 +13,7 @@ import {
   RESERVED_SLASH_COMMANDS,
 } from "../shared/types.ts";
 import { registerTeamSlashCommands } from "../client/slash-commands.ts";
-import { makeEngineer } from "./helpers/mock-paseo.mjs";
-
-function createDeferred() {
-  let resolve;
-  let reject;
-  const promise = new Promise((res, rej) => {
-    resolve = res;
-    reject = rej;
-  });
-  return { promise, resolve, reject };
-}
+import { createDeferred, makeEngineer } from "./helpers/mock-paseo.mjs";
 
 function flushMicrotasks(turns = 5) {
   let p = Promise.resolve();
@@ -721,17 +711,6 @@ test("/dream and /learn parse arguments, enforce focused engineer guard, handle 
     await learnCmd.onSubmit({
       workspace: { id: "ws_1" },
       agent: engineerAgent,
-      args: "SHARED line 1\nline 2",
-    });
-    assert.deepEqual(innerHarness.rpcCalls.at(-1).input, {
-      workspaceId: "ws_1",
-      agentId: "agent_fe",
-      scope: "shared",
-      instructions: "line 1\nline 2",
-    });
-    await learnCmd.onSubmit({
-      workspace: { id: "ws_1" },
-      agent: engineerAgent,
       args: "always run bin/check",
     });
     assert.deepEqual(innerHarness.rpcCalls.at(-1).input, {
@@ -739,6 +718,17 @@ test("/dream and /learn parse arguments, enforce focused engineer guard, handle 
       agentId: "agent_fe",
       scope: "project",
       instructions: "always run bin/check",
+    });
+    await learnCmd.onSubmit({
+      workspace: { id: "ws_1" },
+      agent: engineerAgent,
+      args: "shared helper note",
+    });
+    assert.deepEqual(innerHarness.rpcCalls.at(-1).input, {
+      workspaceId: "ws_1",
+      agentId: "agent_fe",
+      scope: "project",
+      instructions: "shared helper note",
     });
 
     // dispose cleans up static /dream and /learn too

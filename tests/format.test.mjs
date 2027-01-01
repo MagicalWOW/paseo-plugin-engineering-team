@@ -176,14 +176,31 @@ test("UTF-8 BOM, CRLF, and lone CR line endings parse identically across CLI, se
   );
 
   const bomTeamJson =
-    '\uFEFF{\r\n  "version": 1,\r\n  "engineers": { "beta": { "instructions": "B" }, "alpha": { "instructions": "A", "default": true } }\r\n}\r\n';
+    '\uFEFF{\r\n  "version": 1,\r\n  "engineers": { "beta": { "instructions": "Legacy B" }, "alpha": { "instructions": "Legacy A", "default": true } }\r\n}\r\n';
   assert.deepEqual(parseProjectTeam(bomTeamJson), {
     version: 1,
     engineers: {
-      alpha: { instructions: "A", default: true },
-      beta: { instructions: "B" },
+      alpha: { default: true },
+      beta: {},
     },
   });
+  // Legacy instructions (including empty, multiline, null, or non-string) are silently ignored on read and omitted on serialize.
+  assert.equal(serializeProjectTeam(parseProjectTeam(bomTeamJson)).includes("instructions"), false);
+  const mixedLegacy = JSON.stringify({
+    version: 1,
+    engineers: {
+      a: { instructions: "Line 1\nLine 2", default: true },
+      b: { instructions: "" },
+      c: { instructions: null },
+      d: { instructions: 123 },
+    },
+  });
+  const parsedMixed = parseProjectTeam(mixedLegacy);
+  assert.deepEqual(parsedMixed, {
+    version: 1,
+    engineers: { a: { default: true }, b: {}, c: {}, d: {} },
+  });
+  assert.equal(serializeProjectTeam(parsedMixed).includes("instructions"), false);
 });
 
 test("inline # comments are stripped outside quotes while preserving # in values and quotes", () => {
@@ -410,26 +427,26 @@ test("providerOptions and .paseo/engineers.json serialize deterministically with
   const teamA = {
     version: 1,
     engineers: {
-      zeta: { instructions: "Z", default: true },
-      alpha: { instructions: "A", default: true },
-      mid: { instructions: "M" },
+      zeta: { default: true },
+      alpha: { default: true },
+      mid: {},
     },
   };
   const teamB = {
     version: 1,
     engineers: {
-      mid: { instructions: "M" },
-      alpha: { instructions: "A", default: true },
-      zeta: { instructions: "Z", default: true },
+      mid: {},
+      alpha: { default: true },
+      zeta: { default: true },
     },
   };
 
   assert.deepEqual(normalizeProjectTeamConfig(teamA), {
     version: 1,
     engineers: {
-      alpha: { instructions: "A", default: true },
-      mid: { instructions: "M" },
-      zeta: { instructions: "Z" },
+      alpha: { default: true },
+      mid: {},
+      zeta: {},
     },
   });
 
@@ -486,9 +503,8 @@ test("parseEngineerMarkdown, serializeEngineerMarkdown, and project team helpers
     ["[]", /must be a JSON object/],
     ['{"version":2,"engineers":{}}', /Unsupported project team config version/],
     ['{"version":1,"engineers":[]}', /"engineers" field must be an object/],
-    ['{"version":1,"engineers":{"BAD SLUG":{"instructions":""}}}', /Invalid engineer slug/],
+    ['{"version":1,"engineers":{"BAD SLUG":{}}}', /Invalid engineer slug/],
     ['{"version":1,"engineers":{"ok":"nope"}}', /Invalid assignment entry/],
-    ['{"version":1,"engineers":{"ok":{"instructions":123}}}', /Invalid "instructions"/],
     ['{"version":1,"engineers":{"ok":{"default":"yes"}}}', /Invalid "default"/],
   ]) {
     assert.throws(() => parseProjectTeam(json), pattern);
@@ -705,7 +721,7 @@ test("legacy Engineer Markdown and .paseo/engineers.json omit absent memory/skil
   }
 
   const legacyTeamJson =
-    '{\n  "version": 1,\n  "engineers": {\n    "alpha": {\n      "instructions": "Keep old shape.",\n      "default": true\n    },\n    "beta": {\n      "instructions": "Second"\n    }\n  }\n}\n';
+    '{\n  "version": 1,\n  "engineers": {\n    "alpha": {\n      "default": true\n    },\n    "beta": {}\n  }\n}\n';
   const parsedTeam = parseProjectTeam(legacyTeamJson);
   for (const slug of ["alpha", "beta"]) {
     for (const flag of ["projectMemoryEnabled", "muteGlobalMemory", "projectSkillsEnabled"]) {
@@ -738,20 +754,17 @@ test("all 5 memory/skills boolean flags round-trip across Markdown and .paseo/en
     version: 1,
     engineers: {
       alpha: {
-        instructions: "All true",
         default: true,
         projectMemoryEnabled: true,
         muteGlobalMemory: true,
         projectSkillsEnabled: true,
       },
       beta: {
-        instructions: "All explicit false",
         projectMemoryEnabled: false,
         muteGlobalMemory: false,
         projectSkillsEnabled: false,
       },
       gamma: {
-        instructions: "Mixed",
         projectMemoryEnabled: true,
         projectSkillsEnabled: false,
       },
@@ -793,7 +806,7 @@ test("malformed memory/skills booleans and _shared engineer slug are rejected", 
 
   for (const field of ["projectMemoryEnabled", "muteGlobalMemory", "projectSkillsEnabled"]) {
     for (const badVal of ["true", "false", 1, null]) {
-      const obj = { version: 1, engineers: { alpha: { instructions: "", [field]: badVal } } };
+      const obj = { version: 1, engineers: { alpha: { [field]: badVal } } };
       const pattern = new RegExp(`Invalid "${field}" flag`);
       assert.throws(() => parseProjectTeam(JSON.stringify(obj)), pattern);
       assert.throws(() => normalizeProjectTeamConfig(obj), pattern);
@@ -801,7 +814,7 @@ test("malformed memory/skills booleans and _shared engineer slug are rejected", 
   }
 
   assert.throws(() => parseCanonicalMarkdown("---\nslug: _shared\nname: Shared\n---\n", "_shared"), /Invalid engineer slug/);
-  assert.throws(() => parseProjectTeam('{"version":1,"engineers":{"_shared":{"instructions":""}}}'), /Invalid engineer slug/);
+  assert.throws(() => parseProjectTeam('{"version":1,"engineers":{"_shared":{}}}'), /Invalid engineer slug/);
 });
 
 test("arbitrary ## subheadings inside all five field bodies are preserved verbatim across parse and serialize", () => {
@@ -952,4 +965,52 @@ test("reserved ## section headings and literal backslash escapes inside field bo
       }),
     );
   }
+});
+
+test("Object.prototype heading names (## constructor, ## toString) inside field bodies round-trip without crashing", () => {
+  const handAuthored = [
+    "---",
+    "slug: proto-headings",
+    "name: Proto Headings",
+    "---",
+    "",
+    "## Goal",
+    "",
+    "Keep JS prototype names intact.",
+    "",
+    "## Job Description",
+    "",
+    "API notes:",
+    "",
+    "## constructor",
+    "Explains class construction.",
+    "",
+    "## toString",
+    "Explains string serialization.",
+  ].join("\n");
+
+  for (const [label, parse] of PARSERS) {
+    const parsed = parse(handAuthored, "proto-headings");
+    assert.match(parsed.jobDescription, /## constructor\nExplains class construction\./, `${label} must preserve ## constructor`);
+    assert.match(parsed.jobDescription, /## toString\nExplains string serialization\./, `${label} must preserve ## toString`);
+  }
+
+  const eng = makeEngineer({
+    slug: "proto-headings",
+    name: "Proto Headings",
+    goal: "Keep JS prototype names intact.",
+    jobDescription: [
+      "API notes:",
+      "",
+      "## constructor",
+      "Explains class construction.",
+      "",
+      "## toString",
+      "Explains string serialization.",
+    ].join("\n"),
+  });
+
+  const md = assertTripleRoundTrip(eng);
+  assert.ok(md.includes("\n## constructor\n"), "Should not escape non-section heading ## constructor");
+  assert.ok(md.includes("\n## toString\n"), "Should not escape non-section heading ## toString");
 });

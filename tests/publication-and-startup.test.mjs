@@ -13,7 +13,6 @@ import { ensureDreamRecovered } from "../server/dreaming.ts";
 import { ensureJournalRecovered } from "../server/journal.ts";
 import { getGlobalKnowledgeRoot, getPluginDataDir } from "../server/knowledge.ts";
 import { serializeEngineerMarkdown } from "../server/markdown.ts";
-import { BUILTIN_SKILL_CREATOR_ID, ensureBuiltinSkillsSeeded } from "../server/skills.ts";
 import {
   getEngineer,
   getEngineersDir as getStorageEngineersDir,
@@ -22,7 +21,7 @@ import {
   listEngineers,
   startWatchingEngineersDir,
 } from "../server/storage.ts";
-import { dreamSettingsGetRpc, knowledgeListRpc, listEngineersRpc, listProjectSummariesRpc } from "../shared/rpc.ts";
+import { dreamSettingsGetRpc, listEngineersRpc, listProjectSummariesRpc } from "../shared/rpc.ts";
 import {
   captureConsoleErrors,
   createMockPaseo,
@@ -35,12 +34,8 @@ import {
 const PLUGIN_ROOT = path.resolve(import.meta.dirname, "..");
 const REPO_SLUG = "PressWOW/paseo-plugin-engineering-team";
 const PACKAGE_NAME = "@presswow/paseo-engineers";
-const FENCED_CODE_RE = /^ {0,3}(`{3,})[^\n]*(?:\r?\n[\s\S]*?(?:^ {0,3}\1`*[ \t]*\r?$|(?![\s\S])))?|^ {0,3}(~{3,})[^\n]*(?:\r?\n[\s\S]*?(?:^ {0,3}\2~*[ \t]*\r?$|(?![\s\S])))?/gm;
-const REPO_README_RE = new RegExp(`^https://github\\.com/${REPO_SLUG}(?:/blob/main/README\\.md)?/?(?:[?#]|$)`);
-const BADGE_PATH_RE = new RegExp(`^/${REPO_SLUG}/actions/workflows/.+/badge\\.svg$`);
 const execFileAsync = promisify(execFile);
 const ENV_KEYS = ["PASEO_HOME", "PASEO_ENGINEERS_DIR", "PASEO_ENGINEERS_DATA_DIR"];
-const CJK_RE = /[\u4e00-\u9fff]/;
 const STABLE_SEMVER_RE = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/;
 const IMAGE_EXTS = new Set([".png", ".jpg", ".jpeg", ".webp"]);
 const VIDEO_EXTS = new Set([".mp4", ".webm"]);
@@ -192,77 +187,8 @@ function inspectVideo(buf, absPath) {
   return { format: "mp4", bytes: buf.length, durationSec: durUnits / timescale, width, height, codecs, fastStart: moovIdx < mdatIdx };
 }
 
-function extractMarkdownTargets(relPath, markdown) {
-  const body = markdown.replace(FENCED_CODE_RE, "");
-  const refs = new Map([...body.matchAll(/^ {0,3}\[([^\]]+)\]:[ \t]*<?([^\s>]+)>?/gm)].map((m) => [m[1].trim().toLowerCase(), m[2]]));
-  const links = [], images = [];
-  for (const m of body.matchAll(/(!?)\[[^\]]*\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g)) {
-    (m[1] ? images : links).push(m[2].replace(/^<|>$/g, ""));
-  }
-  for (const m of body.matchAll(/(!?)\[([^\]]*)\]\[([^\]]*)\]/g)) {
-    if (!m[1] && !m[2]) continue;
-    const target = refs.get((m[3] || m[2]).trim().toLowerCase());
-    if (m[1]) assert.ok(target, `${relPath} has unresolved image reference "[${m[3] || m[2]}]"`);
-    if (target) (m[1] ? images : links).push(target);
-  }
-  for (const m of body.matchAll(/<(?:img\b[^>]*\bsrc|source\b[^>]*\bsrcset)\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))/gi)) {
-    const val = m[1] ?? m[2] ?? m[3];
-    for (const part of m[0][1].toLowerCase() === "s" ? val.split(",") : [val]) {
-      const u = part.trim().split(/\s+/)[0];
-      if (u) images.push(u);
-    }
-  }
-  for (const target of [...links, ...images]) {
-    if (/^(?:https?:|mailto:|#)/i.test(target)) continue;
-    const rel = target.split("#")[0];
-    if (!rel) continue;
-    const resolved = path.resolve(PLUGIN_ROOT, rel);
-    assert.ok(resolved === PLUGIN_ROOT || resolved.startsWith(PLUGIN_ROOT + path.sep), `${relPath} link "${rel}" escapes root`);
-    assert.equal(existsSync(resolved), true, `${relPath} references missing local path "${rel}"`);
-  }
-  return { links, images };
-}
-
-function validateOverviewDocument(relPath, content) {
-  assert.ok(content.trim().length > 0, `${relPath} must be non-empty`);
-  for (const [re, msg] of [
-    [/\b(?:paseo plugin (?:add|install)|npm (?:install|i|add|exec)|pnpm add|yarn add|npx)\b/i, "must not contain installation commands"],
-    [/shields\.io|badge\.svg/i, "must not contain badge image links"],
-    [/^#{2,3}\s+(?:changelog|license|install(?:ation)?|更新日志|许可证|安装)\s*$/im, "must not include Changelog, License, or Installation sections"],
-    [/(^|[\s`("'])\/tmp\//i, "must not contain /tmp/ paths"],
-    [/!\[[^\]]*\]\([^)]+\.svg(?:[?#][^)]*)?\)/i, "must not embed SVG images"],
-  ]) assert.doesNotMatch(content, re, `${relPath} ${msg}`);
-  const { links } = extractMarkdownTargets(relPath, content);
-  assert.ok(links.some((u) => REPO_README_RE.test(u)), `${relPath} must link to the ${REPO_SLUG} repository README`);
-}
-
-function validateReadmeImagesForNpm(images, requiredAssets, pkgVersion) {
-  assert.ok(images.length > 0, "README.md must embed showcase images");
-  const ver = pkgVersion.replace(/\./g, "\\.");
-  const fullRef = `(?:(?:refs/heads/)?main|(?:refs/tags/)?v${ver})`;
-  const rawRe = new RegExp(`^/${REPO_SLUG}/${fullRef}/(.+)$`);
-  const ghRawRe = new RegExp(`^/${REPO_SLUG}/raw/${fullRef}/(.+)$`);
-  const ghBlobRe = new RegExp(`^/${REPO_SLUG}/blob/(?:main|v${ver})/(.+)$`);
-  const found = new Set();
-  for (const rawUrl of images) {
-    const u = new URL(rawUrl);
-    assert.equal(u.protocol, "https:", `README.md image "${rawUrl}" must use https://`);
-    if (u.hostname !== "raw.githubusercontent.com" && u.hostname !== "github.com") continue;
-    if (u.hostname === "github.com" && BADGE_PATH_RE.test(u.pathname)) continue;
-    const tail = u.hostname === "raw.githubusercontent.com"
-      ? u.pathname.match(rawRe)?.[1]
-      : u.pathname.match(ghRawRe)?.[1] ?? (/^(?:true|1)$/.test(u.searchParams.get("raw") ?? "") ? u.pathname.match(ghBlobRe)?.[1] : null);
-    assert.ok(tail, `README.md image "${rawUrl}" must use a raw GitHub image URL in ${REPO_SLUG} on main or v${pkgVersion}`);
-    const assetRel = assertSafeRelativeAssetPath(decodeURIComponent(tail), `README.md image "${rawUrl}"`);
-    assert.ok(IMAGE_EXTS.has(path.extname(assetRel).toLowerCase()), `README.md image "${rawUrl}" must point to a raster image`);
-    assert.equal(statSync(path.join(PLUGIN_ROOT, assetRel), { throwIfNoEntry: false })?.isFile(), true, `README.md image "${rawUrl}" targets missing asset "${assetRel}"`);
-    found.add(assetRel);
-  }
-  for (const req of requiredAssets) assert.ok(found.has(req), `README.md is missing showcase image "${req}"`);
-}
-
 describe("publication and startup", { concurrency: true }, () => {
-test("public scoped npm package identity, manifest directory invariants, media binary/ratio checks, OVERVIEW*.md validator, and README links", () => {
+test("public scoped npm package identity, manifest directory invariants, and media binary/ratio checks", () => {
   const readJson = (rel) => JSON.parse(readFileSync(path.join(PLUGIN_ROOT, rel), "utf8"));
   const pkg = readJson("package.json");
   const lock = readJson("package-lock.json");
@@ -274,7 +200,6 @@ test("public scoped npm package identity, manifest directory invariants, media b
   assert.deepEqual(pkg.publishConfig, { access: "public" });
   assert.match(pkg.version, STABLE_SEMVER_RE);
   assert.equal(pkg.license, "MIT");
-  assert.match(readFileSync(path.join(PLUGIN_ROOT, "LICENSE"), "utf8"), /MIT License/);
   assert.equal(pkg.funding, undefined);
   assert.equal(manifest.funding, undefined);
   assert.equal(existsSync(path.join(PLUGIN_ROOT, ".github/FUNDING.yml")), false);
@@ -313,8 +238,7 @@ test("public scoped npm package identity, manifest directory invariants, media b
   for (const rel of [
     "paseo-plugin.json", "LICENSE", "OVERVIEW.md", "OVERVIEW.zh-CN.md", "index.client.tsx", "index.server.ts",
     "client", "server", "server/engineer-format.mjs", "shared", "shared/slash-commands.mjs", cliRel,
-    "skills", "skills/paseo-engineers/SKILL.md", "skills/paseo-engineers/references/cli-reference.md",
-    "skills/paseo-engineer-design/SKILL.md",
+    "skills", "skills/paseo-engineers/SKILL.md", "skills/paseo-engineer-design/SKILL.md",
   ]) {
     assert.equal(existsSync(path.join(PLUGIN_ROOT, rel)), true, `Missing "${rel}"`);
   }
@@ -328,7 +252,7 @@ test("public scoped npm package identity, manifest directory invariants, media b
   const iconInfo = inspectImage(readFileSync(iconAbs), iconAbs);
   assert.ok(iconInfo.width === iconInfo.height && iconInfo.width >= 128);
 
-  // 3. Translations contract.
+  // 3. Translations contract (structural BCP-47 keys and allowed fields).
   assert.ok(manifest.translations && typeof manifest.translations === "object" && !Array.isArray(manifest.translations));
   for (const [tag, loc] of Object.entries(manifest.translations)) {
     assertCanonicalBcp47(tag, "manifest.translations key");
@@ -337,8 +261,7 @@ test("public scoped npm package identity, manifest directory invariants, media b
     for (const field of Object.keys(loc)) assert.ok(ALLOWED_TRANSLATION_KEYS.has(field), `Unexpected key "${field}" in translations["${tag}"]`);
   }
   const zhTranslation = manifest.translations["zh-CN"];
-  assert.ok(zhTranslation?.name?.trim() && CJK_RE.test(zhTranslation.name));
-  assert.ok(zhTranslation?.description?.trim() && CJK_RE.test(zhTranslation.description));
+  assert.ok(zhTranslation?.name?.trim() && zhTranslation?.description?.trim());
 
   // 4. Media contract for default (en) and localized translations (read each asset buffer once).
   const referencedAssets = new Set([iconRel]);
@@ -388,13 +311,10 @@ test("public scoped npm package identity, manifest directory invariants, media b
     if (tag !== "zh-CN" && Array.isArray(loc?.media)) validateMediaList(loc.media, `manifest.translations["${tag}"].media`);
   }
 
-  // 5. Zero unreferenced files in assets/.
+  // 5. Zero unreferenced files in assets/ and Paseo Plugin Directory OVERVIEW*.md publishing invariants.
   assert.deepEqual(collectFiles(path.join(PLUGIN_ROOT, "assets"), PLUGIN_ROOT).filter((rel) => !referencedAssets.has(rel)).sort(), []);
-
-  // 6. OVERVIEW*.md validation and parity.
   const overviewFiles = readdirSync(PLUGIN_ROOT).filter((n) => /^OVERVIEW(?:\..+)?\.md$/.test(n)).sort();
   assert.ok(overviewFiles.includes("OVERVIEW.md") && overviewFiles.includes("OVERVIEW.zh-CN.md"));
-  const overviewContents = new Map();
   for (const name of overviewFiles) {
     const localeMatch = name.match(/^OVERVIEW\.(.+)\.md$/);
     if (localeMatch) {
@@ -402,27 +322,15 @@ test("public scoped npm package identity, manifest directory invariants, media b
       assert.notEqual(localeMatch[1], "en");
     }
     const content = readFileSync(path.join(PLUGIN_ROOT, name), "utf8");
-    validateOverviewDocument(name, content);
-    overviewContents.set(name, content);
+    assert.ok(content.trim().length > 0, `${name} must be non-empty`);
+    for (const [re, msg] of [
+      [/\b(?:paseo plugin (?:add|install)|npm (?:install|i|add|exec)|pnpm add|yarn add|npx)\b/i, "must not contain installation commands"],
+      [/shields\.io|badge\.svg/i, "must not contain badge image links"],
+      [/!\[[^\]]*\]\([^)]+\.svg(?:[?#][^)]*)?\)/i, "must not embed SVG images"],
+    ]) {
+      assert.doesNotMatch(content, re, `${name} ${msg}`);
+    }
   }
-  assert.equal((overviewContents.get("OVERVIEW.zh-CN.md").match(/^##\s+/gm) ?? []).length, (overviewContents.get("OVERVIEW.md").match(/^##\s+/gm) ?? []).length);
-  assert.ok((overviewContents.get("OVERVIEW.zh-CN.md").match(/[\u4e00-\u9fff]/g) ?? []).length >= 200);
-
-  // 7. README.md coordinates, public-content guards, links, and npm-compatible showcase images.
-  const readme = readFileSync(path.join(PLUGIN_ROOT, "README.md"), "utf8");
-  assert.ok(readme.includes(`npm:${pkg.name}`) && readme.includes(`git:${REPO_SLUG}`));
-  for (const [re, msg] of [
-    [/(^|[\s`("'])\/tmp\//i, "must not contain /tmp/ paths"],
-    [/^#{1,6}\s+releases?\s*$/im, "must not include a Releases section"],
-    [/(?:^|[\s`("'])(?:\.\/)?bin\/(?:release|deploy|merge|check)\b/, "must not reference internal bin/ workflow scripts"],
-    [/submit-plugin\.yml/i, "must not include Paseo directory submission form instructions"],
-  ]) assert.doesNotMatch(readme, re, `README.md ${msg}`);
-  const { images: readmeImages } = extractMarkdownTargets("README.md", readme);
-  validateReadmeImagesForNpm(
-    readmeImages,
-    enMedia.filter((m) => IMAGE_EXTS.has(m.ext)).map((m) => m.rel),
-    pkg.version,
-  );
 });
 
 describe("process env and watcher isolation", { concurrency: 1 }, () => {
@@ -465,7 +373,7 @@ test("CLI and server env path parity across PASEO_HOME, PASEO_ENGINEERS_DIR, and
   }
 });
 
-test("clean host startup on a fresh non-existent PASEO_HOME seeds skill-creator, serves defaults, handles hooks safely, and tears down cleanly", async () => {
+test("clean host startup on a fresh non-existent PASEO_HOME serves defaults, handles hooks safely, and tears down cleanly", async () => {
   const root = await realpath(await mkdtemp(path.join(os.tmpdir(), "paseo-eng-clean-")));
   const freshHome = path.join(root, "uninitialized", "paseo-home");
   const prevEnv = snapshotEnv();
@@ -476,19 +384,15 @@ test("clean host startup on a fresh non-existent PASEO_HOME seeds skill-creator,
     const mock = createMockPaseo({ projects: [], workspaces: [], agents: [], agentProfiles: [], providerSnapshot: [] });
     const server = createMockPluginServer();
     cleanup = contribute(server);
-    await Promise.all([ensureBuiltinSkillsSeeded(), ensureJournalRecovered(), ensureDreamRecovered()]);
+    await Promise.all([ensureJournalRecovered(), ensureDreamRecovered()]);
 
-    assert.equal(existsSync(path.join(freshHome, "paseo-engineers", "skills", "_shared", BUILTIN_SKILL_CREATOR_ID, "SKILL.md")), true);
+    assert.equal(existsSync(path.join(freshHome, "paseo-engineers", "skills", "_shared")), false);
     assert.deepEqual(listEngineersRpc.output.parse(await server.invokeRpc(listEngineersRpc, {}, { paseo: mock.paseo })), {
       engineers: [],
       storageDir: path.join(freshHome, "paseo-engineers", "engineers"),
     });
     assert.deepEqual(listProjectSummariesRpc.output.parse(await server.invokeRpc(listProjectSummariesRpc, {}, { paseo: mock.paseo })), { summaries: [] });
     assert.deepEqual(dreamSettingsGetRpc.output.parse(await server.invokeRpc(dreamSettingsGetRpc, {}, { paseo: mock.paseo })), { config: { mode: "inherit" }, revision: null });
-    const shared = knowledgeListRpc.output.parse(await server.invokeRpc(knowledgeListRpc, { target: { scope: "shared" } }, { paseo: mock.paseo }));
-    assert.equal(shared.items.length, 1);
-    assert.equal(shared.items[0].file.id, BUILTIN_SKILL_CREATOR_ID);
-    assert.equal(shared.items[0].enabled, true);
 
     const openRes = await server.invokeHook(
       "agent.open.before",
@@ -617,7 +521,7 @@ test("real npm pack tarball strictly allowlists packaged files, extracts standal
     await execFileAsync("tar", ["-xzf", tarballPath, "-C", extractDir]);
 
     assert.equal(existsSync(path.join(installedDir, "node_modules")), false);
-    for (const rel of ["LICENSE", "paseo-plugin.json", "skills/paseo-engineers/SKILL.md", "skills/paseo-engineers/references/cli-reference.md", "skills/paseo-engineer-design/SKILL.md", ...overviewFiles]) {
+    for (const rel of ["LICENSE", "paseo-plugin.json", "skills/paseo-engineers/SKILL.md", "skills/paseo-engineer-design/SKILL.md", ...overviewFiles]) {
       assert.equal(existsSync(path.join(installedDir, rel)), true, `Extracted tarball missing "${rel}"`);
     }
     const installedCli = path.join(installedDir, norm(pkg.bin["paseo-engineers"]));

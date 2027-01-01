@@ -2,7 +2,12 @@ import { type PluginNewWorkspaceItemProps, useNewWorkspace } from "@getpaseo/plu
 import { Select } from "@getpaseo/plugin/client/ui";
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { getDefaultProjectEngineerSlug, INITIAL_ENGINEER_METADATA_KEY } from "../shared/types";
-import { useEngineersList, useProjectsList, useProjectTeam } from "./host-data";
+import {
+  EMPTY_SELECT_VALUE,
+  useEngineersList,
+  useProjectsList,
+  useProjectTeam,
+} from "./host-data";
 import { useTeamTranslation } from "./i18n";
 
 export interface NewWorkspaceProjectState {
@@ -119,13 +124,14 @@ function WorkspaceEngineerSelect({ projectId }: { projectId: string }) {
   }, [assigned, defaultSlug, raw, selected, workspace]);
 
   if (!assigned?.length) return null;
+  const noneValue = EMPTY_SELECT_VALUE ?? "__none__";
   return (
     <Select
       title={t("common.engineer")}
       icon="Users"
-      value={selected?.slug ?? "__none__"}
+      value={selected?.slug ?? noneValue}
       options={[
-        { value: "__none__", label: t("common.noneStandardSession") },
+        { value: noneValue, label: t("common.noneStandardSession") },
         ...assigned.map(({ slug, name }) => ({
           value: slug,
           label: name,
@@ -133,7 +139,7 @@ function WorkspaceEngineerSelect({ projectId }: { projectId: string }) {
             slug === defaultSlug ? `@${slug} · ${t("common.default")}` : `@${slug}`,
         })),
       ]}
-      onValueChange={({ value }) => select(value === "__none__" ? null : value)}
+      onValueChange={({ value }) => select(value === noneValue ? null : value)}
     />
   );
 }

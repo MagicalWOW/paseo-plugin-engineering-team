@@ -1,6 +1,6 @@
 ---
 name: paseo-engineer-design
-description: Use when designing a global Paseo engineering team, authoring a new global Paseo Engineer definition (Goal, Job Description, Success Criteria, When to Call, What Not to Do), or auditing and sharpening existing global Engineer roles that produce generic, passive, or bloated output, even if the user only asks what roles to create or how to write an Engineer prompt. Not for per-project assignments (.paseo/engineers.json), project instructions, or routine Paseo CLI commands when role text is already decided (use paseo-engineers).
+description: Use when designing a global Paseo engineering team, authoring a new global Paseo Engineer definition (Goal, Job Description, Success Criteria, When to Call, What Not to Do), or auditing and sharpening existing global Engineer roles that produce generic, passive, or bloated output, even if the user only asks what roles to create or how to write an Engineer prompt. Not for per-project assignments (.paseo/engineers.json) or routine Paseo CLI commands when role text is already decided (use paseo-engineers).
 compatibility: Requires a runtime that can spawn independent subagents or detached helper agents. Optional: web search for model- or domain-specific failure modes, and the paseo-engineers skill or CLI to save global Engineer definitions directly.
 ---
 
@@ -13,7 +13,7 @@ Design global Paseo engineering teams and author or sharpen global Engineer defi
 ## Before you start
 
 1. **Require subagent support**: this skill relies on independent subagents for per-role isolation and blind ruthless reviews. If the current runtime cannot spawn independent subagents or detached helper agents, stop and tell the user this skill requires subagent support. Do not fall back to self-review.
-2. **Stay strictly at the global level**: inspect only global Engineers and guilds (`paseo-engineers list --json` and `paseo-engineers guilds --json`, resolving the CLI via `PATH` or the `paseo-engineers` skill; if unavailable, ask the user for their global Engineer definitions). Never inspect or edit `.paseo/engineers.json`, project assignments, or project instructions (hand those off to `paseo-engineers`).
+2. **Stay strictly at the global level**: inspect only global Engineers and guilds (`paseo-engineers list --json` and `paseo-engineers guilds --json`, resolving the CLI via `PATH` or the `paseo-engineers` skill; if unavailable, ask the user for their global Engineer definitions). Never inspect or edit `.paseo/engineers.json` or project assignments (hand those off to `paseo-engineers`).
 3. **Select the workflow branch** (combine branches when mixing a role audit with a new or split role):
    1. **Global team design or full global roster audit**: read `references/team-design.md` (plus `references/audit-and-rewrite.md` when auditing) and `references/blind-review.md`.
    2. **Single global Engineer audit or rewrite**: read `references/audit-and-rewrite.md`, `references/role-authoring.md`, and `references/blind-review.md`.
@@ -53,7 +53,7 @@ Present the reviewed draft(s) (or final audit report), any recommended companion
 ## Gotchas
 
 - **Truncation limits**: `Goal` and `When to Call` may be up to 180 characters each (Paseo's teammate roster limit). Slash menus truncate `${name} - ${goal}` at 72 characters, so front-load the distinguishing words in `Goal`.
-- **Global files leak across every project**: never put general project rules (those belong in the project's `AGENTS.md`) or role-specific project overrides (those belong in `.paseo/engineers.json` via `paseo-engineers`) in a global Engineer.
+- **Global files leak across every project**: never put project-specific rules in a global Engineer (general project rules belong in the project's `AGENTS.md`; role-specific project knowledge belongs in that Engineer's project memory or project skills).
 - **Fresh tab required after edits**: Paseo reloads saved `.md` files automatically, but open Engineer tabs keep their startup role snapshot until a new tab opens (remind the user after updates).
 
 ## Done when

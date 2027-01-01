@@ -20,12 +20,13 @@ async function setup(t) {
 
   const cwd = env.projectDir;
   await saveEngineer(makeEngineer({
-    slug: "review", name: "Reviewer", provider: "codex", model: "gpt-5.4",
+    slug: "review", name: "Reviewer", goal: "Check keyboard access.",
+    provider: "codex", model: "gpt-5.4",
     modeId: "read-only", thinkingOptionId: "high", providerOptions: { fast_mode: true },
   }));
   await saveEngineer(makeEngineer({ slug: "design", name: "Designer" }));
   await writeProjectTeam(cwd, {
-    version: 1, engineers: { review: { instructions: "Check keyboard access." }, design: {} },
+    version: 1, engineers: { review: {}, design: {} },
   });
 
   const ws = makeWorkspace({ projectRootPath: cwd });

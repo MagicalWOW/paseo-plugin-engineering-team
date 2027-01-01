@@ -37,87 +37,60 @@ async function mapWithConcurrency<T, R>(
   const results = new Array<R>(items.length);
   if (items.length === 0) return results;
 
-  const safeLimit = Number.isFinite(limit)
-    ? Math.floor(limit)
-    : DEFAULT_SUMMARY_CONCURRENCY;
+  const safeLimit = Number.isFinite(limit) ? Math.floor(limit) : DEFAULT_SUMMARY_CONCURRENCY;
   const concurrency = Math.max(1, Math.min(safeLimit, items.length));
   let nextIndex = 0;
 
-  async function runWorker(): Promise<void> {
-    while (nextIndex < items.length) {
-      const currentIndex = nextIndex;
-      nextIndex += 1;
-      results[currentIndex] = await worker(items[currentIndex]!, currentIndex);
-    }
-  }
-
-  await Promise.all(Array.from({ length: concurrency }, () => runWorker()));
+  await Promise.all(
+    Array.from({ length: concurrency }, async () => {
+      while (nextIndex < items.length) {
+        const currentIndex = nextIndex;
+        nextIndex += 1;
+        results[currentIndex] = await worker(items[currentIndex]!, currentIndex);
+      }
+    }),
+  );
   return results;
 }
 
 async function summarizeProject(project: PaseoProject): Promise<ProjectTeamSummary> {
-  const rawProjectPath = project.projectRootPath ?? "";
-  if (!rawProjectPath.trim()) {
-    return {
-      projectId: project.projectId,
-      projectPath: rawProjectPath,
-      assignedCount: null,
-      defaultSlug: null,
-      status: "unavailable",
-    };
-  }
+  const projectPath = project.projectRootPath ?? "";
+  const make = (
+    status: ProjectTeamSummary["status"],
+    assignedCount: number | null = null,
+    defaultSlug: string | null = null,
+  ): ProjectTeamSummary => ({
+    projectId: project.projectId,
+    projectPath,
+    assignedCount,
+    defaultSlug,
+    status,
+  });
+
+  if (!projectPath.trim()) return make("unavailable");
 
   let canonicalRoot: string | null = null;
   try {
-    canonicalRoot = await canonicalizeExistingPath(rawProjectPath);
-    if (canonicalRoot) {
-      const rootStat = await fs.stat(canonicalRoot);
-      if (!rootStat.isDirectory()) {
-        canonicalRoot = null;
-      }
+    canonicalRoot = await canonicalizeExistingPath(projectPath);
+    if (canonicalRoot && !(await fs.stat(canonicalRoot)).isDirectory()) {
+      canonicalRoot = null;
     }
   } catch {
     canonicalRoot = null;
   }
-
-  if (!canonicalRoot) {
-    return {
-      projectId: project.projectId,
-      projectPath: rawProjectPath,
-      assignedCount: null,
-      defaultSlug: null,
-      status: "unavailable",
-    };
-  }
+  if (!canonicalRoot) return make("unavailable");
 
   try {
     const result = await readProjectTeam(canonicalRoot, undefined, { throwOnIoError: true });
-    if (result.parseError) {
-      return {
-        projectId: project.projectId,
-        projectPath: rawProjectPath,
-        assignedCount: null,
-        defaultSlug: null,
-        status: "invalid",
-      };
-    }
-
-    return {
-      projectId: project.projectId,
-      projectPath: rawProjectPath,
-      assignedCount: Object.keys(result.config.engineers).length,
-      defaultSlug: getDefaultProjectEngineerSlug(result.config),
-      status: "ok",
-    };
+    if (result.parseError) return make("invalid");
+    return make(
+      "ok",
+      Object.keys(result.config.engineers).length,
+      getDefaultProjectEngineerSlug(result.config),
+    );
   } catch (error) {
     const code = getErrorCode(error);
-    return {
-      projectId: project.projectId,
-      projectPath: rawProjectPath,
-      assignedCount: null,
-      defaultSlug: null,
-      status: code && UNAVAILABLE_ERRNO_CODES.has(code) ? "unavailable" : "invalid",
-    };
+    return make(code && UNAVAILABLE_ERRNO_CODES.has(code) ? "unavailable" : "invalid");
   }
 }
 
@@ -130,6 +103,9 @@ export async function listProjectSummaries(
   options?: { concurrency?: number },
 ): Promise<ProjectTeamSummary[]> {
   const { projects } = await paseo.projects.list();
-  const concurrency = options?.concurrency ?? DEFAULT_SUMMARY_CONCURRENCY;
-  return mapWithConcurrency(projects, concurrency, (project) => summarizeProject(project));
+  return mapWithConcurrency(
+    projects,
+    options?.concurrency ?? DEFAULT_SUMMARY_CONCURRENCY,
+    summarizeProject,
+  );
 }

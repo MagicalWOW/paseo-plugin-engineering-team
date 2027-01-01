@@ -2,17 +2,19 @@ import * as crypto from "node:crypto";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
-import type {
-  JournalChange,
-  JournalEntry,
-  KnowledgeFile,
-  KnowledgeTarget,
+import {
+  JournalChangeSchema,
+  KnowledgeTargetSchema,
+  type JournalChange,
+  type JournalEntry,
+  type KnowledgeFile,
+  type KnowledgeTarget,
 } from "../shared/types";
 import {
   MAX_MEMORY_FILE_BYTES,
   SKILL_ROOT_FILENAME,
   assertSafeWalk,
-  buildBoundKnowledgeTarget,
+  buildSkillDeleteChanges,
   cleanupSkillDirAfterDelete,
   compareCodeUnits,
   computeSkillRootRevision,
@@ -28,17 +30,14 @@ import {
   listTopicIdsInScope,
   maxBytesForKnowledgeFile,
   readSafeTextFile,
-  readSharedSkillsState,
   readSkillTreeFiles,
+  readVerifiedLeafTextFile,
   resolveKnowledgeTarget,
   sha256Text,
   validateKnowledgeFile,
-  validateSkillId,
   writeOperationalFileAtomic,
   writeSafeTextFileAtomic,
-  writeSharedSkillsState,
   type ResolvedKnowledgeTarget,
-  type SharedSkillsState,
 } from "./knowledge";
 import { emitTeamChange } from "./storage";
 
@@ -52,8 +51,6 @@ export interface StoredJournalChange {
   file: KnowledgeFile;
   before: string | null;
   after: string | null;
-  beforeEnabled?: boolean;
-  afterEnabled?: boolean;
 }
 
 interface StoredJournalEntry {
@@ -80,12 +77,11 @@ interface PendingBatchRecord {
   changes: StoredJournalChange[];
 }
 
-// Per-target serialization locks.
 const targetLocks = new Map<string, Promise<void>>();
-let entryCounter = 0;
-
-// Memoized startup recovery promises keyed by plugin data directory.
 const journalRecoveryByDataDir = new Map<string, Promise<void>>();
+const dirtyPendingTargets = new Set<string>();
+const journalEntryCountByDir = new Map<string, number>();
+let entryCounter = 0;
 
 export async function withTargetLock<T>(
   targetKey: string,
@@ -110,6 +106,20 @@ export async function withTargetLock<T>(
   }
 }
 
+export function assertRevisionMatches(
+  expected: string | null | undefined,
+  current: string | null,
+  subject = "",
+): void {
+  if (expected !== undefined && expected !== current) {
+    const label = subject ? ` for ${subject}` : "";
+    throw knowledgeError(
+      "CONFLICT",
+      `Revision mismatch${label}: expected ${expected ?? "null"}, found ${current ?? "null"}.`,
+    );
+  }
+}
+
 function getJournalEntriesDir(targetKey: string): string {
   return path.join(getPluginDataDir(), "journals", hashTargetKey(targetKey), "entries");
 }
@@ -128,12 +138,7 @@ function nextJournalId(at: number): string {
 }
 
 function isObservedMemoryFile(file: KnowledgeFile): boolean {
-  return (
-    file.kind === "memory" ||
-    file.kind === "decisions" ||
-    file.kind === "archive" ||
-    file.kind === "topic"
-  );
+  return file.kind !== "skill";
 }
 
 function assertWritableResolvedTarget(resolved: ResolvedKnowledgeTarget): void {
@@ -144,18 +149,11 @@ function assertWritableResolvedTarget(resolved: ResolvedKnowledgeTarget): void {
     );
   }
   if (!resolved.assigned) {
-    if (resolved.target.scope === "project") {
-      throw knowledgeError(
-        "UNASSIGNED",
-        `Engineer "@${resolved.target.engineerSlug}" is not assigned to this project.`,
-      );
-    }
-    if (resolved.target.scope === "global") {
-      throw knowledgeError(
-        "UNASSIGNED",
-        `Engineer "@${resolved.target.engineerSlug}" does not exist.`,
-      );
-    }
+    const detail =
+      resolved.target.scope === "project"
+        ? `Engineer "@${resolved.target.engineerSlug}" is not assigned to this project.`
+        : `Engineer "@${resolved.target.engineerSlug}" does not exist.`;
+    throw knowledgeError("UNASSIGNED", detail);
   }
 }
 
@@ -177,20 +175,18 @@ interface TurnObservationState {
 
 const turnObservations = new Map<string, TurnObservationState>();
 
-function touchTurnObservation(targetKey: string, state: TurnObservationState): void {
-  turnObservations.delete(targetKey);
-  turnObservations.set(targetKey, state);
-  evictIdleTurnObservations();
-}
-
 function evictIdleTurnObservations(): void {
   if (turnObservations.size <= MAX_TURN_OBSERVATIONS) return;
   for (const [key, state] of turnObservations.entries()) {
     if (turnObservations.size <= MAX_TURN_OBSERVATIONS) break;
-    if (state.activeTurns.size === 0) {
-      turnObservations.delete(key);
-    }
+    if (state.activeTurns.size === 0) turnObservations.delete(key);
   }
+}
+
+function touchTurnObservation(targetKey: string, state: TurnObservationState): void {
+  turnObservations.delete(targetKey);
+  turnObservations.set(targetKey, state);
+  evictIdleTurnObservations();
 }
 
 export function dropTargetBaseline(targetKey: string): void {
@@ -225,19 +221,21 @@ export async function pruneAgentTurns(agentId: string): Promise<void> {
     }
   }
 
-  for (const targetKey of candidateKeys) {
-    await withTargetLock(targetKey, async () => {
-      const state = turnObservations.get(targetKey);
-      if (!state) return;
-      for (const [turnKey, info] of Array.from(state.activeTurns.entries())) {
-        if (info.agentId === agentId) {
-          state.activeTurns.delete(turnKey);
-          state.overlappedTurns.delete(turnKey);
+  await Promise.all(
+    candidateKeys.map((targetKey) =>
+      withTargetLock(targetKey, async () => {
+        const state = turnObservations.get(targetKey);
+        if (!state) return;
+        for (const [turnKey, info] of Array.from(state.activeTurns.entries())) {
+          if (info.agentId === agentId) {
+            state.activeTurns.delete(turnKey);
+            state.overlappedTurns.delete(turnKey);
+          }
         }
-      }
-      evictIdleTurnObservations();
-    });
-  }
+        evictIdleTurnObservations();
+      }),
+    ),
+  );
 }
 
 function advanceTargetBaselineLocked(
@@ -262,88 +260,86 @@ function advanceTargetBaselineLocked(
   }
 }
 
+const CORE_MEMORY_SPECS = [
+  { kind: "memory", filename: "memory.md" },
+  { kind: "decisions", filename: "decisions.md" },
+  { kind: "archive", filename: "decisions-archive.md" },
+] as const;
+
 async function snapshotObservedMemoryFiles(
   resolved: ResolvedKnowledgeTarget,
   previousBaseline?: ReadonlyMap<string, ObservedFileSnapshot>,
 ): Promise<Map<string, ObservedFileSnapshot>> {
   const snapshot = new Map<string, ObservedFileSnapshot>();
-  if (resolved.target.scope === "shared") {
+
+  let baseWalk: Awaited<ReturnType<typeof assertSafeWalk>>;
+  try {
+    baseWalk = await assertSafeWalk(
+      resolved.rootDir,
+      getKnowledgeBaseSegments(resolved.target, "memory"),
+      "read",
+      "dir",
+    );
+  } catch (error) {
+    console.error(`[paseo-engineers] Failed to inspect memory dir for "${resolved.targetKey}":`, error);
+    return previousBaseline ? new Map(previousBaseline) : snapshot;
+  }
+
+  if (!baseWalk.exists) {
     return snapshot;
   }
 
-  for (const kind of ["memory", "decisions", "archive"] as const) {
-    const file: KnowledgeFile = { kind };
-    const key = knowledgeFileKey(file);
-    try {
-      const text = await readSafeTextFile(
-        resolved.rootDir,
-        getKnowledgeFileSegments(resolved.target, file),
-        MAX_MEMORY_FILE_BYTES,
-      );
-      if (text !== null) {
-        snapshot.set(key, {
-          file,
-          text,
-          revision: sha256Text(text),
-        });
-      }
-    } catch (error) {
-      // Carry forward prior baseline entry on non-ENOENT read errors so transient errors never log phantom deletes.
-      console.error(
-        `[paseo-engineers] Failed to snapshot ${kind} for "${resolved.targetKey}":`,
-        error,
-      );
-      const prev = previousBaseline?.get(key);
-      if (prev) {
-        snapshot.set(key, prev);
-      }
-    }
+  const [coreResults, topicIds] = await Promise.all([
+    Promise.all(
+      CORE_MEMORY_SPECS.map(async ({ kind, filename }) => {
+        const file: KnowledgeFile = { kind };
+        try {
+          const text = await readVerifiedLeafTextFile(baseWalk.fullPath, filename, MAX_MEMORY_FILE_BYTES);
+          return text !== null ? { key: kind, entry: { file, text, revision: sha256Text(text) } } : null;
+        } catch (error) {
+          console.error(`[paseo-engineers] Failed to snapshot ${kind} for "${resolved.targetKey}":`, error);
+          const prev = previousBaseline?.get(kind);
+          return prev ? { key: kind, entry: prev } : null;
+        }
+      }),
+    ),
+    listTopicIdsInScope(resolved.rootDir, resolved.target).catch((error) => {
+      console.error(`[paseo-engineers] Failed to list topics for "${resolved.targetKey}":`, error);
+      return null;
+    }),
+  ]);
+
+  for (const res of coreResults) {
+    if (res) snapshot.set(res.key, res.entry);
   }
 
-  let topicIds: string[] | null = null;
-  try {
-    topicIds = await listTopicIdsInScope(resolved.rootDir, resolved.target);
-  } catch (error) {
-    console.error(
-      `[paseo-engineers] Failed to list topics for "${resolved.targetKey}":`,
-      error,
-    );
+  if (topicIds === null) {
     if (previousBaseline) {
       for (const [key, entry] of previousBaseline.entries()) {
-        if (entry.file.kind === "topic") {
-          snapshot.set(key, entry);
-        }
+        if (entry.file.kind === "topic") snapshot.set(key, entry);
       }
     }
+    return snapshot;
   }
 
-  if (topicIds !== null) {
-    for (const id of topicIds) {
-      const file: KnowledgeFile = { kind: "topic", id };
-      const key = knowledgeFileKey(file);
-      try {
-        const text = await readSafeTextFile(
-          resolved.rootDir,
-          getKnowledgeFileSegments(resolved.target, file),
-          MAX_MEMORY_FILE_BYTES,
-        );
-        if (text !== null) {
-          snapshot.set(key, {
-            file,
-            text,
-            revision: sha256Text(text),
-          });
+  if (topicIds.length > 0) {
+    const topicsDir = path.join(baseWalk.fullPath, "memory");
+    const topicResults = await Promise.all(
+      topicIds.map(async (id) => {
+        const file: KnowledgeFile = { kind: "topic", id };
+        const key = knowledgeFileKey(file);
+        try {
+          const text = await readVerifiedLeafTextFile(topicsDir, `${id}.md`, MAX_MEMORY_FILE_BYTES);
+          return text !== null ? { key, entry: { file, text, revision: sha256Text(text) } } : null;
+        } catch (error) {
+          console.error(`[paseo-engineers] Failed to snapshot topic "${id}" for "${resolved.targetKey}":`, error);
+          const prev = previousBaseline?.get(key);
+          return prev ? { key, entry: prev } : null;
         }
-      } catch (error) {
-        console.error(
-          `[paseo-engineers] Failed to snapshot topic "${id}" for "${resolved.targetKey}":`,
-          error,
-        );
-        const prev = previousBaseline?.get(key);
-        if (prev) {
-          snapshot.set(key, prev);
-        }
-      }
+      }),
+    );
+    for (const res of topicResults) {
+      if (res) snapshot.set(res.key, res.entry);
     }
   }
 
@@ -354,24 +350,19 @@ function diffObservedSnapshots(
   beforeMap: ReadonlyMap<string, ObservedFileSnapshot>,
   afterMap: ReadonlyMap<string, ObservedFileSnapshot>,
 ): StoredJournalChange[] {
-  const allKeys = new Set<string>([...beforeMap.keys(), ...afterMap.keys()]);
-  const sortedKeys = Array.from(allKeys).sort(compareCodeUnits);
+  const sortedKeys = Array.from(new Set([...beforeMap.keys(), ...afterMap.keys()])).sort(compareCodeUnits);
   const changes: StoredJournalChange[] = [];
 
   for (const key of sortedKeys) {
     const prev = beforeMap.get(key);
     const next = afterMap.get(key);
-    if (prev && next && prev.revision === next.revision) {
-      continue;
-    }
-    const file = (next ?? prev)!.file;
+    if (prev && next && prev.revision === next.revision) continue;
     changes.push({
-      file,
+      file: (next ?? prev)!.file,
       before: prev ? prev.text : null,
       after: next ? next.text : null,
     });
   }
-
   return changes;
 }
 
@@ -383,44 +374,46 @@ export async function observeTurnBeforeForTargets(
   await ensureJournalRecovered();
   const turnKey = `${agentId}:${turnId ?? "no-turn"}`;
 
-  for (const resolved of targets) {
-    if (!resolved.memoryEnabled || resolved.target.scope === "shared") continue;
+  await Promise.all(
+    targets
+      .filter((resolved) => resolved.memoryEnabled)
+      .map((resolved) =>
+        withTargetLock(resolved.targetKey, async () => {
+          let state = turnObservations.get(resolved.targetKey);
+          const current = await snapshotObservedMemoryFiles(resolved, state?.baseline);
 
-    await withTargetLock(resolved.targetKey, async () => {
-      let state = turnObservations.get(resolved.targetKey);
-      const current = await snapshotObservedMemoryFiles(resolved, state?.baseline);
+          if (!state) {
+            state = {
+              baseline: current,
+              activeTurns: new Map(),
+              overlappedTurns: new Set(),
+            };
+          } else {
+            const externalDiffs = diffObservedSnapshots(state.baseline, current);
+            if (externalDiffs.length > 0) {
+              await commitKnowledgeBatchLocked({
+                resolved,
+                changes: externalDiffs,
+                source: "disk",
+                agentId: null,
+                recordJournal: true,
+                skipDiskWrite: true,
+              });
+            }
+            state.baseline = current;
+          }
 
-      if (!state) {
-        state = {
-          baseline: current,
-          activeTurns: new Map(),
-          overlappedTurns: new Set(),
-        };
-      } else {
-        const externalDiffs = diffObservedSnapshots(state.baseline, current);
-        if (externalDiffs.length > 0) {
-          await commitKnowledgeBatchLocked({
-            resolved,
-            changes: externalDiffs,
-            source: "disk",
-            agentId: null,
-            recordJournal: true,
-            skipDiskWrite: true,
-          });
-        }
-        state.baseline = current;
-      }
-
-      if (state.activeTurns.size > 0) {
-        for (const existingTurnKey of state.activeTurns.keys()) {
-          state.overlappedTurns.add(existingTurnKey);
-        }
-        state.overlappedTurns.add(turnKey);
-      }
-      state.activeTurns.set(turnKey, { agentId, turnId });
-      touchTurnObservation(resolved.targetKey, state);
-    });
-  }
+          if (state.activeTurns.size > 0) {
+            for (const existingTurnKey of state.activeTurns.keys()) {
+              state.overlappedTurns.add(existingTurnKey);
+            }
+            state.overlappedTurns.add(turnKey);
+          }
+          state.activeTurns.set(turnKey, { agentId, turnId });
+          touchTurnObservation(resolved.targetKey, state);
+        }),
+      ),
+  );
 }
 
 export interface PostTurnMemoryTexts {
@@ -435,70 +428,73 @@ export async function observeTurnAfterForTargets(
 ): Promise<Map<string, PostTurnMemoryTexts>> {
   await ensureJournalRecovered();
   const turnKey = `${agentId}:${turnId ?? "no-turn"}`;
-  const processedKeys = new Set<string>();
+  const enabledTargets = targets.filter((resolved) => resolved.memoryEnabled);
+  const processedKeys = new Set(enabledTargets.map((r) => r.targetKey));
   const postTurnTexts = new Map<string, PostTurnMemoryTexts>();
 
-  for (const resolved of targets) {
-    if (!resolved.memoryEnabled || resolved.target.scope === "shared") continue;
-    processedKeys.add(resolved.targetKey);
+  await Promise.all(
+    enabledTargets.map((resolved) =>
+      withTargetLock(resolved.targetKey, async () => {
+        const state = turnObservations.get(resolved.targetKey);
+        const current = await snapshotObservedMemoryFiles(resolved, state?.baseline);
 
-    await withTargetLock(resolved.targetKey, async () => {
-      const state = turnObservations.get(resolved.targetKey);
-      const current = await snapshotObservedMemoryFiles(resolved, state?.baseline);
-
-      postTurnTexts.set(resolved.targetKey, {
-        memoryText: current.get("memory")?.text ?? null,
-        decisionsText: current.get("decisions")?.text ?? null,
-      });
-
-      if (!state) {
-        touchTurnObservation(resolved.targetKey, {
-          baseline: current,
-          activeTurns: new Map(),
-          overlappedTurns: new Set(),
+        postTurnTexts.set(resolved.targetKey, {
+          memoryText: current.get("memory")?.text ?? null,
+          decisionsText: current.get("decisions")?.text ?? null,
         });
-        return;
-      }
 
-      const diffs = diffObservedSnapshots(state.baseline, current);
-      if (diffs.length > 0) {
-        const cleanSingleTurn =
-          state.activeTurns.size <= 1 &&
-          state.activeTurns.has(turnKey) &&
-          !state.overlappedTurns.has(turnKey);
-        await commitKnowledgeBatchLocked({
-          resolved,
-          changes: diffs,
-          source: cleanSingleTurn ? "agent" : "disk",
-          agentId: cleanSingleTurn ? agentId : null,
-          recordJournal: true,
-          skipDiskWrite: true,
-        });
-      }
+        if (!state) {
+          touchTurnObservation(resolved.targetKey, {
+            baseline: current,
+            activeTurns: new Map(),
+            overlappedTurns: new Set(),
+          });
+          return;
+        }
 
-      state.baseline = current;
-      state.activeTurns.delete(turnKey);
-      state.overlappedTurns.delete(turnKey);
-      touchTurnObservation(resolved.targetKey, state);
-    });
-  }
+        const diffs = diffObservedSnapshots(state.baseline, current);
+        if (diffs.length > 0) {
+          const cleanSingleTurn =
+            state.activeTurns.size <= 1 &&
+            state.activeTurns.has(turnKey) &&
+            !state.overlappedTurns.has(turnKey);
+          await commitKnowledgeBatchLocked({
+            resolved,
+            changes: diffs,
+            source: cleanSingleTurn ? "agent" : "disk",
+            agentId: cleanSingleTurn ? agentId : null,
+            recordJournal: true,
+            skipDiskWrite: true,
+          });
+        }
+
+        state.baseline = current;
+        state.activeTurns.delete(turnKey);
+        state.overlappedTurns.delete(turnKey);
+        touchTurnObservation(resolved.targetKey, state);
+      }),
+    ),
+  );
 
   // Clean up any stale activeTurns entry under lock for targets disabled/muted/unassigned mid-turn.
   const staleTargetKeys: string[] = [];
   for (const [targetKey, state] of turnObservations.entries()) {
-    if (processedKeys.has(targetKey)) continue;
-    if (state.activeTurns.has(turnKey) || state.overlappedTurns.has(turnKey)) {
+    if (!processedKeys.has(targetKey) && (state.activeTurns.has(turnKey) || state.overlappedTurns.has(turnKey))) {
       staleTargetKeys.push(targetKey);
     }
   }
-  for (const targetKey of staleTargetKeys) {
-    await withTargetLock(targetKey, async () => {
-      const state = turnObservations.get(targetKey);
-      if (!state) return;
-      state.activeTurns.delete(turnKey);
-      state.overlappedTurns.delete(turnKey);
-      evictIdleTurnObservations();
-    });
+  if (staleTargetKeys.length > 0) {
+    await Promise.all(
+      staleTargetKeys.map((targetKey) =>
+        withTargetLock(targetKey, async () => {
+          const state = turnObservations.get(targetKey);
+          if (!state) return;
+          state.activeTurns.delete(turnKey);
+          state.overlappedTurns.delete(turnKey);
+          evictIdleTurnObservations();
+        }),
+      ),
+    );
   }
 
   return postTurnTexts;
@@ -508,35 +504,23 @@ export async function observeTurnAfterForTargets(
 // Staged batch apply + journal persistence + crash recovery
 // ============================================================================
 
-function orderChangesForSafeApply(
-  changes: readonly StoredJournalChange[],
-): StoredJournalChange[] {
-  // Creates/writes: write SKILL.md BEFORE supporting files.
-  // Deletes: delete supporting files BEFORE SKILL.md (so a partial crash never leaves orphan files without SKILL.md).
+function orderChangesForSafeApply(changes: readonly StoredJournalChange[]): StoredJournalChange[] {
+  // Writes: SKILL.md BEFORE supporting files. Deletes: supporting files BEFORE SKILL.md.
   const writes: StoredJournalChange[] = [];
   const deletes: StoredJournalChange[] = [];
   for (const change of changes) {
-    if (change.after === null) {
-      deletes.push(change);
-    } else {
-      writes.push(change);
-    }
+    (change.after === null ? deletes : writes).push(change);
   }
 
-  writes.sort((a, b) => {
+  const cmp = (rootFirst: boolean) => (a: StoredJournalChange, b: StoredJournalChange) => {
     const aRoot = isSkillRootFile(a.file) ? 0 : 1;
     const bRoot = isSkillRootFile(b.file) ? 0 : 1;
-    if (aRoot !== bRoot) return aRoot - bRoot;
+    if (aRoot !== bRoot) return rootFirst ? aRoot - bRoot : bRoot - aRoot;
     return compareCodeUnits(knowledgeFileKey(a.file), knowledgeFileKey(b.file));
-  });
+  };
 
-  deletes.sort((a, b) => {
-    const aRoot = isSkillRootFile(a.file) ? 1 : 0;
-    const bRoot = isSkillRootFile(b.file) ? 1 : 0;
-    if (aRoot !== bRoot) return aRoot - bRoot;
-    return compareCodeUnits(knowledgeFileKey(a.file), knowledgeFileKey(b.file));
-  });
-
+  writes.sort(cmp(true));
+  deletes.sort(cmp(false));
   return [...writes, ...deletes];
 }
 
@@ -546,13 +530,10 @@ async function applyChangesToDisk(
   changes: readonly StoredJournalChange[],
 ): Promise<void> {
   const ordered = orderChangesForSafeApply(changes);
-  const skillsBaseSegments =
-    target.scope === "shared" || ordered.some((c) => c.file.kind === "skill")
-      ? getKnowledgeBaseSegments(target, "skills")
-      : undefined;
-
+  const skillsBaseSegments = ordered.some((c) => c.file.kind === "skill")
+    ? getKnowledgeBaseSegments(target, "skills")
+    : undefined;
   const deletedSkillIds = new Set<string>();
-  const sharedEnabledUpdates = new Map<string, boolean | null>();
 
   for (const change of ordered) {
     const segments = getKnowledgeFileSegments(target, change.file);
@@ -562,71 +543,45 @@ async function applyChangesToDisk(
         segments,
         change.file.kind === "skill" ? skillsBaseSegments : undefined,
       );
-      if (isSkillRootFile(change.file)) {
-        deletedSkillIds.add(change.file.id);
-        if (target.scope === "shared") {
-          sharedEnabledUpdates.set(change.file.id, null);
-        }
-      }
-    } else {
-      const shouldWrite = change.before !== change.after;
-      if (shouldWrite) {
-        await writeSafeTextFileAtomic(
-          rootDir,
-          segments,
-          change.after,
-          maxBytesForKnowledgeFile(change.file),
-        );
-      }
-      if (
-        target.scope === "shared" &&
-        isSkillRootFile(change.file) &&
-        change.afterEnabled !== undefined
-      ) {
-        sharedEnabledUpdates.set(change.file.id, change.afterEnabled);
-      }
+      if (isSkillRootFile(change.file)) deletedSkillIds.add(change.file.id);
+    } else if (change.before !== change.after) {
+      await writeSafeTextFileAtomic(
+        rootDir,
+        segments,
+        change.after,
+        maxBytesForKnowledgeFile(change.file),
+      );
     }
   }
 
   for (const skillId of deletedSkillIds) {
     await cleanupSkillDirAfterDelete(rootDir, target, skillId);
   }
-
-  if (target.scope === "shared" && sharedEnabledUpdates.size > 0) {
-    const sharedState = await readSharedSkillsState();
-    let changed = false;
-    for (const [skillId, nextVal] of sharedEnabledUpdates.entries()) {
-      if (nextVal === null) {
-        if (skillId in sharedState.enabled) {
-          delete sharedState.enabled[skillId];
-          changed = true;
-        }
-      } else if (sharedState.enabled[skillId] !== nextVal) {
-        sharedState.enabled[skillId] = nextVal;
-        changed = true;
-      }
-    }
-    if (changed) {
-      await writeSharedSkillsState(sharedState);
-    }
-  }
 }
 
 async function writeJournalEntryFile(entry: StoredJournalEntry): Promise<void> {
   const dir = getJournalEntriesDir(entry.targetKey);
-  const filePath = path.join(dir, `${entry.id}.json`);
-  await writeOperationalFileAtomic(filePath, `${JSON.stringify(entry, null, 2)}\n`);
+  await writeOperationalFileAtomic(
+    path.join(dir, `${entry.id}.json`),
+    `${JSON.stringify(entry, null, 2)}\n`,
+  );
 
-  // Prune old entries beyond retention limit.
+  const prevCount = journalEntryCountByDir.get(dir);
+  if (prevCount !== undefined && prevCount + 1 <= MAX_JOURNAL_ENTRIES_PER_TARGET) {
+    journalEntryCountByDir.set(dir, prevCount + 1);
+    return;
+  }
+
   try {
     const files = (await fs.readdir(dir))
       .filter((name) => name.endsWith(".json") && !name.startsWith("."))
       .sort(compareCodeUnits);
     if (files.length > MAX_JOURNAL_ENTRIES_PER_TARGET) {
       const toRemove = files.slice(0, files.length - MAX_JOURNAL_ENTRIES_PER_TARGET);
-      await Promise.all(
-        toRemove.map((name) => fs.unlink(path.join(dir, name)).catch(() => {})),
-      );
+      await Promise.all(toRemove.map((name) => fs.unlink(path.join(dir, name)).catch(() => {})));
+      journalEntryCountByDir.set(dir, MAX_JOURNAL_ENTRIES_PER_TARGET);
+    } else {
+      journalEntryCountByDir.set(dir, files.length);
     }
   } catch {
     // Best-effort pruning.
@@ -636,36 +591,34 @@ async function writeJournalEntryFile(entry: StoredJournalEntry): Promise<void> {
 async function recoverSinglePendingFileLocked(fullPath: string): Promise<void> {
   let pending: PendingBatchRecord;
   try {
-    const raw = await fs.readFile(fullPath, "utf8");
-    pending = JSON.parse(raw) as PendingBatchRecord;
+    pending = JSON.parse(await fs.readFile(fullPath, "utf8")) as PendingBatchRecord;
+    const targetParsed = KnowledgeTargetSchema.safeParse(pending?.target);
     if (
       !pending ||
       pending.version !== 1 ||
       typeof pending.targetKey !== "string" ||
-      !Array.isArray(pending.changes)
+      typeof pending.rootDir !== "string" ||
+      !targetParsed.success ||
+      !Array.isArray(pending.changes) ||
+      !pending.changes.every((change) => JournalChangeSchema.safeParse(change).success)
     ) {
       await fs.unlink(fullPath).catch(() => {});
       return;
     }
+    pending.target = targetParsed.data;
   } catch (error) {
-    if (!isEnoent(error)) {
-      await fs.unlink(fullPath).catch(() => {});
-    }
+    if (!isEnoent(error)) await fs.unlink(fullPath).catch(() => {});
     return;
   }
 
   try {
-    const sharedState =
-      pending.target.scope === "shared" ? await readSharedSkillsState() : null;
-
     let allBefore = true;
     let divergent = false;
 
     for (const change of pending.changes) {
-      const segments = getKnowledgeFileSegments(pending.target, change.file);
       const currentText = await readSafeTextFile(
         pending.rootDir,
-        segments,
+        getKnowledgeFileSegments(pending.target, change.file),
         maxBytesForKnowledgeFile(change.file),
       );
       const currentRev = currentText === null ? null : sha256Text(currentText);
@@ -673,33 +626,11 @@ async function recoverSinglePendingFileLocked(fullPath: string): Promise<void> {
       const afterRev = change.after === null ? null : sha256Text(change.after);
 
       const matchesBefore = currentRev === beforeRev;
-      const matchesAfter = currentRev === afterRev;
-
-      if (!matchesBefore && !matchesAfter) {
+      if (!matchesBefore && currentRev !== afterRev) {
         divergent = true;
         break;
       }
-      if (!matchesBefore) {
-        allBefore = false;
-      }
-
-      if (
-        pending.target.scope === "shared" &&
-        isSkillRootFile(change.file) &&
-        sharedState &&
-        (change.beforeEnabled !== undefined || change.afterEnabled !== undefined)
-      ) {
-        const currentEnabled = Boolean(sharedState.enabled[change.file.id] === true);
-        const expectedBefore = change.beforeEnabled ?? false;
-        const expectedAfter = change.afterEnabled ?? false;
-        if (currentEnabled !== expectedBefore && currentEnabled !== expectedAfter) {
-          divergent = true;
-          break;
-        }
-        if (currentEnabled !== expectedBefore) {
-          allBefore = false;
-        }
-      }
+      if (!matchesBefore) allBefore = false;
     }
 
     if (divergent) {
@@ -711,12 +642,10 @@ async function recoverSinglePendingFileLocked(fullPath: string): Promise<void> {
     }
 
     if (allBefore) {
-      // Crash occurred before any mutation touched disk.
       await fs.unlink(fullPath).catch(() => {});
       return;
     }
 
-    // Partial or completed apply without finalization: finish applying remaining changes.
     await applyChangesToDisk(pending.rootDir, pending.target, pending.changes);
 
     if (pending.recordJournal && pending.entryId) {
@@ -756,8 +685,7 @@ async function recoverPendingForTargetLocked(targetKey: string): Promise<void> {
   let files: string[];
   try {
     files = await fs.readdir(pendingDir);
-  } catch (error) {
-    if (isEnoent(error)) return;
+  } catch {
     return;
   }
 
@@ -773,6 +701,7 @@ async function recoverPendingForTargetLocked(targetKey: string): Promise<void> {
   for (const filename of matching) {
     await recoverSinglePendingFileLocked(path.join(pendingDir, filename));
   }
+  dirtyPendingTargets.delete(`${getPluginDataDir()}::${targetKey}`);
 }
 
 export async function commitKnowledgeBatchLocked(input: {
@@ -784,18 +713,18 @@ export async function commitKnowledgeBatchLocked(input: {
   skipDiskWrite?: boolean;
 }): Promise<{ journalId: string | null }> {
   const { resolved, changes, source, agentId, recordJournal, skipDiskWrite } = input;
-  if (changes.length === 0) {
-    return { journalId: null };
-  }
+  if (changes.length === 0) return { journalId: null };
 
   const at = Date.now();
   const entryId = recordJournal ? nextJournalId(at) : null;
   const batchId = crypto.randomBytes(8).toString("hex");
   const pendingPath = getPendingBatchPath(resolved.targetKey, batchId);
+  const dirtyKey = `${getPluginDataDir()}::${resolved.targetKey}`;
 
   if (!skipDiskWrite) {
-    // Recover any leftover pending batch for this target before staging a new one.
-    await recoverPendingForTargetLocked(resolved.targetKey);
+    if (dirtyPendingTargets.has(dirtyKey)) {
+      await recoverPendingForTargetLocked(resolved.targetKey);
+    }
 
     const pending: PendingBatchRecord = {
       version: 1,
@@ -811,20 +740,29 @@ export async function commitKnowledgeBatchLocked(input: {
       changes,
     };
     await writeOperationalFileAtomic(pendingPath, `${JSON.stringify(pending, null, 2)}\n`);
-    await applyChangesToDisk(resolved.rootDir, resolved.target, changes);
+    try {
+      await applyChangesToDisk(resolved.rootDir, resolved.target, changes);
+    } catch (error) {
+      dirtyPendingTargets.add(dirtyKey);
+      throw error;
+    }
   }
 
   if (recordJournal && entryId) {
-    const storedEntry: StoredJournalEntry = {
-      version: 1,
-      id: entryId,
-      at,
-      source,
-      agentId,
-      targetKey: resolved.targetKey,
-      changes,
-    };
-    await writeJournalEntryFile(storedEntry);
+    try {
+      await writeJournalEntryFile({
+        version: 1,
+        id: entryId,
+        at,
+        source,
+        agentId,
+        targetKey: resolved.targetKey,
+        changes,
+      });
+    } catch (error) {
+      if (!skipDiskWrite) dirtyPendingTargets.add(dirtyKey);
+      throw error;
+    }
   }
 
   if (!skipDiskWrite) {
@@ -837,15 +775,15 @@ export async function commitKnowledgeBatchLocked(input: {
 }
 
 async function runRecoverAllPendingJournalBatches(): Promise<void> {
+  const dataDir = getPluginDataDir();
   const pendingDir = getPendingDir();
   let files: string[];
   try {
     files = await fs.readdir(pendingDir);
   } catch (error) {
-    if (isEnoent(error)) {
-      return;
+    if (!isEnoent(error)) {
+      console.error(`[paseo-engineers] Failed to read pending journal directory:`, error);
     }
-    console.error(`[paseo-engineers] Failed to read pending journal directory:`, error);
     return;
   }
 
@@ -854,18 +792,15 @@ async function runRecoverAllPendingJournalBatches(): Promise<void> {
     const fullPath = path.join(pendingDir, filename);
     let targetKey: string | null = null;
     try {
-      const raw = await fs.readFile(fullPath, "utf8");
-      const parsed = JSON.parse(raw) as Partial<PendingBatchRecord>;
-      if (parsed && parsed.version === 1 && typeof parsed.targetKey === "string") {
+      const parsed = JSON.parse(await fs.readFile(fullPath, "utf8")) as Partial<PendingBatchRecord>;
+      if (parsed?.version === 1 && typeof parsed.targetKey === "string") {
         targetKey = parsed.targetKey;
       } else {
         await fs.unlink(fullPath).catch(() => {});
         continue;
       }
     } catch (error) {
-      if (!isEnoent(error)) {
-        await fs.unlink(fullPath).catch(() => {});
-      }
+      if (!isEnoent(error)) await fs.unlink(fullPath).catch(() => {});
       continue;
     }
 
@@ -873,12 +808,13 @@ async function runRecoverAllPendingJournalBatches(): Promise<void> {
       await recoverSinglePendingFileLocked(fullPath);
     });
   }
+
+  const prefix = `${dataDir}::`;
+  for (const key of Array.from(dirtyPendingTargets)) {
+    if (key.startsWith(prefix)) dirtyPendingTargets.delete(key);
+  }
 }
 
-/**
- * Run pending journal batch recovery (also updates the memoized startup recovery
- * promise for the active data directory so live operations wait for it).
- */
 export async function recoverPendingJournalBatches(): Promise<void> {
   const dataDir = getPluginDataDir();
   const promise = runRecoverAllPendingJournalBatches();
@@ -886,7 +822,6 @@ export async function recoverPendingJournalBatches(): Promise<void> {
   await promise;
 }
 
-/** Ensure startup pending-batch recovery has completed for the active plugin data dir. */
 export async function ensureJournalRecovered(): Promise<void> {
   const dataDir = getPluginDataDir();
   let promise = journalRecoveryByDataDir.get(dataDir);
@@ -915,10 +850,10 @@ async function readStoredJournalEntry(
   ) {
     throw knowledgeError("INVALID", `Invalid journal entry id "${id}".`);
   }
-  const filePath = path.join(getJournalEntriesDir(targetKey), `${id}.json`);
   try {
-    const raw = await fs.readFile(filePath, "utf8");
-    const parsed = JSON.parse(raw) as StoredJournalEntry;
+    const parsed = JSON.parse(
+      await fs.readFile(path.join(getJournalEntriesDir(targetKey), `${id}.json`), "utf8"),
+    ) as StoredJournalEntry;
     if (
       !parsed ||
       parsed.version !== 1 ||
@@ -930,9 +865,7 @@ async function readStoredJournalEntry(
     }
     return parsed;
   } catch (error) {
-    if (isEnoent(error)) {
-      return null;
-    }
+    if (isEnoent(error)) return null;
     throw error;
   }
 }
@@ -941,29 +874,12 @@ async function computeCanUndo(
   resolved: ResolvedKnowledgeTarget,
   entry: StoredJournalEntry,
   revisionCache?: Map<string, string | null>,
-  sharedStateCache?: { value: SharedSkillsState | null },
   skillTreeCache?: Map<string, Map<string, string>>,
 ): Promise<boolean> {
-  if (entry.changes.length === 0) {
-    return false;
-  }
-
-  let sharedState: SharedSkillsState | null = null;
-  if (resolved.target.scope === "shared") {
-    if (sharedStateCache) {
-      if (!sharedStateCache.value) {
-        sharedStateCache.value = await readSharedSkillsState();
-      }
-      sharedState = sharedStateCache.value;
-    } else {
-      sharedState = await readSharedSkillsState();
-    }
-  }
+  if (entry.changes.length === 0) return false;
 
   async function getSkillTree(skillId: string): Promise<Map<string, string> | null> {
-    if (skillTreeCache && skillTreeCache.has(skillId)) {
-      return skillTreeCache.get(skillId)!;
-    }
+    if (skillTreeCache?.has(skillId)) return skillTreeCache.get(skillId)!;
     try {
       const tree = await readSkillTreeFiles(resolved.rootDir, resolved.target, skillId);
       skillTreeCache?.set(skillId, tree);
@@ -973,7 +889,6 @@ async function computeCanUndo(
     }
   }
 
-  // Index files covered by this entry per skill id.
   const coveredPathsBySkill = new Map<string, Set<string>>();
   const recreatedRootsBySkill = new Set<string>();
   for (const change of entry.changes) {
@@ -984,7 +899,6 @@ async function computeCanUndo(
         coveredPathsBySkill.set(change.file.id, set);
       }
       set.add(change.file.path);
-      // Undoing a SKILL.md deletion (before !== null && after === null) recreates SKILL.md.
       if (isSkillRootFile(change.file) && change.before !== null && change.after === null) {
         recreatedRootsBySkill.add(change.file.id);
       }
@@ -994,7 +908,7 @@ async function computeCanUndo(
   for (const change of entry.changes) {
     const key = knowledgeFileKey(change.file);
     let currentRev: string | null;
-    if (revisionCache && revisionCache.has(key)) {
+    if (revisionCache?.has(key)) {
       currentRev = revisionCache.get(key) ?? null;
     } else {
       try {
@@ -1011,53 +925,23 @@ async function computeCanUndo(
     }
 
     const expectedAfterRev = change.after === null ? null : sha256Text(change.after);
-    if (currentRev !== expectedAfterRev) {
-      return false;
-    }
+    if (currentRev !== expectedAfterRev) return false;
 
     if (isSkillRootFile(change.file)) {
-      const skillId = change.file.id;
+      const tree = await getSkillTree(change.file.id);
+      if (!tree) return false;
       if (change.after === null) {
-        // Undoing SKILL.md deletion: skill dir must currently be empty so we don't clobber new files.
-        const tree = await getSkillTree(skillId);
-        if (!tree || tree.size > 0) {
-          return false;
-        }
-      } else if (change.before === null && change.after !== null) {
-        // Undoing SKILL.md creation: block if skill tree contains any files outside this entry (e.g. supporting files added later).
-        const tree = await getSkillTree(skillId);
-        if (!tree) return false;
-        const covered = coveredPathsBySkill.get(skillId) ?? new Set<string>();
+        if (tree.size > 0) return false;
+      } else if (change.before === null) {
+        const covered = coveredPathsBySkill.get(change.file.id) ?? new Set<string>();
         for (const relPath of tree.keys()) {
-          if (!covered.has(relPath)) {
-            return false;
-          }
+          if (!covered.has(relPath)) return false;
         }
       }
-    } else if (
-      change.file.kind === "skill" &&
-      change.before !== null &&
-      change.after === null
-    ) {
-      // Undoing a supporting-file deletion: require SKILL.md to exist on disk or be recreated by this same entry.
-      const skillId = change.file.id;
-      if (!recreatedRootsBySkill.has(skillId)) {
-        const tree = await getSkillTree(skillId);
-        if (!tree || !tree.has(SKILL_ROOT_FILENAME)) {
-          return false;
-        }
-      }
-    }
-
-    if (
-      resolved.target.scope === "shared" &&
-      isSkillRootFile(change.file) &&
-      sharedState &&
-      change.afterEnabled !== undefined
-    ) {
-      const currentEnabled = Boolean(sharedState.enabled[change.file.id] === true);
-      if (currentEnabled !== change.afterEnabled) {
-        return false;
+    } else if (change.file.kind === "skill" && change.before !== null && change.after === null) {
+      if (!recreatedRootsBySkill.has(change.file.id)) {
+        const tree = await getSkillTree(change.file.id);
+        if (!tree || !tree.has(SKILL_ROOT_FILENAME)) return false;
       }
     }
   }
@@ -1076,16 +960,6 @@ function toWireJournalEntry(entry: StoredJournalEntry, canUndo: boolean): Journa
   };
 }
 
-function toWireJournalChanges(changes: readonly StoredJournalChange[]): JournalChange[] {
-  return changes.map((c) => ({
-    file: c.file,
-    before: c.before,
-    after: c.after,
-    ...(c.beforeEnabled !== undefined ? { beforeEnabled: c.beforeEnabled } : {}),
-    ...(c.afterEnabled !== undefined ? { afterEnabled: c.afterEnabled } : {}),
-  }));
-}
-
 export async function listJournalEntries(
   paseo: PaseoApi,
   rawTarget: KnowledgeTarget,
@@ -1102,49 +976,40 @@ export async function listJournalEntries(
       .sort(compareCodeUnits)
       .reverse();
   } catch (error) {
-    if (isEnoent(error)) {
-      return { entries: [], nextCursor: null };
-    }
+    if (isEnoent(error)) return { entries: [], nextCursor: null };
     throw error;
   }
 
   let startIndex = 0;
   if (cursor) {
     const idx = filenames.findIndex((name) => name.slice(0, -5) === cursor);
-    if (idx === -1) {
-      throw knowledgeError("INVALID", `Invalid journal cursor "${cursor}".`);
-    }
+    if (idx === -1) throw knowledgeError("INVALID", `Invalid journal cursor "${cursor}".`);
     startIndex = idx + 1;
   }
 
   const pageFilenames = filenames.slice(startIndex, startIndex + JOURNAL_PAGE_SIZE);
   const hasMore = startIndex + JOURNAL_PAGE_SIZE < filenames.length;
 
-  const revisionCache = new Map<string, string | null>();
-  const sharedStateCache: { value: SharedSkillsState | null } = { value: null };
-  const skillTreeCache = new Map<string, Map<string, string>>();
+  const loaded = await Promise.all(
+    pageFilenames.map(async (filename) => {
+      try {
+        return await readStoredJournalEntry(resolved.targetKey, filename.slice(0, -5));
+      } catch (error) {
+        console.error(
+          `[paseo-engineers] Skipping corrupt journal entry "${filename}" for "${resolved.targetKey}":`,
+          error,
+        );
+        return null;
+      }
+    }),
+  );
 
+  const revisionCache = new Map<string, string | null>();
+  const skillTreeCache = new Map<string, Map<string, string>>();
   const entries: JournalEntry[] = [];
-  for (const filename of pageFilenames) {
-    const id = filename.slice(0, -5);
-    let stored: StoredJournalEntry | null;
-    try {
-      stored = await readStoredJournalEntry(resolved.targetKey, id);
-    } catch (error) {
-      console.error(
-        `[paseo-engineers] Skipping corrupt journal entry "${filename}" for "${resolved.targetKey}":`,
-        error,
-      );
-      continue;
-    }
+  for (const stored of loaded) {
     if (!stored) continue;
-    const canUndo = await computeCanUndo(
-      resolved,
-      stored,
-      revisionCache,
-      sharedStateCache,
-      skillTreeCache,
-    );
+    const canUndo = await computeCanUndo(resolved, stored, revisionCache, skillTreeCache);
     entries.push(toWireJournalEntry(stored, canUndo));
   }
 
@@ -1164,13 +1029,11 @@ export async function getJournalEntry(
   await ensureJournalRecovered();
   const resolved = await resolveKnowledgeTarget(paseo, rawTarget);
   const stored = await readStoredJournalEntry(resolved.targetKey, id);
-  if (!stored) {
-    throw knowledgeError("INVALID", `Journal entry "${id}" not found.`);
-  }
+  if (!stored) throw knowledgeError("INVALID", `Journal entry "${id}" not found.`);
   const canUndo = await computeCanUndo(resolved, stored);
   return {
     entry: toWireJournalEntry(stored, canUndo),
-    changes: toWireJournalChanges(stored.changes),
+    changes: stored.changes,
   };
 }
 
@@ -1185,41 +1048,27 @@ export async function undoJournalEntry(
 
   return withTargetLock(resolved.targetKey, async () => {
     const stored = await readStoredJournalEntry(resolved.targetKey, id);
-    if (!stored) {
-      throw knowledgeError("INVALID", `Journal entry "${id}" not found.`);
-    }
+    if (!stored) throw knowledgeError("INVALID", `Journal entry "${id}" not found.`);
 
-    const undoable = await computeCanUndo(resolved, stored);
-    if (!undoable) {
+    if (!(await computeCanUndo(resolved, stored))) {
       throw knowledgeError(
         "CONFLICT",
-        `Cannot undo journal entry "${id}" because one or more affected files or activation states have changed on disk.`,
+        `Cannot undo journal entry "${id}" because one or more affected files have changed on disk.`,
       );
     }
 
     const hasSkillChange = stored.changes.some((c) => c.file.kind === "skill");
     const hasMemoryChange = stored.changes.some((c) => c.file.kind !== "skill");
     const recordJournal =
-      resolved.target.scope === "shared"
-        ? true
-        : hasSkillChange && !hasMemoryChange
-          ? resolved.skillsEnabled
-          : hasMemoryChange && !hasSkillChange
-            ? resolved.memoryEnabled
-            : resolved.memoryEnabled || resolved.skillsEnabled;
-
-    const reverseChanges: StoredJournalChange[] = stored.changes.map((c) => ({
-      file: c.file,
-      before: c.after,
-      after: c.before,
-      ...(c.beforeEnabled !== undefined || c.afterEnabled !== undefined
-        ? { beforeEnabled: c.afterEnabled, afterEnabled: c.beforeEnabled }
-        : {}),
-    }));
+      hasSkillChange && !hasMemoryChange
+        ? resolved.skillsEnabled
+        : hasMemoryChange && !hasSkillChange
+          ? resolved.memoryEnabled
+          : resolved.memoryEnabled || resolved.skillsEnabled;
 
     return commitKnowledgeBatchLocked({
       resolved,
-      changes: reverseChanges,
+      changes: stored.changes.map((c) => ({ file: c.file, before: c.after, after: c.before })),
       source: "undo",
       agentId: null,
       recordJournal,
@@ -1228,8 +1077,40 @@ export async function undoJournalEntry(
 }
 
 // ============================================================================
-// UI Knowledge RPC mutation handlers (write, delete, shared skill toggle)
+// UI Knowledge RPC mutation handlers (write, delete)
 // ============================================================================
+
+async function prepareUiKnowledgeMutation(
+  paseo: PaseoApi,
+  target: KnowledgeTarget,
+  file: KnowledgeFile,
+  textToWrite?: string,
+): Promise<{ resolved: ResolvedKnowledgeTarget; maxBytes: number; recordJournal: boolean }> {
+  await ensureJournalRecovered();
+  const resolved = await resolveKnowledgeTarget(paseo, target);
+  validateKnowledgeFile(file);
+
+  const maxBytes = maxBytesForKnowledgeFile(file);
+  if (textToWrite !== undefined) {
+    const nextBytes = Buffer.byteLength(textToWrite, "utf8");
+    if (nextBytes > maxBytes) {
+      throw knowledgeError(
+        "INVALID",
+        `Content exceeds maximum allowed size (${nextBytes} > ${maxBytes} bytes).`,
+      );
+    }
+  }
+
+  // Validate filesystem path safety (symlinks/non-regular files) before assignment check.
+  await assertSafeWalk(resolved.rootDir, getKnowledgeFileSegments(resolved.target, file), "read", "file");
+  assertWritableResolvedTarget(resolved);
+
+  return {
+    resolved,
+    maxBytes,
+    recordJournal: file.kind === "skill" ? resolved.skillsEnabled : resolved.memoryEnabled,
+  };
+}
 
 export async function writeKnowledgeFileUi(
   paseo: PaseoApi,
@@ -1240,72 +1121,25 @@ export async function writeKnowledgeFileUi(
     text: string;
   },
 ): Promise<{ revision: string | null; journalId: string | null }> {
-  await ensureJournalRecovered();
-  const resolved = await resolveKnowledgeTarget(paseo, input.target);
-  validateKnowledgeFile(resolved.target, input.file);
-
-  const maxBytes = maxBytesForKnowledgeFile(input.file);
-  const nextBytes = Buffer.byteLength(input.text, "utf8");
-  if (nextBytes > maxBytes) {
-    throw knowledgeError(
-      "INVALID",
-      `Content exceeds maximum allowed size (${nextBytes} > ${maxBytes} bytes).`,
-    );
-  }
-
-  // Validate filesystem path safety (symlinks/non-regular files) before assignment check.
-  await assertSafeWalk(
-    resolved.rootDir,
-    getKnowledgeFileSegments(resolved.target, input.file),
-    "read",
-    "file",
+  const { resolved, maxBytes, recordJournal } = await prepareUiKnowledgeMutation(
+    paseo,
+    input.target,
+    input.file,
+    input.text,
   );
-  assertWritableResolvedTarget(resolved);
 
   return withTargetLock(resolved.targetKey, async () => {
-    const recordJournal =
-      input.file.kind === "skill"
-        ? resolved.target.scope === "shared"
-          ? true
-          : resolved.skillsEnabled
-        : resolved.memoryEnabled;
-
     if (isSkillRootFile(input.file)) {
-      const skillId = input.file.id;
-      const tree = await readSkillTreeFiles(resolved.rootDir, resolved.target, skillId);
-      const sharedState =
-        resolved.target.scope === "shared" ? await readSharedSkillsState() : null;
-      const beforeEnabled =
-        resolved.target.scope === "shared"
-          ? Boolean(sharedState?.enabled[skillId] === true)
-          : undefined;
-      const currentRevision = computeSkillRootRevision(tree, beforeEnabled);
-
-      if (input.expectedRevision !== currentRevision) {
-        throw knowledgeError(
-          "CONFLICT",
-          `Revision mismatch for skill "${skillId}": expected ${input.expectedRevision ?? "null"}, found ${currentRevision ?? "null"}.`,
-        );
-      }
+      const tree = await readSkillTreeFiles(resolved.rootDir, resolved.target, input.file.id);
+      const currentRevision = computeSkillRootRevision(tree);
+      assertRevisionMatches(input.expectedRevision, currentRevision, `skill "${input.file.id}"`);
 
       const beforeText = tree.get(SKILL_ROOT_FILENAME) ?? null;
-      if (beforeText === input.text) {
-        return { revision: currentRevision, journalId: null };
-      }
-
-      const isCreatingShared = resolved.target.scope === "shared" && beforeText === null;
-      const afterEnabled = isCreatingShared ? true : beforeEnabled;
-
-      const change: StoredJournalChange = {
-        file: input.file,
-        before: beforeText,
-        after: input.text,
-        ...(isCreatingShared ? { beforeEnabled: false, afterEnabled: true } : {}),
-      };
+      if (beforeText === input.text) return { revision: currentRevision, journalId: null };
 
       const { journalId } = await commitKnowledgeBatchLocked({
         resolved,
-        changes: [change],
+        changes: [{ file: input.file, before: beforeText, after: input.text }],
         source: "ui",
         agentId: null,
         recordJournal,
@@ -1313,12 +1147,10 @@ export async function writeKnowledgeFileUi(
 
       const updatedTree = new Map(tree);
       updatedTree.set(SKILL_ROOT_FILENAME, input.text);
-      const nextRevision = computeSkillRootRevision(updatedTree, afterEnabled);
-      return { revision: nextRevision, journalId };
+      return { revision: computeSkillRootRevision(updatedTree), journalId };
     }
 
     if (input.file.kind === "skill") {
-      // Auxiliary skill file requires SKILL.md to exist first.
       const skillMdText = await readSafeTextFile(
         resolved.rootDir,
         getKnowledgeFileSegments(resolved.target, {
@@ -1336,20 +1168,14 @@ export async function writeKnowledgeFileUi(
       }
     }
 
-    const segments = getKnowledgeFileSegments(resolved.target, input.file);
-    const beforeText = await readSafeTextFile(resolved.rootDir, segments, maxBytes);
+    const beforeText = await readSafeTextFile(
+      resolved.rootDir,
+      getKnowledgeFileSegments(resolved.target, input.file),
+      maxBytes,
+    );
     const currentRevision = beforeText === null ? null : sha256Text(beforeText);
-
-    if (input.expectedRevision !== currentRevision) {
-      throw knowledgeError(
-        "CONFLICT",
-        `Revision mismatch: expected ${input.expectedRevision ?? "null"}, found ${currentRevision ?? "null"}.`,
-      );
-    }
-
-    if (beforeText === input.text) {
-      return { revision: currentRevision, journalId: null };
-    }
+    assertRevisionMatches(input.expectedRevision, currentRevision);
+    if (beforeText === input.text) return { revision: currentRevision, journalId: null };
 
     const { journalId } = await commitKnowledgeBatchLocked({
       resolved,
@@ -1358,7 +1184,6 @@ export async function writeKnowledgeFileUi(
       agentId: null,
       recordJournal,
     });
-
     return { revision: sha256Text(input.text), journalId };
   });
 }
@@ -1371,93 +1196,37 @@ export async function deleteKnowledgeFileUi(
     expectedRevision: string | null;
   },
 ): Promise<{ revision: string | null; journalId: string | null }> {
-  await ensureJournalRecovered();
-  const resolved = await resolveKnowledgeTarget(paseo, input.target);
-  validateKnowledgeFile(resolved.target, input.file);
-  await assertSafeWalk(
-    resolved.rootDir,
-    getKnowledgeFileSegments(resolved.target, input.file),
-    "read",
-    "file",
+  const { resolved, maxBytes, recordJournal } = await prepareUiKnowledgeMutation(
+    paseo,
+    input.target,
+    input.file,
   );
-  assertWritableResolvedTarget(resolved);
 
   return withTargetLock(resolved.targetKey, async () => {
-    const recordJournal =
-      input.file.kind === "skill"
-        ? resolved.target.scope === "shared"
-          ? true
-          : resolved.skillsEnabled
-        : resolved.memoryEnabled;
-
     if (isSkillRootFile(input.file)) {
-      const skillId = input.file.id;
-      const tree = await readSkillTreeFiles(resolved.rootDir, resolved.target, skillId);
-      const sharedState =
-        resolved.target.scope === "shared" ? await readSharedSkillsState() : null;
-      const beforeEnabled =
-        resolved.target.scope === "shared"
-          ? Boolean(sharedState?.enabled[skillId] === true)
-          : undefined;
-      const currentRevision = computeSkillRootRevision(tree, beforeEnabled);
-
-      if (input.expectedRevision !== currentRevision) {
-        throw knowledgeError(
-          "CONFLICT",
-          `Revision mismatch for skill "${skillId}": expected ${input.expectedRevision ?? "null"}, found ${currentRevision ?? "null"}.`,
-        );
-      }
-
-      if (tree.size === 0) {
-        return { revision: null, journalId: null };
-      }
-
-      // Delete supporting files first and SKILL.md last.
-      const sortedPaths = Array.from(tree.keys()).sort((a, b) => {
-        if (a === SKILL_ROOT_FILENAME) return 1;
-        if (b === SKILL_ROOT_FILENAME) return -1;
-        return compareCodeUnits(a, b);
-      });
-
-      const changes: StoredJournalChange[] = sortedPaths.map((relPath) => {
-        const isRoot = relPath === SKILL_ROOT_FILENAME;
-        return {
-          file: { kind: "skill", id: skillId, path: relPath },
-          before: tree.get(relPath)!,
-          after: null,
-          ...(isRoot && beforeEnabled !== undefined ? { beforeEnabled } : {}),
-        };
-      });
+      const tree = await readSkillTreeFiles(resolved.rootDir, resolved.target, input.file.id);
+      const currentRevision = computeSkillRootRevision(tree);
+      assertRevisionMatches(input.expectedRevision, currentRevision, `skill "${input.file.id}"`);
+      if (tree.size === 0) return { revision: null, journalId: null };
 
       const { journalId } = await commitKnowledgeBatchLocked({
         resolved,
-        changes,
+        changes: buildSkillDeleteChanges(input.file.id, tree),
         source: "ui",
         agentId: null,
         recordJournal,
       });
-
       return { revision: null, journalId };
     }
 
-    const segments = getKnowledgeFileSegments(resolved.target, input.file);
     const beforeText = await readSafeTextFile(
       resolved.rootDir,
-      segments,
-      maxBytesForKnowledgeFile(input.file),
+      getKnowledgeFileSegments(resolved.target, input.file),
+      maxBytes,
     );
     const currentRevision = beforeText === null ? null : sha256Text(beforeText);
-
-    if (input.expectedRevision !== currentRevision) {
-      throw knowledgeError(
-        "CONFLICT",
-        `Revision mismatch: expected ${input.expectedRevision ?? "null"}, found ${currentRevision ?? "null"}.`,
-      );
-    }
-
-    if (beforeText === null) {
-      return { revision: null, journalId: null };
-    }
+    assertRevisionMatches(input.expectedRevision, currentRevision);
+    if (beforeText === null) return { revision: null, journalId: null };
 
     const { journalId } = await commitKnowledgeBatchLocked({
       resolved,
@@ -1466,59 +1235,6 @@ export async function deleteKnowledgeFileUi(
       agentId: null,
       recordJournal,
     });
-
     return { revision: null, journalId };
-  });
-}
-
-export async function setSharedSkillEnabledUi(input: {
-  id: string;
-  enabled: boolean;
-  expectedRevision: string;
-}): Promise<{ revision: string | null; journalId: string | null }> {
-  await ensureJournalRecovered();
-  const skillId = validateSkillId(input.id);
-  const resolved = buildBoundKnowledgeTarget({ scope: "shared" });
-
-  return withTargetLock(resolved.targetKey, async () => {
-    const tree = await readSkillTreeFiles(resolved.rootDir, resolved.target, skillId);
-    const skillMd = tree.get(SKILL_ROOT_FILENAME);
-    if (skillMd === undefined) {
-      throw knowledgeError("INVALID", `Shared skill "${skillId}" does not exist.`);
-    }
-
-    const sharedState = await readSharedSkillsState();
-    const beforeEnabled = Boolean(sharedState.enabled[skillId] === true);
-    const currentRevision = computeSkillRootRevision(tree, beforeEnabled);
-
-    if (input.expectedRevision !== currentRevision) {
-      throw knowledgeError(
-        "CONFLICT",
-        `Revision mismatch for shared skill "${skillId}": expected ${input.expectedRevision}, found ${currentRevision ?? "null"}.`,
-      );
-    }
-
-    if (beforeEnabled === input.enabled) {
-      return { revision: currentRevision, journalId: null };
-    }
-
-    const { journalId } = await commitKnowledgeBatchLocked({
-      resolved,
-      changes: [
-        {
-          file: { kind: "skill", id: skillId, path: SKILL_ROOT_FILENAME },
-          before: skillMd,
-          after: skillMd,
-          beforeEnabled,
-          afterEnabled: input.enabled,
-        },
-      ],
-      source: "ui",
-      agentId: null,
-      recordJournal: true,
-    });
-
-    const nextRevision = computeSkillRootRevision(tree, input.enabled);
-    return { revision: nextRevision, journalId };
   });
 }

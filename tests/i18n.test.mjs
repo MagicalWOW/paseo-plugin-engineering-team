@@ -1,5 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import {
+  buildSelectOptions,
+  EMPTY_SELECT_VALUE,
+  formatAgentProfileOptionLabel,
+  getErrorMessage,
+} from "../client/host-data.ts";
 import { defaultEnglishT, messages } from "../client/i18n.ts";
 import { en } from "../client/locales/en.ts";
 import { zhCN } from "../client/locales/zh-CN.ts";
@@ -28,7 +34,16 @@ import {
   slugify,
 } from "../shared/types.ts";
 import { makeEngineer } from "./helpers/mock-paseo.mjs";
-import { transpileAndLoad } from "./helpers/react-harness.mjs";
+import {
+  createBaseReactNativeStub,
+  createTestTheme,
+  findNodes,
+  hostTag,
+  isHostTag,
+  loadTeamDialog,
+  loadTeamUi,
+  transpileAndLoad,
+} from "./helpers/react-harness.mjs";
 
 const CJK_RE = /[\u4e00-\u9fff]/;
 
@@ -103,10 +118,6 @@ function createLocaleRuntime(initialLocale = "en") {
   };
 }
 
-function hostTag(name) {
-  return { __tag: name };
-}
-
 function renderStaticTree(node) {
   if (node === null || node === undefined || typeof node === "boolean") return null;
   if (typeof node === "string" || typeof node === "number") return String(node);
@@ -121,7 +132,11 @@ function renderStaticTree(node) {
         : Array.isArray(node.props.children)
           ? node.props.children.map(renderStaticTree)
           : [renderStaticTree(node.props.children)];
-    return { type: node.type.__tag ?? String(node.type), props: node.props ?? {}, children };
+    return {
+      type: isHostTag(node.type) ? node.type.name : String(node.type),
+      props: node.props ?? {},
+      children,
+    };
   }
   return node;
 }
@@ -179,19 +194,6 @@ function collectText(tree) {
   return collectTextSegments(tree).join(" ");
 }
 
-function findNodes(tree, predicate, out = []) {
-  if (!tree || typeof tree !== "object") return out;
-  if (Array.isArray(tree)) {
-    for (const item of tree) findNodes(item, predicate, out);
-    return out;
-  }
-  if (predicate(tree)) out.push(tree);
-  if (Array.isArray(tree.children)) {
-    for (const child of tree.children) findNodes(child, predicate, out);
-  }
-  return out;
-}
-
 const simpleReact = {
   Fragment: Symbol("Fragment"),
   memo: (Comp) => Comp,
@@ -212,31 +214,35 @@ const simpleJsxRuntime = {
   jsxs: (type, props) => ({ type, props: props ?? {} }),
 };
 
-const simpleRN = {
-  ActivityIndicator: hostTag("ActivityIndicator"),
-  Platform: { OS: "web", select: (o) => o.web ?? o.default ?? o.ios },
-  Pressable: hostTag("Pressable"),
-  StyleSheet: { create: (o) => o, absoluteFillObject: {} },
-  Switch: hostTag("Switch"),
-  Text: hostTag("Text"),
-  View: hostTag("View"),
-};
+const { reactNative: simpleRN } = createBaseReactNativeStub();
+const theme = createTestTheme();
 
-const theme = {
-  colors: {
-    surface0: "#111",
-    surface1: "#222",
-    surface2: "#333",
-    border: "#444",
-    foreground: "#fff",
-    foregroundMuted: "#aaa",
-    accent: "#06f",
-    accentForeground: "#fff",
-    statusWarning: "#fa0",
-    statusDanger: "#f33",
-    statusSuccess: "#2c5",
-  },
-};
+function createWorkspaceEngineerActionsStub(engineerName = "Aria Vance") {
+  return (_workspaceId, _workspaceLayout, { toast, t = defaultEnglishT } = {}) => ({
+    pendingSlug: null,
+    isStarting: false,
+    isMessagingGuild: false,
+    isBusy: false,
+    focusAgentTab() {
+      return true;
+    },
+    async handleStartEngineer() {
+      toast?.show?.(t("workspacePanel.startedToast", { name: engineerName }), { variant: "success" });
+      return true;
+    },
+    async handleMessageEngineer() {
+      toast?.show?.(t("workspacePanel.messagedToast", { name: engineerName }), { variant: "success" });
+      return true;
+    },
+    async handleSendGuildMessage(_guildSlug, _message, opts) {
+      toast?.show?.(
+        t("workspacePanel.notifiedGuildToast", { count: 2, guild: opts?.guildLabel ?? "" }),
+        { variant: "success" },
+      );
+      return true;
+    },
+  });
+}
 
 test("en and zh-CN catalogs have bidirectional key and placeholder parity, CJK translations, zero leaks, and clean fallbacks", () => {
   const enFlat = flattenResource(en);
@@ -381,13 +387,7 @@ test("index.client.tsx, real workspace-header-team.tsx, and slash commands regis
   const toasts = [];
 
   try {
-    const teamUi = transpileAndLoad("client/team-ui.tsx", {
-      react: simpleReact,
-      "react/jsx-runtime": simpleJsxRuntime,
-      "react-native": simpleRN,
-      "@getpaseo/plugin/client/ui": { Icon: hostTag("Icon"), TextInput: hostTag("TextInput") },
-      "./i18n": i18nStub,
-    });
+    const teamUi = loadTeamUi(simpleReact, simpleJsxRuntime, i18nStub);
 
     const { registerWorkspaceTeamHeaderButtons } = transpileAndLoad("client/workspace-header-team.tsx", {
       react: simpleReact,
@@ -405,15 +405,8 @@ test("index.client.tsx, real workspace-header-team.tsx, and slash commands regis
         }),
       },
       "./host-data": {
-        getErrorMessage: (e) => (e instanceof Error ? e.message : String(e)),
-        useMessageGuild: () => ({
-          isPending: false,
-          mutateAsync: async () => ({ deliveries: [{ agentId: "a1" }, { agentId: "a2" }], warnings: [] }),
-        }),
-        useStartOrMessageEngineer: () => ({
-          isPending: false,
-          mutateAsync: async () => ({ action: "started", engineerName: "Aria Vance", agentId: "a1" }),
-        }),
+        getErrorMessage,
+        useWorkspaceEngineerActions: createWorkspaceEngineerActionsStub("Aria Vance"),
         useWorkspaceTeam: () => ({
           data: {
             workspaceId: "ws_1",
@@ -422,7 +415,6 @@ test("index.client.tsx, real workspace-header-team.tsx, and slash commands regis
             assigned: [
               {
                 engineer: makeEngineer({ slug: "aria", name: "Aria Vance", guilds: ["Platform Ops"] }),
-                projectInstructions: "Check public API changes against docs/.",
                 activeInstances: [],
               },
             ],
@@ -621,30 +613,12 @@ test("all core UI surfaces and slash commands switch live across en, zh-CN, and 
   const USER_GUILD_NAME = "Platform Ops";
   const USER_PROJECT_NAME = "Field Notes";
   const USER_PROJECT_PATH = "/repos/field-notes";
-  const USER_PROJECT_INSTRUCTIONS = "Check public API changes against docs/.";
   const USER_SKILL_ID = "offline-search-checklist";
   const USER_SKILL_DESC = "Verify offline cache fallback before shipping";
 
   try {
-    const teamUi = transpileAndLoad("client/team-ui.tsx", {
-      react: simpleReact,
-      "react/jsx-runtime": simpleJsxRuntime,
-      "react-native": simpleRN,
-      "@getpaseo/plugin/client/ui": { Icon: hostTag("Icon"), TextInput: hostTag("TextInput") },
-      "./i18n": i18nStub,
-    });
-
-    const teamDialog = transpileAndLoad("client/team-dialog.tsx", {
-      react: simpleReact,
-      "react/jsx-runtime": simpleJsxRuntime,
-      "react-native": simpleRN,
-      "@getpaseo/plugin/client/ui": {
-        Icon: hostTag("Icon"),
-        Modal: hostTag("Modal"),
-        ScrollView: hostTag("ScrollView"),
-      },
-      "./i18n": i18nStub,
-    });
+    const teamUi = loadTeamUi(simpleReact, simpleJsxRuntime, i18nStub);
+    const teamDialog = loadTeamDialog(simpleReact, simpleJsxRuntime, i18nStub);
 
     // Helper: render a surface in en, zh-CN, and fr-FR; assert live switch, fallback, no untranslated English chrome leaks, and verbatim user data.
     function assertLiveSurfaceSwitch(label, renderFn, verbatimUserStrings, options = {}) {
@@ -699,6 +673,7 @@ test("all core UI surfaces and slash commands switch live across en, zh-CN, and 
       "@getpaseo/plugin/client": { useAgent: () => "ws_1" },
       "@getpaseo/plugin/client/ui": { Icon: hostTag("Icon"), useToast: () => ({ error: () => {} }) },
       "./i18n": i18nStub,
+      "./team-ui": teamUi,
     });
     const RoutingItem = createRoutingTimelineItem({ workspaceLayout: () => ({ open: () => {} }) });
     assertLiveSurfaceSwitch(
@@ -821,7 +796,6 @@ test("all core UI surfaces and slash commands switch live across en, zh-CN, and 
             assigned: [
               {
                 engineer: makeEngineer({ slug: "aria-vance", name: USER_ENGINEER_NAME, guilds: [USER_GUILD_NAME] }),
-                projectInstructions: USER_PROJECT_INSTRUCTIONS,
                 activeInstances: [],
               },
             ],
@@ -873,11 +847,12 @@ test("all core UI surfaces and slash commands switch live across en, zh-CN, and 
         Modal: hostTag("Modal"),
         ProviderIcon: hostTag("ProviderIcon"),
         ScrollView: hostTag("ScrollView"),
+        SettingsCard: hostTag("SettingsCard"),
         SettingsSection: hostTag("SettingsSection"),
         TextInput: hostTag("TextInput"),
         useToast: () => ({ show: () => {}, error: () => {} }),
       },
-      "../shared/types": { buildDuplicateEngineer: (e) => e, normalizeGuilds, slugify },
+      "../shared/types": { buildDuplicateEngineer: (e) => e, isGlobalMemoryEnabled, normalizeGuilds, slugify },
       "./dream-settings": { DreamSettingsCard: hostTag("DreamSettingsCard") },
       "./engineer-editor": { EngineerEditorModal: hostTag("EngineerEditorModal") },
       "./host-data": {
@@ -904,7 +879,7 @@ test("all core UI surfaces and slash commands switch live across en, zh-CN, and 
         useProjectsList: () => ({ data: [] }),
       },
       "./i18n": i18nStub,
-      "./knowledge-manager": { KnowledgeManager: hostTag("KnowledgeManager") },
+      "./knowledge-manager": { KnowledgeManagerDialog: hostTag("KnowledgeManagerDialog") },
       "./project-assignments": {
         ProjectAssignmentEditor: hostTag("ProjectAssignmentEditor"),
         ProjectAssignmentsList: hostTag("ProjectAssignmentsList"),
@@ -926,6 +901,21 @@ test("all core UI surfaces and slash commands switch live across en, zh-CN, and 
           },
         }),
       [USER_ENGINEER_NAME, USER_ENGINEER_HANDLE, USER_ENGINEER_GOAL, USER_GUILD_NAME],
+    );
+    assertLiveSurfaceSwitch(
+      "TeamScreen (Memory and Dreaming tab)",
+      () =>
+        renderStaticTree({
+          type: TeamScreen,
+          props: {
+            theme,
+            host: { id: "h1", label: "dev-1" },
+            layout: { compact: false, platform: "web" },
+            params: { tab: "memory" },
+            openScreen: () => {},
+          },
+        }),
+      [USER_ENGINEER_NAME, USER_ENGINEER_HANDLE],
     );
 
     // 6. EngineerEditorModal (real editor form).
@@ -952,10 +942,10 @@ test("all core UI surfaces and slash commands switch live across en, zh-CN, and 
         slugify,
       },
       "./host-data": {
-        EMPTY_SELECT_VALUE: "__none__",
-        ensureOptionPresent: (opts) => opts,
-        formatAgentProfileOptionLabel: (p) => p.name,
-        getErrorMessage: String,
+        buildSelectOptions,
+        EMPTY_SELECT_VALUE,
+        formatAgentProfileOptionLabel,
+        getErrorMessage,
         useAgentProfiles: () => ({ data: [], isLoading: false }),
         useAvailableProviders: () => ({ data: ["claude"], isLoading: false }),
         useProviderControls: () => ({ data: { controls: [] }, isLoading: false }),
@@ -1066,7 +1056,6 @@ test("all core UI surfaces and slash commands switch live across en, zh-CN, and 
               engineers: {
                 "aria-vance": {
                   default: true,
-                  instructions: USER_PROJECT_INSTRUCTIONS,
                 },
               },
             },
@@ -1129,7 +1118,7 @@ test("all core UI surfaces and slash commands switch live across en, zh-CN, and 
       "./knowledge-data": {
         formatKnowledgeFileLabel: (f) => f.id ?? f.kind ?? "memory.md",
         getErrorMessage: String,
-        knowledgeTargetSignature: () => "shared",
+        knowledgeTargetSignature: () => "global::aria-vance",
         normalizeKnowledgeTarget: (target) => target,
         useJournalEntry: () => ({ data: null, isLoading: false, error: null }),
         useJournalList: () => ({
@@ -1163,7 +1152,7 @@ test("all core UI surfaces and slash commands switch live across en, zh-CN, and 
           type: JournalView,
           props: {
             hostId: "h1",
-            target: { scope: "shared" },
+            target: { scope: "global", engineerSlug: "aria-vance" },
             theme,
             compact: false,
             active: true,
@@ -1192,7 +1181,7 @@ test("all core UI surfaces and slash commands switch live across en, zh-CN, and 
         isConflictError: () => false,
         knowledgeFileKey: (f) => `${f.kind}:${f.id ?? ""}`,
         knowledgeFilesEqual: () => false,
-        knowledgeTargetSignature: () => "shared",
+        knowledgeTargetSignature: () => "global::aria-vance",
         normalizeKnowledgeTarget: (target) => target,
         useDreamStart: () => ({ isPending: false, mutateAsync: async () => {} }),
         useKnowledgeDelete: () => ({ isPending: false, mutateAsync: async () => {} }),
@@ -1200,15 +1189,21 @@ test("all core UI surfaces and slash commands switch live across en, zh-CN, and 
           data: {
             items: [
               {
+                file: { kind: "topic", id: USER_SKILL_ID },
+                bytes: 256,
+                lines: 12,
+              },
+              {
                 file: { kind: "skill", id: USER_SKILL_ID, path: "SKILL.md" },
                 name: USER_SKILL_ID,
                 description: USER_SKILL_DESC,
                 bytes: 512,
                 lines: 18,
-                enabled: true,
                 origin: "agent",
               },
             ],
+            memoryEnabled: true,
+            skillsEnabled: true,
           },
           isLoading: false,
           error: null,
@@ -1216,7 +1211,6 @@ test("all core UI surfaces and slash commands switch live across en, zh-CN, and 
         }),
         useKnowledgeRead: () => ({ data: null, isLoading: false, error: null, refetch: () => {} }),
         useKnowledgeWrite: () => ({ isPending: false, mutateAsync: async () => {} }),
-        useSharedSkillSetEnabled: () => ({ isPending: false, mutateAsync: async () => {} }),
       },
       "./team-dialog": teamDialog,
       "./team-ui": teamUi,
@@ -1228,13 +1222,13 @@ test("all core UI surfaces and slash commands switch live across en, zh-CN, and 
           type: KnowledgeManager,
           props: {
             hostId: "h1",
-            target: { scope: "shared" },
+            target: { scope: "global", engineerSlug: "aria-vance" },
             theme,
             compact: false,
             platform: "web",
           },
         }),
-      [USER_SKILL_ID, USER_SKILL_DESC],
+      [USER_SKILL_ID],
     );
 
     // 9. DreamSettingsCard.
@@ -1250,9 +1244,9 @@ test("all core UI surfaces and slash commands switch live across en, zh-CN, and 
         useToast: () => ({ show: () => {}, error: () => {} }),
       },
       "./host-data": {
-        EMPTY_SELECT_VALUE: "__none__",
-        ensureOptionPresent: (opts) => opts,
-        formatAgentProfileOptionLabel: (p) => p.name,
+        buildSelectOptions,
+        EMPTY_SELECT_VALUE,
+        formatAgentProfileOptionLabel,
         useAgentProfiles: () => ({ data: [], isLoading: false }),
         useAvailableProviders: () => ({ data: ["claude"], isLoading: false }),
         useProviderModels: () => ({ data: [], isLoading: false }),
@@ -1296,11 +1290,9 @@ test("all core UI surfaces and slash commands switch live across en, zh-CN, and 
         useToast: () => ({ show: () => {}, error: () => {} }),
       },
       "./host-data": {
-        getErrorMessage: String,
         resolveEngineerModelSummary: () => ({ label: "Claude Sonnet", provider: "claude" }),
         useAgentProfiles: () => ({ data: [] }),
-        useMessageGuild: () => ({ isPending: false, mutateAsync: async () => ({ deliveries: [], warnings: [] }) }),
-        useStartOrMessageEngineer: () => ({ isPending: false, mutateAsync: async () => ({ agentId: "a1" }) }),
+        useWorkspaceEngineerActions: createWorkspaceEngineerActionsStub(USER_ENGINEER_NAME),
         useWorkspaceTeam: () => ({
           data: {
             workspaceId: "ws_1",
@@ -1314,7 +1306,6 @@ test("all core UI surfaces and slash commands switch live across en, zh-CN, and 
                   goal: USER_ENGINEER_GOAL,
                   guilds: [USER_GUILD_NAME],
                 }),
-                projectInstructions: USER_PROJECT_INSTRUCTIONS,
                 activeInstances: [],
               },
             ],
@@ -1344,7 +1335,7 @@ test("all core UI surfaces and slash commands switch live across en, zh-CN, and 
             openScreen: () => {},
           },
         }),
-      [USER_ENGINEER_NAME, USER_ENGINEER_HANDLE, USER_ENGINEER_GOAL, USER_GUILD_NAME, USER_PROJECT_NAME, USER_PROJECT_INSTRUCTIONS],
+      [USER_ENGINEER_NAME, USER_ENGINEER_HANDLE, USER_ENGINEER_GOAL, USER_GUILD_NAME, USER_PROJECT_NAME],
     );
 
     // 11. DiscardConfirmation dialog.
@@ -1413,7 +1404,6 @@ test("all core UI surfaces and slash commands switch live across en, zh-CN, and 
             assigned: [
               {
                 engineer: makeEngineer({ slug: "aria-vance", name: USER_ENGINEER_NAME, guilds: [USER_GUILD_NAME] }),
-                projectInstructions: USER_PROJECT_INSTRUCTIONS,
                 activeInstances: [],
               },
             ],

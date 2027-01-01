@@ -1,29 +1,52 @@
 import * as crypto from "node:crypto";
+import type * as fsSync from "node:fs";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import {
+  ENGINEER_GUILDS_LABEL_KEY,
+  ENGINEER_LABEL_KEY,
+  ENGINEER_METADATA_KEY,
+  ENGINEER_NAME_LABEL_KEY,
   ENGINEER_SLUG_REGEX,
+  EngineerAgentMetadataSchema,
   isGlobalMemoryEnabled,
   isGlobalMemoryIncluded,
   isGlobalSkillsEnabled,
   isProjectMemoryEnabled,
   isProjectSkillsEnabled,
+  slugify,
   type EngineerConfig,
   type KnowledgeFile,
   type KnowledgeItem,
   type KnowledgeTarget,
   type ProjectEngineerAssignment,
 } from "../shared/types";
-import { resolveBoundProjectPath } from "./project-binding";
-import { getEngineer, getEngineersDir, readProjectTeam } from "./storage";
+import {
+  isEnoent,
+  resolveBoundProjectPath,
+  resolveBoundWorkspace,
+  type BoundProjectTarget,
+} from "./project-binding";
+import {
+  getEngineer,
+  getEngineersDir,
+  readProjectTeam,
+  writeTextFileAtomic,
+} from "./storage";
 
 type PaseoApi = PluginHandlerContext["paseo"];
+export type PaseoAgentProfile = NonNullable<
+  Awaited<ReturnType<PaseoApi["config"]["get"]>>["config"]["agentProfiles"]
+>[number];
+
+export { isEnoent };
 
 export const DREAM_METADATA_KEY = "paseo-engineers/dream";
-export const TOPIC_ID_REGEX = /^[a-z0-9][a-z0-9_-]{0,79}$/;
-export const SKILL_ID_REGEX = /^[a-z0-9][a-z0-9_-]{0,79}$/;
+const SCOPED_ID_REGEX = /^[a-z0-9][a-z0-9_-]{0,79}$/;
+export const TOPIC_ID_REGEX = SCOPED_ID_REGEX;
+export const SKILL_ID_REGEX = SCOPED_ID_REGEX;
 export const MAX_MEMORY_FILE_BYTES = 2 * 1024 * 1024;
 export const MAX_SKILL_FILE_BYTES = 512 * 1024;
 export const ACTIVE_FILE_MAX_LINES = 200;
@@ -63,15 +86,6 @@ export function isDreamAgent(agent: {
   return value !== undefined && value !== null;
 }
 
-export function isEnoent(error: unknown): boolean {
-  return (
-    typeof error === "object" &&
-    error !== null &&
-    "code" in error &&
-    (error as { code?: unknown }).code === "ENOENT"
-  );
-}
-
 export function isEexist(error: unknown): boolean {
   return (
     typeof error === "object" &&
@@ -95,39 +109,330 @@ export function getGlobalKnowledgeRoot(): string {
 
 export function getPluginDataDir(): string {
   const override = process.env.PASEO_ENGINEERS_DATA_DIR?.trim();
-  if (override) {
-    return path.resolve(override);
-  }
+  if (override) return path.resolve(override);
   const paseoHome = process.env.PASEO_HOME?.trim() || path.join(os.homedir(), ".paseo");
   return path.join(path.resolve(paseoHome), "plugin-data", "paseo-engineers");
 }
 
+// ============================================================================
+// Canonical agent identity, caller resolution, and Paseo profile helpers
+// ============================================================================
+
+export interface ExtractedAgentEngineerMetadata {
+  engineerSlug: string;
+  engineerName?: string;
+  guilds: string[];
+  projectId?: string | null;
+  inlineContextInjected?: boolean;
+  pendingInlineContext?: boolean;
+  contextFingerprint?: string;
+}
+
+export function extractAgentEngineerMetadata(agent: {
+  labels?: Readonly<Record<string, string>> | null;
+  metadata?: Readonly<Record<string, unknown>> | null;
+}): ExtractedAgentEngineerMetadata | null {
+  const rawMeta = agent.metadata?.[ENGINEER_METADATA_KEY];
+  const parsedMeta =
+    rawMeta && typeof rawMeta === "object" && !Array.isArray(rawMeta)
+      ? EngineerAgentMetadataSchema.safeParse(rawMeta)
+      : null;
+
+  const slug =
+    (parsedMeta?.success ? slugify(parsedMeta.data.engineerSlug) : "") ||
+    (agent.labels?.[ENGINEER_LABEL_KEY] ? slugify(agent.labels[ENGINEER_LABEL_KEY]) : "");
+  if (!slug) return null;
+
+  const labelGuilds = agent.labels?.[ENGINEER_GUILDS_LABEL_KEY]
+    ? agent.labels[ENGINEER_GUILDS_LABEL_KEY].split(",")
+        .map((part) => part.trim())
+        .filter(Boolean)
+    : [];
+
+  return {
+    engineerSlug: slug,
+    engineerName:
+      (parsedMeta?.success ? parsedMeta.data.engineerName : undefined) ??
+      agent.labels?.[ENGINEER_NAME_LABEL_KEY] ??
+      undefined,
+    guilds: (parsedMeta?.success ? parsedMeta.data.guilds : undefined) ?? labelGuilds,
+    projectId: parsedMeta?.success ? parsedMeta.data.projectId : undefined,
+    inlineContextInjected: parsedMeta?.success ? parsedMeta.data.inlineContextInjected : undefined,
+    pendingInlineContext: parsedMeta?.success ? parsedMeta.data.pendingInlineContext : undefined,
+    contextFingerprint: parsedMeta?.success ? parsedMeta.data.contextFingerprint : undefined,
+  };
+}
+
+export function extractAgentEngineerSlug(agent: {
+  labels?: Readonly<Record<string, string>> | null;
+  metadata?: Readonly<Record<string, unknown>> | null;
+}): string | null {
+  return extractAgentEngineerMetadata(agent)?.engineerSlug ?? null;
+}
+
+export interface ResolvedAssignedAgent {
+  engineer: EngineerConfig;
+  assignment: ProjectEngineerAssignment;
+  bound: BoundProjectTarget;
+}
+
+async function resolveEngineerAndAssignment(
+  bound: BoundProjectTarget,
+  slug: string,
+): Promise<ResolvedAssignedAgent> {
+  const [engineer, teamRead] = await Promise.all([
+    getEngineer(slug).catch(() => null),
+    readProjectTeam(bound.projectPath, bound.projectRootPath),
+  ]);
+  if (teamRead.parseError) {
+    throw knowledgeError(
+      "UNAVAILABLE",
+      `Project team configuration is malformed: ${teamRead.parseError}`,
+    );
+  }
+  const assignment = Object.hasOwn(teamRead.config.engineers, slug)
+    ? teamRead.config.engineers[slug]
+    : undefined;
+  if (!engineer || !assignment) {
+    throw knowledgeError(
+      "UNASSIGNED",
+      `Engineer "@${slug}" is not assigned to project "${bound.projectName ?? bound.projectPath}".`,
+    );
+  }
+  return { engineer, assignment, bound };
+}
+
+/** Resolve and validate an assigned Engineer from an agentId + workspaceId (e.g. /learn, /dream). */
+export async function resolveAssignedAgentById(
+  paseo: PaseoApi,
+  workspaceId: string,
+  agentId: string,
+  backgroundDisabledMessage: string,
+): Promise<ResolvedAssignedAgent> {
+  const [boundRes, refreshed] = await Promise.all([
+    resolveBoundWorkspace(paseo, workspaceId).then(
+      (value) => ({ ok: true as const, value }),
+      (error) => ({ ok: false as const, error }),
+    ),
+    paseo.agents.ref(agentId).refresh().catch(() => null),
+  ]);
+
+  if (!boundRes.ok) {
+    throw knowledgeError(
+      "UNASSIGNED",
+      boundRes.error instanceof Error ? boundRes.error.message : String(boundRes.error),
+    );
+  }
+
+  const agent = refreshed?.agent ?? null;
+  if (!agent) {
+    throw knowledgeError("UNAVAILABLE", `Agent "${agentId}" was not found.`);
+  }
+  if (agent.archivedAt) {
+    throw knowledgeError("UNAVAILABLE", `Agent "${agentId}" is archived.`);
+  }
+  if (agent.background || isDreamAgent(agent)) {
+    throw knowledgeError("DISABLED", backgroundDisabledMessage);
+  }
+  if (!agent.workspaceId || agent.workspaceId !== workspaceId) {
+    throw knowledgeError(
+      "INVALID",
+      `Agent "${agentId}" does not belong to workspace "${workspaceId}".`,
+    );
+  }
+
+  const slug = extractAgentEngineerSlug({ labels: agent.labels, metadata: agent.metadata });
+  if (!slug) {
+    throw knowledgeError(
+      "UNASSIGNED",
+      `Agent "${agentId}" is not running as an assigned Engineer.`,
+    );
+  }
+
+  return resolveEngineerAndAssignment(boundRes.value, slug);
+}
+
+/** Resolve an assigned Engineer from an active hook or tool agent context. */
+export async function resolveAssignedAgentFromContext(
+  paseo: PaseoApi,
+  agent: {
+    id: string;
+    workspaceId: string | null;
+    background: boolean;
+    metadata: Readonly<Record<string, unknown>>;
+  },
+  backgroundDisabledMessage = "Background and dream agents are not permitted.",
+): Promise<ResolvedAssignedAgent> {
+  if (agent.background || isDreamAgent(agent)) {
+    throw knowledgeError("DISABLED", backgroundDisabledMessage);
+  }
+
+  let slug = extractAgentEngineerSlug({ metadata: agent.metadata });
+  let workspaceId = agent.workspaceId;
+
+  if (!slug || !workspaceId) {
+    const refreshed = await paseo.agents.ref(agent.id).refresh().catch(() => null);
+    if (refreshed?.agent) {
+      if (refreshed.agent.background || isDreamAgent(refreshed.agent)) {
+        throw knowledgeError("DISABLED", backgroundDisabledMessage);
+      }
+      slug =
+        slug ??
+        extractAgentEngineerSlug({
+          labels: refreshed.agent.labels,
+          metadata: refreshed.agent.metadata,
+        });
+      workspaceId = workspaceId ?? refreshed.agent.workspaceId ?? null;
+    }
+  }
+
+  if (!slug) {
+    throw knowledgeError(
+      "UNASSIGNED",
+      "Current session is not running as an Engineer assigned to this project.",
+    );
+  }
+  if (!workspaceId) {
+    throw knowledgeError(
+      "UNASSIGNED",
+      "Current session is not attached to a registered Paseo workspace.",
+    );
+  }
+
+  let bound: BoundProjectTarget;
+  try {
+    bound = await resolveBoundWorkspace(paseo, workspaceId);
+  } catch (error) {
+    throw knowledgeError(
+      "UNASSIGNED",
+      error instanceof Error ? error.message : String(error),
+    );
+  }
+
+  return resolveEngineerAndAssignment(bound, slug);
+}
+
+export function mergeProfileOptions(
+  profile: Pick<PaseoAgentProfile, "featureValues" | "options">,
+): Record<string, unknown> {
+  return {
+    ...(profile.featureValues ?? {}),
+    ...(profile.options ?? {}),
+  };
+}
+
+export async function resolveAgentProfile(
+  paseo: PaseoApi,
+  profileId: string,
+): Promise<PaseoAgentProfile | null> {
+  const trimmed = profileId.trim();
+  if (!trimmed) return null;
+  const { config } = await paseo.config.get();
+  return config.agentProfiles?.find((item) => item.id === trimmed) ?? null;
+}
+
+// ============================================================================
+// Stat-validated in-memory JSON store for plugin operational files
+// ============================================================================
+
+async function statKeyForPath(filePath: string): Promise<string | null> {
+  try {
+    const st = await fs.lstat(filePath, { bigint: true });
+    return `${st.ino}:${st.size}:${st.mtimeNs}:${st.ctimeNs}`;
+  } catch (error) {
+    if (isEnoent(error)) return "ENOENT";
+    return null;
+  }
+}
+
+export function createCachedJsonStore<T>(
+  getPath: () => string,
+  empty: () => T,
+  parse: (raw: unknown) => T,
+) {
+  let cached: { filePath: string; statKey: string; data: T } | null = null;
+
+  return {
+    invalidate(): void {
+      cached = null;
+    },
+    async read(): Promise<T> {
+      const filePath = getPath();
+      const preStatKey = await statKeyForPath(filePath);
+      if (
+        preStatKey !== null &&
+        cached &&
+        cached.filePath === filePath &&
+        cached.statKey === preStatKey
+      ) {
+        return structuredClone(cached.data);
+      }
+      if (preStatKey === "ENOENT") {
+        const data = empty();
+        cached = { filePath, statKey: preStatKey, data };
+        return structuredClone(data);
+      }
+      try {
+        const raw = await fs.readFile(filePath, "utf8");
+        const data = parse(JSON.parse(raw));
+        if (preStatKey !== null) {
+          const postStatKey = await statKeyForPath(filePath);
+          if (postStatKey !== null && postStatKey === preStatKey) {
+            cached = { filePath, statKey: postStatKey, data };
+          }
+        }
+        return structuredClone(data);
+      } catch (error) {
+        if (!isEnoent(error)) {
+          console.error(`[paseo-engineers] Failed to read "${filePath}":`, error);
+        }
+        return empty();
+      }
+    },
+    async write(data: T): Promise<void> {
+      const filePath = getPath();
+      await writeOperationalFileAtomic(filePath, `${JSON.stringify(data, null, 2)}\n`);
+      const statKey = await statKeyForPath(filePath);
+      cached =
+        statKey !== null
+          ? {
+              filePath,
+              statKey,
+              data: structuredClone(data),
+            }
+          : null;
+    },
+  };
+}
+
+// ============================================================================
+// Validation & Target Resolution
+// ============================================================================
+
 export function validateEngineerSlugStrict(slug: string): string {
   const normalized = slug.trim().toLowerCase();
-  if (!normalized || normalized === "_shared" || !ENGINEER_SLUG_REGEX.test(normalized)) {
+  if (!normalized || !ENGINEER_SLUG_REGEX.test(normalized)) {
     throw knowledgeError("INVALID", `Invalid engineer slug "${slug}".`);
   }
   return normalized;
 }
 
-export function validateTopicId(id: string): string {
-  if (typeof id !== "string" || id !== id.trim() || id === "_shared" || !TOPIC_ID_REGEX.test(id)) {
+function validateScopedId(id: string, label: string): string {
+  if (typeof id !== "string" || id !== id.trim() || !SCOPED_ID_REGEX.test(id)) {
     throw knowledgeError(
       "INVALID",
-      `Invalid topic id "${id}". Use lowercase letters, digits, hyphens, or underscores.`,
+      `Invalid ${label} id "${id}". Use lowercase letters, digits, hyphens, or underscores.`,
     );
   }
   return id;
 }
 
+export function validateTopicId(id: string): string {
+  return validateScopedId(id, "topic");
+}
+
 export function validateSkillId(id: string): string {
-  if (typeof id !== "string" || id !== id.trim() || id === "_shared" || !SKILL_ID_REGEX.test(id)) {
-    throw knowledgeError(
-      "INVALID",
-      `Invalid skill id "${id}". Use lowercase letters, digits, hyphens, or underscores.`,
-    );
-  }
-  return id;
+  return validateScopedId(id, "skill");
 }
 
 export function validateSkillRelativePath(relPath: string): string[] {
@@ -162,10 +467,7 @@ export function validateSkillRelativePath(relPath: string): string[] {
   return segments;
 }
 
-export function validateKnowledgeFile(target: KnowledgeTarget, file: KnowledgeFile): void {
-  if (target.scope === "shared" && file.kind !== "skill") {
-    throw knowledgeError("INVALID", `Shared knowledge scope only supports skill files (got "${file.kind}").`);
-  }
+export function validateKnowledgeFile(file: KnowledgeFile): void {
   if (file.kind === "topic") {
     validateTopicId(file.id);
   } else if (file.kind === "skill") {
@@ -187,11 +489,9 @@ export function maxBytesForKnowledgeFile(file: KnowledgeFile): number {
 export function knowledgeFileKey(file: KnowledgeFile): string {
   switch (file.kind) {
     case "memory":
-      return "memory";
     case "decisions":
-      return "decisions";
     case "archive":
-      return "archive";
+      return file.kind;
     case "topic":
       return `topic:${file.id}`;
     case "skill":
@@ -200,14 +500,10 @@ export function knowledgeFileKey(file: KnowledgeFile): string {
 }
 
 export function canonicalTargetKey(target: KnowledgeTarget): string {
-  switch (target.scope) {
-    case "project":
-      return `project:${path.resolve(target.projectPath)}:${validateEngineerSlugStrict(target.engineerSlug)}`;
-    case "global":
-      return `global:${validateEngineerSlugStrict(target.engineerSlug)}`;
-    case "shared":
-      return "shared";
-  }
+  const slug = validateEngineerSlugStrict(target.engineerSlug);
+  return target.scope === "project"
+    ? `project:${path.resolve(target.projectPath)}:${slug}`
+    : `global:${slug}`;
 }
 
 export function hashTargetKey(targetKey: string): string {
@@ -229,83 +525,6 @@ export interface ResolvedKnowledgeTarget {
   parseError?: string;
 }
 
-export async function resolveKnowledgeTarget(
-  paseo: PaseoApi,
-  rawTarget: KnowledgeTarget,
-): Promise<ResolvedKnowledgeTarget> {
-  if (rawTarget.scope === "shared") {
-    return {
-      target: { scope: "shared" },
-      targetKey: "shared",
-      rootDir: getGlobalKnowledgeRoot(),
-      engineer: null,
-      assignment: null,
-      assigned: true,
-      memoryEnabled: false,
-      skillsEnabled: true,
-      muteGlobalMemory: false,
-      projectRootPath: null,
-      projectName: null,
-    };
-  }
-
-  const slug = validateEngineerSlugStrict(rawTarget.engineerSlug);
-
-  if (rawTarget.scope === "global") {
-    const engineer = await getEngineer(slug).catch(() => null);
-    return {
-      target: { scope: "global", engineerSlug: slug },
-      targetKey: `global:${slug}`,
-      rootDir: getGlobalKnowledgeRoot(),
-      engineer,
-      assignment: null,
-      assigned: Boolean(engineer),
-      memoryEnabled: Boolean(engineer && isGlobalMemoryEnabled(engineer)),
-      skillsEnabled: Boolean(engineer && isGlobalSkillsEnabled(engineer)),
-      muteGlobalMemory: false,
-      projectRootPath: null,
-      projectName: null,
-    };
-  }
-
-  let bound: Awaited<ReturnType<typeof resolveBoundProjectPath>>;
-  try {
-    bound = await resolveBoundProjectPath(paseo, rawTarget.projectPath);
-  } catch (error) {
-    throw knowledgeError(
-      "INVALID",
-      error instanceof Error ? error.message : String(error),
-    );
-  }
-
-  const [engineer, teamRead] = await Promise.all([
-    getEngineer(slug).catch(() => null),
-    readProjectTeam(bound.projectPath, bound.projectRootPath),
-  ]);
-
-  const assignment = !teamRead.parseError ? (teamRead.config.engineers[slug] ?? null) : null;
-  const assigned = Boolean(engineer && assignment && !teamRead.parseError);
-
-  return {
-    target: {
-      scope: "project",
-      projectPath: bound.projectPath,
-      engineerSlug: slug,
-    },
-    targetKey: `project:${bound.projectPath}:${slug}`,
-    rootDir: bound.projectPath,
-    engineer,
-    assignment,
-    assigned,
-    memoryEnabled: Boolean(assigned && assignment && isProjectMemoryEnabled(assignment)),
-    skillsEnabled: Boolean(assigned && assignment && isProjectSkillsEnabled(assignment)),
-    muteGlobalMemory: Boolean(assignment && !isGlobalMemoryIncluded(assignment)),
-    projectRootPath: bound.projectRootPath,
-    projectName: bound.projectName,
-    ...(teamRead.parseError ? { parseError: teamRead.parseError } : {}),
-  };
-}
-
 /** Build a ResolvedKnowledgeTarget directly when the project checkout path is already bound. */
 export function buildBoundKnowledgeTarget(input: {
   scope: "project";
@@ -315,48 +534,31 @@ export function buildBoundKnowledgeTarget(input: {
   assignment: ProjectEngineerAssignment | null;
   projectRootPath?: string | null;
   projectName?: string | null;
+  parseError?: string;
 }): ResolvedKnowledgeTarget;
 export function buildBoundKnowledgeTarget(input: {
   scope: "global";
   engineerSlug: string;
   engineer: EngineerConfig | null;
 }): ResolvedKnowledgeTarget;
-export function buildBoundKnowledgeTarget(input: {
-  scope: "shared";
-}): ResolvedKnowledgeTarget;
-export function buildBoundKnowledgeTarget(input:
-  | {
-      scope: "project";
-      projectPath: string;
-      engineerSlug: string;
-      engineer: EngineerConfig | null;
-      assignment: ProjectEngineerAssignment | null;
-      projectRootPath?: string | null;
-      projectName?: string | null;
-    }
-  | {
-      scope: "global";
-      engineerSlug: string;
-      engineer: EngineerConfig | null;
-    }
-  | {
-      scope: "shared";
-    }): ResolvedKnowledgeTarget {
-  if (input.scope === "shared") {
-    return {
-      target: { scope: "shared" },
-      targetKey: "shared",
-      rootDir: getGlobalKnowledgeRoot(),
-      engineer: null,
-      assignment: null,
-      assigned: true,
-      memoryEnabled: false,
-      skillsEnabled: true,
-      muteGlobalMemory: false,
-      projectRootPath: null,
-      projectName: null,
-    };
-  }
+export function buildBoundKnowledgeTarget(
+  input:
+    | {
+        scope: "project";
+        projectPath: string;
+        engineerSlug: string;
+        engineer: EngineerConfig | null;
+        assignment: ProjectEngineerAssignment | null;
+        projectRootPath?: string | null;
+        projectName?: string | null;
+        parseError?: string;
+      }
+    | {
+        scope: "global";
+        engineerSlug: string;
+        engineer: EngineerConfig | null;
+      },
+): ResolvedKnowledgeTarget {
   const slug = validateEngineerSlugStrict(input.engineerSlug);
   if (input.scope === "global") {
     return {
@@ -374,36 +576,66 @@ export function buildBoundKnowledgeTarget(input:
     };
   }
   const canonicalPath = path.resolve(input.projectPath);
-  const assigned = Boolean(input.engineer && input.assignment);
+  const assignment = !input.parseError ? input.assignment : null;
+  const assigned = Boolean(input.engineer && assignment && !input.parseError);
   return {
-    target: {
-      scope: "project",
-      projectPath: canonicalPath,
-      engineerSlug: slug,
-    },
+    target: { scope: "project", projectPath: canonicalPath, engineerSlug: slug },
     targetKey: `project:${canonicalPath}:${slug}`,
     rootDir: canonicalPath,
     engineer: input.engineer,
-    assignment: input.assignment,
+    assignment,
     assigned,
-    memoryEnabled: Boolean(assigned && input.assignment && isProjectMemoryEnabled(input.assignment)),
-    skillsEnabled: Boolean(assigned && input.assignment && isProjectSkillsEnabled(input.assignment)),
-    muteGlobalMemory: Boolean(input.assignment && !isGlobalMemoryIncluded(input.assignment)),
+    memoryEnabled: Boolean(assigned && assignment && isProjectMemoryEnabled(assignment)),
+    skillsEnabled: Boolean(assigned && assignment && isProjectSkillsEnabled(assignment)),
+    muteGlobalMemory: Boolean(assignment && !isGlobalMemoryIncluded(assignment)),
     projectRootPath: input.projectRootPath ?? canonicalPath,
     projectName: input.projectName ?? null,
+    ...(input.parseError ? { parseError: input.parseError } : {}),
   };
+}
+
+export async function resolveKnowledgeTarget(
+  paseo: PaseoApi,
+  rawTarget: KnowledgeTarget,
+): Promise<ResolvedKnowledgeTarget> {
+  const slug = validateEngineerSlugStrict(rawTarget.engineerSlug);
+
+  if (rawTarget.scope === "global") {
+    const engineer = await getEngineer(slug).catch(() => null);
+    return buildBoundKnowledgeTarget({ scope: "global", engineerSlug: slug, engineer });
+  }
+
+  let bound: BoundProjectTarget;
+  try {
+    bound = await resolveBoundProjectPath(paseo, rawTarget.projectPath);
+  } catch (error) {
+    throw knowledgeError("INVALID", error instanceof Error ? error.message : String(error));
+  }
+
+  const [engineer, teamRead] = await Promise.all([
+    getEngineer(slug).catch(() => null),
+    readProjectTeam(bound.projectPath, bound.projectRootPath),
+  ]);
+
+  return buildBoundKnowledgeTarget({
+    scope: "project",
+    projectPath: bound.projectPath,
+    engineerSlug: slug,
+    engineer,
+    assignment:
+      !teamRead.parseError && Object.hasOwn(teamRead.config.engineers, slug)
+        ? teamRead.config.engineers[slug]
+        : null,
+    projectRootPath: bound.projectRootPath,
+    projectName: bound.projectName,
+    ...(teamRead.parseError ? { parseError: teamRead.parseError } : {}),
+  });
 }
 
 export function getKnowledgeBaseSegments(
   target: KnowledgeTarget,
   category: "memory" | "skills",
 ): string[] {
-  if (target.scope === "shared") {
-    if (category !== "skills") {
-      throw knowledgeError("INVALID", "Shared scope does not have a memory directory.");
-    }
-    return ["skills", "_shared"];
-  }
   const slug = validateEngineerSlugStrict(target.engineerSlug);
   if (target.scope === "project") {
     return category === "skills"
@@ -414,11 +646,9 @@ export function getKnowledgeBaseSegments(
 }
 
 export function getKnowledgeFileSegments(target: KnowledgeTarget, file: KnowledgeFile): string[] {
-  validateKnowledgeFile(target, file);
+  validateKnowledgeFile(file);
   if (file.kind === "skill") {
-    const base = getKnowledgeBaseSegments(target, "skills");
-    const relSegments = validateSkillRelativePath(file.path);
-    return [...base, file.id, ...relSegments];
+    return [...getKnowledgeBaseSegments(target, "skills"), file.id, ...validateSkillRelativePath(file.path)];
   }
   const base = getKnowledgeBaseSegments(target, "memory");
   switch (file.kind) {
@@ -433,9 +663,12 @@ export function getKnowledgeFileSegments(target: KnowledgeTarget, file: Knowledg
   }
 }
 
-export function getKnowledgeFilePath(rootDir: string, target: KnowledgeTarget, file: KnowledgeFile): string {
-  const segments = getKnowledgeFileSegments(target, file);
-  const fullPath = path.join(rootDir, ...segments);
+export function getKnowledgeFilePath(
+  rootDir: string,
+  target: KnowledgeTarget,
+  file: KnowledgeFile,
+): string {
+  const fullPath = path.join(rootDir, ...getKnowledgeFileSegments(target, file));
   assertContainedPath(rootDir, fullPath);
   return fullPath;
 }
@@ -446,20 +679,22 @@ export function getSkillDirSegments(target: KnowledgeTarget, skillId: string): s
 }
 
 function assertContainedPath(rootDir: string, targetPath: string): void {
-  const resolvedRoot = path.resolve(rootDir);
-  const resolvedTarget = path.resolve(targetPath);
-  const rel = path.relative(resolvedRoot, resolvedTarget);
+  const rel = path.relative(path.resolve(rootDir), path.resolve(targetPath));
   if (rel === "" || rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
     throw knowledgeError("INVALID", `Path "${targetPath}" escapes allowed root "${rootDir}".`);
   }
 }
+
+// ============================================================================
+// Safe filesystem walk & atomic I/O
+// ============================================================================
 
 export async function assertSafeWalk(
   rootDir: string,
   segments: readonly string[],
   mode: "read" | "write",
   leafKind: "file" | "dir",
-): Promise<{ exists: boolean; fullPath: string }> {
+): Promise<{ exists: boolean; fullPath: string; stat?: fsSync.Stats }> {
   const resolvedRoot = path.resolve(rootDir);
   if (segments.length === 0) {
     throw knowledgeError("INVALID", "Empty path segments.");
@@ -483,8 +718,7 @@ export async function assertSafeWalk(
   }
 
   for (let i = 0; i < segments.length - 1; i += 1) {
-    const seg = segments[i]!;
-    current = path.join(current, seg);
+    current = path.join(current, segments[i]!);
     assertContainedPath(resolvedRoot, current);
 
     try {
@@ -505,9 +739,7 @@ export async function assertSafeWalk(
         try {
           await fs.mkdir(current);
         } catch (mkdirError) {
-          if (!isEexist(mkdirError)) {
-            throw mkdirError;
-          }
+          if (!isEexist(mkdirError)) throw mkdirError;
         }
         const verified = await fs.lstat(current);
         if (verified.isSymbolicLink() || !verified.isDirectory()) {
@@ -533,13 +765,27 @@ export async function assertSafeWalk(
     if (leafKind === "dir" && !leafStat.isDirectory()) {
       throw knowledgeError("INVALID", `Expected directory at "${leafPath}".`);
     }
-    return { exists: true, fullPath: leafPath };
+    return { exists: true, fullPath: leafPath, stat: leafStat };
   } catch (error) {
-    if (isEnoent(error)) {
-      return { exists: false, fullPath: leafPath };
-    }
+    if (isEnoent(error)) return { exists: false, fullPath: leafPath };
     throw error;
   }
+}
+
+async function readCheckedTextFile(
+  fullPath: string,
+  stat: fsSync.Stats,
+  maxBytes: number,
+  label = `File "${fullPath}"`,
+): Promise<string> {
+  if (stat.size > maxBytes) {
+    throw knowledgeError("INVALID", `${label} exceeds maximum allowed size (${stat.size} > ${maxBytes} bytes).`);
+  }
+  const buf = await fs.readFile(fullPath);
+  if (buf.byteLength > maxBytes) {
+    throw knowledgeError("INVALID", `${label} exceeds maximum allowed size (${buf.byteLength} > ${maxBytes} bytes).`);
+  }
+  return buf.toString("utf8");
 }
 
 export async function readSafeTextFile(
@@ -547,28 +793,37 @@ export async function readSafeTextFile(
   segments: readonly string[],
   maxBytes: number,
 ): Promise<string | null> {
-  const { exists, fullPath } = await assertSafeWalk(rootDir, segments, "read", "file");
-  if (!exists) {
-    return null;
+  const { exists, fullPath, stat } = await assertSafeWalk(rootDir, segments, "read", "file");
+  if (!exists || !stat) return null;
+  return readCheckedTextFile(fullPath, stat, maxBytes);
+}
+
+/**
+ * Read a single leaf file directly inside a directory already verified by `assertSafeWalk`.
+ * Saves re-walking ancestor directories on sibling reads while preserving containment,
+ * symlink refusal, regular-file, and byte-size checks.
+ */
+export async function readVerifiedLeafTextFile(
+  verifiedDirPath: string,
+  filename: string,
+  maxBytes: number,
+): Promise<string | null> {
+  const fullPath = path.join(verifiedDirPath, filename);
+  assertContainedPath(verifiedDirPath, fullPath);
+  let stat: fsSync.Stats;
+  try {
+    stat = await fs.lstat(fullPath);
+  } catch (error) {
+    if (isEnoent(error)) return null;
+    throw error;
   }
-  const stat = await fs.lstat(fullPath);
-  if (stat.isSymbolicLink() || !stat.isFile()) {
-    throw knowledgeError("INVALID", `Refusing to read non-regular file "${fullPath}".`);
+  if (stat.isSymbolicLink()) {
+    throw knowledgeError("INVALID", `Refusing to access symlinked path "${fullPath}".`);
   }
-  if (stat.size > maxBytes) {
-    throw knowledgeError(
-      "INVALID",
-      `File "${fullPath}" exceeds maximum allowed size (${stat.size} > ${maxBytes} bytes).`,
-    );
+  if (!stat.isFile()) {
+    throw knowledgeError("INVALID", `Expected regular file at "${fullPath}".`);
   }
-  const buf = await fs.readFile(fullPath);
-  if (buf.byteLength > maxBytes) {
-    throw knowledgeError(
-      "INVALID",
-      `File "${fullPath}" exceeds maximum allowed size (${buf.byteLength} > ${maxBytes} bytes).`,
-    );
-  }
-  return buf.toString("utf8");
+  return readCheckedTextFile(fullPath, stat, maxBytes);
 }
 
 export async function writeSafeTextFileAtomic(
@@ -585,29 +840,20 @@ export async function writeSafeTextFileAtomic(
     );
   }
   const { fullPath } = await assertSafeWalk(rootDir, segments, "write", "file");
-  const dir = path.dirname(fullPath);
-  const tempPath = path.join(
-    dir,
-    `${TEMP_FILE_PREFIX}${process.pid}-${Date.now()}-${crypto.randomBytes(6).toString("hex")}`,
-  );
-  try {
-    await fs.writeFile(tempPath, text, { encoding: "utf8", flag: "wx" });
-    // Re-verify target is not a symlink before replacing.
-    try {
-      const existing = await fs.lstat(fullPath);
-      if (existing.isSymbolicLink() || !existing.isFile()) {
-        throw knowledgeError("INVALID", `Refusing to replace non-regular file "${fullPath}".`);
+  await writeTextFileAtomic(fullPath, text, {
+    tempPrefix: TEMP_FILE_PREFIX,
+    ensureDir: false,
+    verifyBeforeRename: async () => {
+      try {
+        const existing = await fs.lstat(fullPath);
+        if (existing.isSymbolicLink() || !existing.isFile()) {
+          throw knowledgeError("INVALID", `Refusing to replace non-regular file "${fullPath}".`);
+        }
+      } catch (error) {
+        if (!isEnoent(error)) throw error;
       }
-    } catch (error) {
-      if (!isEnoent(error)) {
-        throw error;
-      }
-    }
-    await fs.rename(tempPath, fullPath);
-  } catch (error) {
-    await fs.unlink(tempPath).catch(() => {});
-    throw error;
-  }
+    },
+  });
 }
 
 export async function deleteSafeTextFile(
@@ -616,9 +862,7 @@ export async function deleteSafeTextFile(
   pruneWithinSegments?: readonly string[],
 ): Promise<boolean> {
   const { exists, fullPath } = await assertSafeWalk(rootDir, segments, "read", "file");
-  if (!exists) {
-    return false;
-  }
+  if (!exists) return false;
   await fs.unlink(fullPath);
 
   if (pruneWithinSegments && pruneWithinSegments.length > 0) {
@@ -630,8 +874,7 @@ export async function deleteSafeTextFile(
         break;
       }
       try {
-        const entries = await fs.readdir(dir);
-        if (entries.length > 0) break;
+        if ((await fs.readdir(dir)).length > 0) break;
         await fs.rmdir(dir);
       } catch {
         break;
@@ -645,22 +888,6 @@ export async function deleteSafeTextFile(
   return true;
 }
 
-export async function pruneEmptyDirIfSafe(
-  rootDir: string,
-  segments: readonly string[],
-): Promise<void> {
-  const { exists, fullPath } = await assertSafeWalk(rootDir, segments, "read", "dir");
-  if (!exists) return;
-  try {
-    const entries = await fs.readdir(fullPath);
-    if (entries.length === 0) {
-      await fs.rmdir(fullPath);
-    }
-  } catch {
-    // Ignore non-empty or concurrent changes.
-  }
-}
-
 /**
  * Clean up any leftover temp files or empty subdirectories inside a skill directory
  * after its tracked files have been deleted. Never follows symlinks.
@@ -670,8 +897,12 @@ export async function cleanupSkillDirAfterDelete(
   target: KnowledgeTarget,
   skillId: string,
 ): Promise<void> {
-  const baseSegments = getSkillDirSegments(target, skillId);
-  const { exists, fullPath: skillRootPath } = await assertSafeWalk(rootDir, baseSegments, "read", "dir");
+  const { exists, fullPath: skillRootPath } = await assertSafeWalk(
+    rootDir,
+    getSkillDirSegments(target, skillId),
+    "read",
+    "dir",
+  );
   if (!exists) return;
 
   async function pruneDir(dirPath: string, depth: number): Promise<void> {
@@ -683,26 +914,22 @@ export async function cleanupSkillDirAfterDelete(
       return;
     }
 
-    for (const name of entries) {
-      const entryPath = path.join(dirPath, name);
-      assertContainedPath(skillRootPath, entryPath);
-      let stat: Awaited<ReturnType<typeof fs.lstat>>;
-      try {
-        stat = await fs.lstat(entryPath);
-      } catch {
-        continue;
-      }
-      if (stat.isSymbolicLink()) continue;
-      if (stat.isDirectory()) {
-        await pruneDir(entryPath, depth + 1);
-      } else if (stat.isFile() && name.startsWith(TEMP_FILE_PREFIX)) {
-        await fs.unlink(entryPath).catch(() => {});
-      }
-    }
+    await Promise.all(
+      entries.map(async (name) => {
+        const entryPath = path.join(dirPath, name);
+        assertContainedPath(skillRootPath, entryPath);
+        const stat = await fs.lstat(entryPath).catch(() => null);
+        if (!stat || stat.isSymbolicLink()) return;
+        if (stat.isDirectory()) {
+          await pruneDir(entryPath, depth + 1);
+        } else if (stat.isFile() && name.startsWith(TEMP_FILE_PREFIX)) {
+          await fs.unlink(entryPath).catch(() => {});
+        }
+      }),
+    );
 
     try {
-      const remaining = await fs.readdir(dirPath);
-      if (remaining.length === 0) {
+      if ((await fs.readdir(dirPath)).length === 0) {
         await fs.rmdir(dirPath);
       }
     } catch {
@@ -714,129 +941,7 @@ export async function cleanupSkillDirAfterDelete(
 }
 
 export async function writeOperationalFileAtomic(filePath: string, content: string): Promise<void> {
-  const dir = path.dirname(filePath);
-  await fs.mkdir(dir, { recursive: true });
-  const tempPath = path.join(
-    dir,
-    `${TEMP_FILE_PREFIX}${process.pid}-${Date.now()}-${crypto.randomBytes(6).toString("hex")}`,
-  );
-  try {
-    await fs.writeFile(tempPath, content, { encoding: "utf8", flag: "wx" });
-    await fs.rename(tempPath, filePath);
-  } catch (error) {
-    await fs.unlink(tempPath).catch(() => {});
-    throw error;
-  }
-}
-
-// ============================================================================
-// Shared skills operational state (shared-skills.json)
-// ============================================================================
-
-export interface SharedSkillsState {
-  version: 1;
-  enabled: Record<string, boolean>;
-  seededBuiltins: Record<string, boolean>;
-}
-
-export function getSharedSkillsStatePath(): string {
-  return path.join(getPluginDataDir(), "shared-skills.json");
-}
-
-export async function readSharedSkillsState(): Promise<SharedSkillsState> {
-  const filePath = getSharedSkillsStatePath();
-  let raw: string;
-  try {
-    raw = await fs.readFile(filePath, "utf8");
-  } catch (error) {
-    if (isEnoent(error)) {
-      return { version: 1, enabled: {}, seededBuiltins: {} };
-    }
-    throw knowledgeError(
-      "UNAVAILABLE",
-      `Failed to read shared skills state "${filePath}": ${error instanceof Error ? error.message : String(error)}`,
-    );
-  }
-
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch (error) {
-    throw knowledgeError(
-      "UNAVAILABLE",
-      `Corrupt shared skills state "${filePath}": ${error instanceof Error ? error.message : String(error)}`,
-    );
-  }
-
-  if (
-    !parsed ||
-    typeof parsed !== "object" ||
-    Array.isArray(parsed) ||
-    (parsed as { version?: unknown }).version !== 1
-  ) {
-    throw knowledgeError(
-      "UNAVAILABLE",
-      `Invalid shared skills state format in "${filePath}".`,
-    );
-  }
-
-  const record = parsed as Partial<SharedSkillsState>;
-  if (
-    record.enabled !== undefined &&
-    (typeof record.enabled !== "object" || record.enabled === null || Array.isArray(record.enabled))
-  ) {
-    throw knowledgeError("UNAVAILABLE", `Invalid "enabled" map in "${filePath}".`);
-  }
-  if (
-    record.seededBuiltins !== undefined &&
-    (typeof record.seededBuiltins !== "object" ||
-      record.seededBuiltins === null ||
-      Array.isArray(record.seededBuiltins))
-  ) {
-    throw knowledgeError("UNAVAILABLE", `Invalid "seededBuiltins" map in "${filePath}".`);
-  }
-
-  const enabled: Record<string, boolean> = {};
-  if (record.enabled) {
-    for (const [k, v] of Object.entries(record.enabled)) {
-      if (typeof v !== "boolean") {
-        throw knowledgeError("UNAVAILABLE", `Invalid enabled flag for "${k}" in "${filePath}".`);
-      }
-      if (SKILL_ID_REGEX.test(k)) {
-        enabled[k] = v;
-      }
-    }
-  }
-  const seededBuiltins: Record<string, boolean> = {};
-  if (record.seededBuiltins) {
-    for (const [k, v] of Object.entries(record.seededBuiltins)) {
-      if (typeof v !== "boolean") {
-        throw knowledgeError(
-          "UNAVAILABLE",
-          `Invalid seededBuiltins flag for "${k}" in "${filePath}".`,
-        );
-      }
-      seededBuiltins[k] = v;
-    }
-  }
-  return { version: 1, enabled, seededBuiltins };
-}
-
-export async function writeSharedSkillsState(state: SharedSkillsState): Promise<void> {
-  const sortedEnabled: Record<string, boolean> = {};
-  for (const key of Object.keys(state.enabled).sort(compareCodeUnits)) {
-    sortedEnabled[key] = Boolean(state.enabled[key]);
-  }
-  const sortedSeeded: Record<string, boolean> = {};
-  for (const key of Object.keys(state.seededBuiltins).sort(compareCodeUnits)) {
-    sortedSeeded[key] = Boolean(state.seededBuiltins[key]);
-  }
-  const payload: SharedSkillsState = {
-    version: 1,
-    enabled: sortedEnabled,
-    seededBuiltins: sortedSeeded,
-  };
-  await writeOperationalFileAtomic(getSharedSkillsStatePath(), `${JSON.stringify(payload, null, 2)}\n`);
+  await writeTextFileAtomic(filePath, content, { tempPrefix: TEMP_FILE_PREFIX });
 }
 
 // ============================================================================
@@ -850,27 +955,19 @@ function stripYamlInlineComment(raw: string): string {
     const ch = raw[i]!;
     if (inSingle) {
       if (ch === "'") {
-        if (raw[i + 1] === "'") {
-          i += 1;
-        } else {
-          inSingle = false;
-        }
+        if (raw[i + 1] === "'") i += 1;
+        else inSingle = false;
       }
       continue;
     }
     if (inDouble) {
-      if (ch === "\\") {
-        i += 1;
-      } else if (ch === '"') {
-        inDouble = false;
-      }
+      if (ch === "\\") i += 1;
+      else if (ch === '"') inDouble = false;
       continue;
     }
-    if (ch === "'") {
-      inSingle = true;
-    } else if (ch === '"') {
-      inDouble = true;
-    } else if (ch === "#" && (i === 0 || /\s/.test(raw[i - 1]!))) {
+    if (ch === "'") inSingle = true;
+    else if (ch === '"') inDouble = true;
+    else if (ch === "#" && (i === 0 || /\s/.test(raw[i - 1]!))) {
       return raw.slice(0, i).trimEnd();
     }
   }
@@ -880,25 +977,14 @@ function stripYamlInlineComment(raw: string): string {
 export function parseSkillFrontmatter(text: string): { name?: string; description?: string } {
   const normalized = text.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
   const lines = normalized.split("\n");
-  if (!/^---[ \t]*$/.test(lines[0] ?? "")) {
-    return {};
-  }
-  let endIdx = -1;
-  for (let i = 1; i < lines.length; i += 1) {
-    if (/^---[ \t]*$/.test(lines[i] ?? "")) {
-      endIdx = i;
-      break;
-    }
-  }
-  if (endIdx === -1) {
-    return {};
-  }
+  if (!/^---[ \t]*$/.test(lines[0] ?? "")) return {};
+  const endIdx = lines.findIndex((line, idx) => idx > 0 && /^---[ \t]*$/.test(line));
+  if (endIdx === -1) return {};
 
   let name: string | undefined;
   let description: string | undefined;
   for (let i = 1; i < endIdx; i += 1) {
-    const line = lines[i] ?? "";
-    const match = line.match(/^(name|description)\s*:\s*(.*)$/);
+    const match = (lines[i] ?? "").match(/^(name|description)\s*:\s*(.*)$/);
     if (!match) continue;
     const key = match[1];
     const withoutComment = stripYamlInlineComment(match[2] ?? "").trim();
@@ -906,7 +992,6 @@ export function parseSkillFrontmatter(text: string): { name?: string; descriptio
     let resolvedVal = "";
     const blockMatch = withoutComment.match(/^([|>])([+-])?(\d*)$/);
     if (blockMatch) {
-      const style = blockMatch[1];
       const blockLines: string[] = [];
       let baseIndent: number | null = null;
       let j = i + 1;
@@ -920,11 +1005,8 @@ export function parseSkillFrontmatter(text: string): { name?: string; descriptio
         const indentMatch = nextLine.match(/^([ \t]+)/);
         if (!indentMatch) break;
         const indentLen = indentMatch[1]!.length;
-        if (baseIndent === null) {
-          baseIndent = indentLen;
-        } else if (indentLen < baseIndent) {
-          break;
-        }
+        if (baseIndent === null) baseIndent = indentLen;
+        else if (indentLen < baseIndent) break;
         blockLines.push(nextLine.slice(baseIndent));
         j += 1;
       }
@@ -932,8 +1014,7 @@ export function parseSkillFrontmatter(text: string): { name?: string; descriptio
       while (blockLines.length > 0 && blockLines[blockLines.length - 1] === "") {
         blockLines.pop();
       }
-      if (style === ">") {
-        // Fold single newlines into spaces, keep paragraph breaks.
+      if (blockMatch[1] === ">") {
         const paragraphs: string[] = [];
         let current: string[] = [];
         for (const bl of blockLines) {
@@ -946,29 +1027,22 @@ export function parseSkillFrontmatter(text: string): { name?: string; descriptio
             current.push(bl.trim());
           }
         }
-        if (current.length > 0) {
-          paragraphs.push(current.join(" "));
-        }
+        if (current.length > 0) paragraphs.push(current.join(" "));
         resolvedVal = paragraphs.join("\n").trim();
       } else {
         resolvedVal = blockLines.join("\n").trim();
       }
     } else {
       let rawVal = withoutComment;
-      if (
-        (rawVal.startsWith('"') && rawVal.endsWith('"') && rawVal.length >= 2) ||
-        (rawVal.startsWith("'") && rawVal.endsWith("'") && rawVal.length >= 2)
-      ) {
-        if (rawVal.startsWith('"')) {
-          try {
-            const parsed = JSON.parse(rawVal);
-            if (typeof parsed === "string") rawVal = parsed;
-          } catch {
-            rawVal = rawVal.slice(1, -1);
-          }
-        } else {
-          rawVal = rawVal.slice(1, -1).replace(/''/g, "'");
+      if (rawVal.length >= 2 && rawVal.startsWith('"') && rawVal.endsWith('"')) {
+        try {
+          const parsed = JSON.parse(rawVal);
+          if (typeof parsed === "string") rawVal = parsed;
+        } catch {
+          rawVal = rawVal.slice(1, -1);
         }
+      } else if (rawVal.length >= 2 && rawVal.startsWith("'") && rawVal.endsWith("'")) {
+        rawVal = rawVal.slice(1, -1).replace(/''/g, "'");
       }
       resolvedVal = rawVal.trim();
     }
@@ -991,222 +1065,323 @@ export async function readSkillTreeFiles(
 ): Promise<Map<string, string>> {
   const baseSegments = getSkillDirSegments(target, skillId);
   const { exists, fullPath: skillRootPath } = await assertSafeWalk(rootDir, baseSegments, "read", "dir");
-  const files = new Map<string, string>();
-  if (!exists) {
-    return files;
-  }
+  if (!exists) return new Map<string, string>();
 
-  async function walk(currentSegments: string[], relPrefix: string, depth: number): Promise<void> {
+  const collected: Array<[string, string]> = [];
+
+  async function walk(dirPath: string, relPrefix: string, depth: number): Promise<void> {
     if (depth > MAX_SKILL_PATH_DEPTH) {
       throw knowledgeError("INVALID", `Skill "${skillId}" exceeds maximum directory depth.`);
     }
-    const dirPath = path.join(rootDir, ...currentSegments);
-    const entries = await fs.readdir(dirPath);
-    entries.sort(compareCodeUnits);
-
-    for (const entryName of entries) {
-      if (entryName.startsWith(TEMP_FILE_PREFIX)) continue;
-      const entryPath = path.join(dirPath, entryName);
-      assertContainedPath(skillRootPath, entryPath);
-      const stat = await fs.lstat(entryPath);
-      if (stat.isSymbolicLink()) {
-        throw knowledgeError("INVALID", `Refusing to access symlinked entry "${entryPath}" in skill "${skillId}".`);
-      }
-      const nextRel = relPrefix ? `${relPrefix}/${entryName}` : entryName;
-      if (stat.isDirectory()) {
-        try {
-          validateSkillRelativePath(nextRel);
-        } catch {
-          continue;
+    const entries = (await fs.readdir(dirPath)).filter((name) => !name.startsWith(TEMP_FILE_PREFIX));
+    await Promise.all(
+      entries.map(async (entryName) => {
+        const entryPath = path.join(dirPath, entryName);
+        assertContainedPath(skillRootPath, entryPath);
+        const stat = await fs.lstat(entryPath);
+        if (stat.isSymbolicLink()) {
+          throw knowledgeError("INVALID", `Refusing to access symlinked entry "${entryPath}" in skill "${skillId}".`);
         }
-        await walk([...currentSegments, entryName], nextRel, depth + 1);
-      } else if (stat.isFile()) {
-        try {
-          validateSkillRelativePath(nextRel);
-        } catch {
-          continue;
-        }
-        if (stat.size > MAX_SKILL_FILE_BYTES) {
-          throw knowledgeError(
-            "INVALID",
-            `Skill file "${nextRel}" in "${skillId}" exceeds max size (${MAX_SKILL_FILE_BYTES} bytes).`,
+        const nextRel = relPrefix ? `${relPrefix}/${entryName}` : entryName;
+        if (stat.isDirectory()) {
+          try {
+            validateSkillRelativePath(nextRel);
+          } catch {
+            return;
+          }
+          await walk(entryPath, nextRel, depth + 1);
+        } else if (stat.isFile()) {
+          try {
+            validateSkillRelativePath(nextRel);
+          } catch {
+            return;
+          }
+          const text = await readCheckedTextFile(
+            entryPath,
+            stat,
+            MAX_SKILL_FILE_BYTES,
+            `Skill file "${nextRel}" in "${skillId}"`,
           );
+          collected.push([nextRel, text]);
+        } else {
+          throw knowledgeError("INVALID", `Refusing to access non-regular entry "${entryPath}" in skill "${skillId}".`);
         }
-        const buf = await fs.readFile(entryPath);
-        if (buf.byteLength > MAX_SKILL_FILE_BYTES) {
-          throw knowledgeError(
-            "INVALID",
-            `Skill file "${nextRel}" in "${skillId}" exceeds max size (${MAX_SKILL_FILE_BYTES} bytes).`,
-          );
-        }
-        files.set(nextRel, buf.toString("utf8"));
-      } else {
-        throw knowledgeError("INVALID", `Refusing to access non-regular entry "${entryPath}" in skill "${skillId}".`);
-      }
-    }
+      }),
+    );
   }
 
-  await walk(baseSegments, "", 1);
-  return files;
+  await walk(skillRootPath, "", 1);
+  collected.sort((a, b) => compareCodeUnits(a[0], b[0]));
+  return new Map(collected);
 }
 
-export function computeSkillRootRevision(
-  files: ReadonlyMap<string, string>,
-  enabled?: boolean,
-): string | null {
-  if (files.size === 0) {
-    return null;
-  }
+export function computeSkillRootRevision(files: ReadonlyMap<string, string>): string | null {
+  if (files.size === 0) return null;
   const sortedPaths = Array.from(files.keys()).sort(compareCodeUnits);
-  const digestInput = {
-    enabled: enabled ?? null,
-    files: sortedPaths.map((relPath) => [relPath, sha256Text(files.get(relPath)!)]),
-  };
-  return sha256Text(JSON.stringify(digestInput));
+  return sha256Text(
+    JSON.stringify({
+      files: sortedPaths.map((relPath) => [relPath, sha256Text(files.get(relPath)!)]),
+    }),
+  );
+}
+
+/** Build ordered delete changes for a whole skill (supporting files first, SKILL.md last). */
+export function buildSkillDeleteChanges(
+  skillId: string,
+  tree: ReadonlyMap<string, string>,
+): Array<{ file: KnowledgeFile; before: string | null; after: string | null }> {
+  const sortedPaths = Array.from(tree.keys()).sort((a, b) => {
+    if (a === SKILL_ROOT_FILENAME) return 1;
+    if (b === SKILL_ROOT_FILENAME) return -1;
+    return compareCodeUnits(a, b);
+  });
+  return sortedPaths.map((relPath) => ({
+    file: { kind: "skill", id: skillId, path: relPath },
+    before: tree.get(relPath)!,
+    after: null,
+  }));
+}
+
+async function listValidatedEntriesInDir(
+  dirPath: string,
+  expectKind: "dir" | "file",
+  label: string,
+  extractId: (name: string) => string | null,
+): Promise<string[]> {
+  const names = (await fs.readdir(dirPath)).sort(compareCodeUnits);
+  const candidates: Array<{ name: string; id: string }> = [];
+  for (const name of names) {
+    const id = extractId(name);
+    if (id !== null) candidates.push({ name, id });
+  }
+  const checked = await Promise.all(
+    candidates.map(async ({ name, id }) => {
+      const entryPath = path.join(dirPath, name);
+      const stat = await fs.lstat(entryPath);
+      if (stat.isSymbolicLink()) {
+        throw knowledgeError("INVALID", `Refusing to access symlinked ${label} "${entryPath}".`);
+      }
+      const matches = expectKind === "dir" ? stat.isDirectory() : stat.isFile();
+      return matches ? id : null;
+    }),
+  );
+  return checked.filter((id): id is string => id !== null);
 }
 
 export async function listSkillIdsInScope(
   rootDir: string,
   target: KnowledgeTarget,
 ): Promise<string[]> {
-  const baseSegments = getKnowledgeBaseSegments(target, "skills");
-  const { exists, fullPath } = await assertSafeWalk(rootDir, baseSegments, "read", "dir");
-  if (!exists) {
-    return [];
-  }
-  const entries = await fs.readdir(fullPath);
-  const ids: string[] = [];
-  for (const name of entries.sort(compareCodeUnits)) {
-    if (name.startsWith(".") || name === "_shared") continue;
-    if (!SKILL_ID_REGEX.test(name)) continue;
-    const entryPath = path.join(fullPath, name);
-    const stat = await fs.lstat(entryPath);
-    if (stat.isSymbolicLink()) {
-      throw knowledgeError("INVALID", `Refusing to access symlinked skill directory "${entryPath}".`);
-    }
-    if (stat.isDirectory()) {
-      ids.push(name);
-    }
-  }
-  return ids;
+  const { exists, fullPath } = await assertSafeWalk(
+    rootDir,
+    getKnowledgeBaseSegments(target, "skills"),
+    "read",
+    "dir",
+  );
+  if (!exists) return [];
+  return listValidatedEntriesInDir(fullPath, "dir", "skill directory", (name) =>
+    !name.startsWith(".") && SCOPED_ID_REGEX.test(name) ? name : null,
+  );
 }
 
 export async function listTopicIdsInScope(
   rootDir: string,
   target: KnowledgeTarget,
 ): Promise<string[]> {
-  if (target.scope === "shared") return [];
-  const topicsSegments = [...getKnowledgeBaseSegments(target, "memory"), "memory"];
-  const { exists, fullPath } = await assertSafeWalk(rootDir, topicsSegments, "read", "dir");
-  if (!exists) {
+  const { exists, fullPath } = await assertSafeWalk(
+    rootDir,
+    [...getKnowledgeBaseSegments(target, "memory"), "memory"],
+    "read",
+    "dir",
+  );
+  if (!exists) return [];
+  return listValidatedEntriesInDir(fullPath, "file", "topic file", (name) => {
+    if (!name.endsWith(".md") || name.startsWith(".")) return null;
+    const stem = name.slice(0, -3);
+    return SCOPED_ID_REGEX.test(stem) ? stem : null;
+  });
+}
+
+export interface LoadedSkillEntry {
+  id: string;
+  name: string;
+  description: string;
+  skillMdPath: string;
+  rootRevision: string;
+  files: string[];
+}
+
+/** Load and parse all valid skills in a scope in parallel, preserving deterministic sorted order. */
+export async function loadSkillsInScope(
+  rootDir: string,
+  target: KnowledgeTarget,
+  options?: { skipErrors?: boolean; logLabel?: string },
+): Promise<LoadedSkillEntry[]> {
+  let ids: string[];
+  try {
+    ids = await listSkillIdsInScope(rootDir, target);
+  } catch (error) {
+    if (!options?.skipErrors) throw error;
+    console.error(`[paseo-engineers] Failed to list ${options.logLabel ?? target.scope} skills:`, error);
     return [];
   }
-  const entries = await fs.readdir(fullPath);
-  const ids: string[] = [];
-  for (const name of entries.sort(compareCodeUnits)) {
-    if (!name.endsWith(".md") || name.startsWith(".")) continue;
-    const stem = name.slice(0, -3);
-    if (!TOPIC_ID_REGEX.test(stem) || stem === "_shared") continue;
-    const entryPath = path.join(fullPath, name);
-    const stat = await fs.lstat(entryPath);
-    if (stat.isSymbolicLink()) {
-      throw knowledgeError("INVALID", `Refusing to access symlinked topic file "${entryPath}".`);
-    }
-    if (stat.isFile()) {
-      ids.push(stem);
-    }
+
+  const loaded = await Promise.all(
+    ids.map(async (id): Promise<LoadedSkillEntry | null> => {
+      try {
+        const tree = await readSkillTreeFiles(rootDir, target, id);
+        const skillMd = tree.get(SKILL_ROOT_FILENAME);
+        if (skillMd === undefined) return null;
+        const rootRevision = computeSkillRootRevision(tree);
+        if (!rootRevision) return null;
+        const fm = parseSkillFrontmatter(skillMd);
+        return {
+          id,
+          name: fm.name || id,
+          description: fm.description || "",
+          skillMdPath: getKnowledgeFilePath(rootDir, target, {
+            kind: "skill",
+            id,
+            path: SKILL_ROOT_FILENAME,
+          }),
+          rootRevision,
+          files: Array.from(tree.keys()).sort(compareCodeUnits),
+        };
+      } catch (error) {
+        if (!options?.skipErrors) throw error;
+        console.error(
+          `[paseo-engineers] Skipping unreadable ${options.logLabel ?? target.scope} skill "${id}":`,
+          error,
+        );
+        return null;
+      }
+    }),
+  );
+
+  return loaded.filter((item): item is LoadedSkillEntry => item !== null);
+}
+
+/** Read core memory files (`memory.md`, `decisions.md`, optional `decisions-archive.md` & topic IDs) with a single ancestor walk and parallel leaf reads. */
+export async function readMemoryCoreFiles(
+  rootDir: string,
+  target: KnowledgeTarget,
+  options?: { includeArchive?: boolean; includeTopics?: boolean },
+): Promise<{
+  memory: string | null;
+  decisions: string | null;
+  archive: string | null;
+  topicIds: string[];
+}> {
+  const baseWalk = await assertSafeWalk(
+    rootDir,
+    getKnowledgeBaseSegments(target, "memory"),
+    "read",
+    "dir",
+  );
+  if (!baseWalk.exists) {
+    return { memory: null, decisions: null, archive: null, topicIds: [] };
   }
-  return ids;
+
+  const [memory, decisions, archive, topicIds] = await Promise.all([
+    readVerifiedLeafTextFile(baseWalk.fullPath, "memory.md", MAX_MEMORY_FILE_BYTES),
+    readVerifiedLeafTextFile(baseWalk.fullPath, "decisions.md", MAX_MEMORY_FILE_BYTES),
+    options?.includeArchive
+      ? readVerifiedLeafTextFile(baseWalk.fullPath, "decisions-archive.md", MAX_MEMORY_FILE_BYTES)
+      : Promise.resolve(null),
+    options?.includeTopics
+      ? (async () => {
+          const topicsPath = path.join(baseWalk.fullPath, "memory");
+          assertContainedPath(baseWalk.fullPath, topicsPath);
+          try {
+            const st = await fs.lstat(topicsPath);
+            if (st.isSymbolicLink()) {
+              throw knowledgeError("INVALID", `Refusing to access symlinked path "${topicsPath}".`);
+            }
+            if (!st.isDirectory()) {
+              throw knowledgeError("INVALID", `Expected directory at "${topicsPath}".`);
+            }
+          } catch (error) {
+            if (isEnoent(error)) return [];
+            throw error;
+          }
+          return listValidatedEntriesInDir(topicsPath, "file", "topic file", (name) => {
+            if (!name.endsWith(".md") || name.startsWith(".")) return null;
+            const stem = name.slice(0, -3);
+            return SCOPED_ID_REGEX.test(stem) ? stem : null;
+          });
+        })()
+      : Promise.resolve([]),
+  ]);
+
+  return { memory, decisions, archive, topicIds };
 }
 
 export async function readKnowledgeFileWithRevision(
   resolved: ResolvedKnowledgeTarget,
   file: KnowledgeFile,
-  sharedState?: SharedSkillsState,
-): Promise<{ text: string | null; revision: string | null; enabled?: boolean }> {
-  validateKnowledgeFile(resolved.target, file);
+): Promise<{ text: string | null; revision: string | null }> {
+  validateKnowledgeFile(file);
 
   if (isSkillRootFile(file)) {
     const tree = await readSkillTreeFiles(resolved.rootDir, resolved.target, file.id);
     const text = tree.get(SKILL_ROOT_FILENAME) ?? null;
-    const enabled =
-      resolved.target.scope === "shared"
-        ? Boolean((sharedState ?? (await readSharedSkillsState())).enabled[file.id] === true)
-        : undefined;
-    const revision = computeSkillRootRevision(tree, enabled);
-    if (text === null && revision === null) {
-      return { text: null, revision: null, ...(enabled !== undefined ? { enabled } : {}) };
-    }
-    return {
-      text,
-      revision,
-      ...(enabled !== undefined ? { enabled } : {}),
-    };
+    const revision = computeSkillRootRevision(tree);
+    return { text, revision };
   }
 
-  const segments = getKnowledgeFileSegments(resolved.target, file);
-  const text = await readSafeTextFile(resolved.rootDir, segments, maxBytesForKnowledgeFile(file));
-  if (text === null) {
-    return { text: null, revision: null };
-  }
-  return {
-    text,
-    revision: sha256Text(text),
-  };
+  const text = await readSafeTextFile(
+    resolved.rootDir,
+    getKnowledgeFileSegments(resolved.target, file),
+    maxBytesForKnowledgeFile(file),
+  );
+  return text === null ? { text: null, revision: null } : { text, revision: sha256Text(text) };
 }
 
 export async function listKnowledgeItemsForTarget(
   resolved: ResolvedKnowledgeTarget,
 ): Promise<KnowledgeItem[]> {
+  const [core, skillIds] = await Promise.all([
+    readMemoryCoreFiles(resolved.rootDir, resolved.target, {
+      includeArchive: true,
+      includeTopics: true,
+    }),
+    listSkillIdsInScope(resolved.rootDir, resolved.target),
+  ]);
+
+  const topicsDir = path.join(
+    resolved.rootDir,
+    ...getKnowledgeBaseSegments(resolved.target, "memory"),
+    "memory",
+  );
+
+  const [topicTexts, skillTrees] = await Promise.all([
+    Promise.all(
+      core.topicIds.map((id) =>
+        readVerifiedLeafTextFile(topicsDir, `${id}.md`, MAX_MEMORY_FILE_BYTES),
+      ),
+    ),
+    Promise.all(skillIds.map((id) => readSkillTreeFiles(resolved.rootDir, resolved.target, id))),
+  ]);
+
   const items: KnowledgeItem[] = [];
+  const pushTextItem = (file: KnowledgeFile, text: string | null) => {
+    if (text === null) return;
+    items.push({ file, revision: sha256Text(text), bytes: Buffer.byteLength(text, "utf8") });
+  };
 
-  if (resolved.target.scope !== "shared") {
-    for (const kind of ["memory", "decisions", "archive"] as const) {
-      const file: KnowledgeFile = { kind };
-      const text = await readSafeTextFile(
-        resolved.rootDir,
-        getKnowledgeFileSegments(resolved.target, file),
-        MAX_MEMORY_FILE_BYTES,
-      );
-      if (text !== null) {
-        items.push({
-          file,
-          revision: sha256Text(text),
-          bytes: Buffer.byteLength(text, "utf8"),
-        });
-      }
-    }
+  pushTextItem({ kind: "memory" }, core.memory);
+  pushTextItem({ kind: "decisions" }, core.decisions);
+  pushTextItem({ kind: "archive" }, core.archive);
 
-    const topicIds = await listTopicIdsInScope(resolved.rootDir, resolved.target);
-    for (const id of topicIds) {
-      const file: KnowledgeFile = { kind: "topic", id };
-      const text = await readSafeTextFile(
-        resolved.rootDir,
-        getKnowledgeFileSegments(resolved.target, file),
-        MAX_MEMORY_FILE_BYTES,
-      );
-      if (text !== null) {
-        items.push({
-          file,
-          revision: sha256Text(text),
-          bytes: Buffer.byteLength(text, "utf8"),
-        });
-      }
-    }
+  for (let i = 0; i < core.topicIds.length; i += 1) {
+    pushTextItem({ kind: "topic", id: core.topicIds[i]! }, topicTexts[i] ?? null);
   }
 
-  const sharedState =
-    resolved.target.scope === "shared" ? await readSharedSkillsState() : null;
-  const skillIds = await listSkillIdsInScope(resolved.rootDir, resolved.target);
-
-  for (const id of skillIds) {
-    const tree = await readSkillTreeFiles(resolved.rootDir, resolved.target, id);
+  for (let i = 0; i < skillIds.length; i += 1) {
+    const id = skillIds[i]!;
+    const tree = skillTrees[i]!;
     if (tree.size === 0) continue;
-    const enabled =
-      resolved.target.scope === "shared"
-        ? Boolean(sharedState?.enabled[id] === true)
-        : undefined;
-    const rootRevision = computeSkillRootRevision(tree, enabled);
+    const rootRevision = computeSkillRootRevision(tree);
     const skillMd = tree.get(SKILL_ROOT_FILENAME);
 
     if (skillMd !== undefined && rootRevision !== null) {
@@ -1215,14 +1390,12 @@ export async function listKnowledgeItemsForTarget(
         file: { kind: "skill", id, path: SKILL_ROOT_FILENAME },
         revision: rootRevision,
         bytes: Buffer.byteLength(skillMd, "utf8"),
-        ...(enabled !== undefined ? { enabled } : {}),
         ...(fm.description ? { description: fm.description } : {}),
       });
     }
 
-    for (const relPath of Array.from(tree.keys()).sort(compareCodeUnits)) {
+    for (const [relPath, content] of tree.entries()) {
       if (relPath === SKILL_ROOT_FILENAME) continue;
-      const content = tree.get(relPath)!;
       items.push({
         file: { kind: "skill", id, path: relPath },
         revision: sha256Text(content),
@@ -1245,12 +1418,16 @@ export interface ActiveFileMetrics {
 }
 
 export function measureActiveFile(text: string): ActiveFileMetrics {
-  const bytes = Buffer.byteLength(text, "utf8");
   if (text.length === 0) {
     return { lines: 0, bytes: 0, exceedsLimit: false };
   }
-  const rawParts = text.split("\n");
-  const lines = text.endsWith("\n") ? rawParts.length - 1 : rawParts.length;
+  const bytes = Buffer.byteLength(text, "utf8");
+  let newlines = 0;
+  let idx = -1;
+  while ((idx = text.indexOf("\n", idx + 1)) !== -1) {
+    newlines += 1;
+  }
+  const lines = text.charCodeAt(text.length - 1) === 10 ? newlines : newlines + 1;
   return {
     lines,
     bytes,
@@ -1268,51 +1445,35 @@ export interface TruncatedActiveFile {
 }
 
 export function truncateActiveFileForPrompt(text: string): TruncatedActiveFile {
-  const totalBytes = Buffer.byteLength(text, "utf8");
-  if (text.length === 0) {
-    return {
-      text: "",
-      truncated: false,
-      totalLines: 0,
-      totalBytes: 0,
-      includedLines: 0,
-      includedBytes: 0,
-    };
-  }
-  const hadTrailingNewline = text.endsWith("\n");
-  const rawParts = text.split("\n");
-  const logicalLines = hadTrailingNewline ? rawParts.slice(0, -1) : rawParts;
-  const totalLines = logicalLines.length;
-
-  if (totalLines <= ACTIVE_FILE_MAX_LINES && totalBytes <= ACTIVE_FILE_MAX_BYTES) {
+  const metrics = measureActiveFile(text);
+  if (!metrics.exceedsLimit) {
     return {
       text,
       truncated: false,
-      totalLines,
-      totalBytes,
-      includedLines: totalLines,
-      includedBytes: totalBytes,
+      totalLines: metrics.lines,
+      totalBytes: metrics.bytes,
+      includedLines: metrics.lines,
+      includedBytes: metrics.bytes,
     };
   }
 
+  const rawParts = text.split("\n");
+  const logicalLines = text.endsWith("\n") ? rawParts.slice(0, -1) : rawParts;
   const kept: string[] = [];
   let usedBytes = 0;
   for (let i = 0; i < logicalLines.length && kept.length < ACTIVE_FILE_MAX_LINES; i += 1) {
     const line = logicalLines[i]!;
     const lineBytes = Buffer.byteLength(line, "utf8");
     const sepBytes = kept.length > 0 ? 1 : 0;
-    if (usedBytes + sepBytes + lineBytes > ACTIVE_FILE_MAX_BYTES) {
-      break;
-    }
+    if (usedBytes + sepBytes + lineBytes > ACTIVE_FILE_MAX_BYTES) break;
     kept.push(line);
     usedBytes += sepBytes + lineBytes;
   }
 
   if (kept.length === 0 && logicalLines.length > 0) {
-    // First line alone exceeds the byte budget: emit a UTF-8-safe byte prefix so content is never silently blanked.
+    // First line alone exceeds byte budget: emit a UTF-8-safe byte prefix so content is never silently blanked.
     const lineBuf = Buffer.from(logicalLines[0]!, "utf8");
     let end = Math.min(ACTIVE_FILE_MAX_BYTES, lineBuf.length);
-    // Walk back past any incomplete trailing UTF-8 continuation bytes.
     while (end > 0 && end < lineBuf.length && (lineBuf[end]! & 0xc0) === 0x80) {
       end -= 1;
     }
@@ -1320,8 +1481,8 @@ export function truncateActiveFileForPrompt(text: string): TruncatedActiveFile {
     return {
       text: sliced,
       truncated: true,
-      totalLines,
-      totalBytes,
+      totalLines: metrics.lines,
+      totalBytes: metrics.bytes,
       includedLines: 1,
       includedBytes: Buffer.byteLength(sliced, "utf8"),
     };
@@ -1330,8 +1491,8 @@ export function truncateActiveFileForPrompt(text: string): TruncatedActiveFile {
   return {
     text: kept.join("\n"),
     truncated: true,
-    totalLines,
-    totalBytes,
+    totalLines: metrics.lines,
+    totalBytes: metrics.bytes,
     includedLines: kept.length,
     includedBytes: usedBytes,
   };

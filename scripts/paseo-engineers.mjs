@@ -17,15 +17,12 @@ import {
 import { RESERVED_SLASH_COMMANDS, toSlashCommandName } from "../shared/slash-commands.mjs";
 
 export {
-  ENGINEER_SLUG_REGEX,
   RESERVED_SLASH_COMMANDS,
-  normalizeGuilds,
   parseEngineerMarkdown,
   serializeEngineerMarkdown,
-  slugify,
 };
 
-export class CliError extends Error {
+class CliError extends Error {
   constructor(message, exitCode = 1) {
     super(message);
     this.name = "CliError";
@@ -60,14 +57,14 @@ const CUSTOM_MODEL_FLAGS = [
 ];
 
 const GLOBAL_KNOWLEDGE_FLAGS = [
-  ["global-memory", "no-global-memory", "globalMemoryEnabled"],
-  ["global-skills", "no-global-skills", "globalSkillsEnabled"],
+  ["global-memory", "no-global-memory", "globalMemoryEnabled", "global engineer memory"],
+  ["global-skills", "no-global-skills", "globalSkillsEnabled", "global engineer skills"],
 ];
 
 const PROJECT_KNOWLEDGE_FLAGS = [
-  ["project-memory", "no-project-memory", "projectMemoryEnabled"],
-  ["mute-global-memory", "no-mute-global-memory", "muteGlobalMemory"],
-  ["project-skills", "no-project-skills", "projectSkillsEnabled"],
+  ["project-memory", "no-project-memory", "projectMemoryEnabled", "Enable", "Disable", "project-scoped engineer memory", "on"],
+  ["mute-global-memory", "no-mute-global-memory", "muteGlobalMemory", "Mute", "Unmute", "global memory in this project", "unmuted"],
+  ["project-skills", "no-project-skills", "projectSkillsEnabled", "Enable", "Disable", "project-scoped engineer skills", "on"],
 ];
 
 const PROJECT_KNOWLEDGE_KEYS = PROJECT_KNOWLEDGE_FLAGS.map(([, , key]) => key);
@@ -186,7 +183,7 @@ export function getEngineersDir(env = process.env) {
 }
 
 /** Validate an engineer slug and return it, or throw CliError. */
-export function validateSlug(slug, label = "slug") {
+function validateSlug(slug, label = "slug") {
   const value = String(slug ?? "").trim();
   if (!value || !ENGINEER_SLUG_REGEX.test(value)) {
     throw new CliError(
@@ -196,10 +193,7 @@ export function validateSlug(slug, label = "slug") {
   return value;
 }
 
-/** Validate providerOptions map values (string | number | boolean | null). */
-export function validateProviderOptions(input) {
-  return asCliError(() => validateCanonicalProviderOptions(input));
-}
+const validateProviderOptions = (input) => asCliError(() => validateCanonicalProviderOptions(input));
 
 function parseCliOptionValue(rawVal) {
   const trimmed = String(rawVal ?? "").trim();
@@ -225,7 +219,7 @@ function parseCliOptionValue(rawVal) {
 }
 
 /** Parse a `--set-option key=value` string into `[key, typedValue]`. */
-export function parseOptionAssignment(raw) {
+function parseOptionAssignment(raw) {
   const str = String(raw);
   const eqIndex = str.indexOf("=");
   if (eqIndex <= 0) throw new CliError(`Invalid --set-option value "${raw}". Expected key=value.`);
@@ -268,7 +262,7 @@ function assertSafeProjectTeamLocationSync(projectPath) {
 }
 
 /** Write a file atomically via temp file + rename in the same directory. */
-export function atomicWriteFile(filePath, content, label = "file") {
+function atomicWriteFile(filePath, content, label = "file") {
   const dir = path.dirname(filePath);
   fs.mkdirSync(dir, { recursive: true });
   assertSafeRegularFileSync(filePath, label);
@@ -286,9 +280,8 @@ export function atomicWriteFile(filePath, content, label = "file") {
   }
 }
 
-export function getEngineerFilePath(slug, engineersDir = getEngineersDir()) {
-  return path.join(engineersDir, `${validateSlug(slug)}.md`);
-}
+const getEngineerFilePath = (slug, engineersDir = getEngineersDir()) =>
+  path.join(engineersDir, `${validateSlug(slug)}.md`);
 
 function listEngineerFiles(engineersDir) {
   let entries;
@@ -308,7 +301,7 @@ function listEngineerFiles(engineersDir) {
   return files;
 }
 
-export function loadAllEngineers(engineersDir = getEngineersDir(), options = {}) {
+function loadAllEngineers(engineersDir = getEngineersDir(), options = {}) {
   const stderr = options.stderr ?? process.stderr;
   const engineers = [];
   for (const { slug, filePath } of listEngineerFiles(engineersDir)) {
@@ -321,14 +314,14 @@ export function loadAllEngineers(engineersDir = getEngineersDir(), options = {})
   return engineers.sort((a, b) => a.slug.localeCompare(b.slug));
 }
 
-export function loadEngineer(slug, engineersDir = getEngineersDir()) {
+function loadEngineer(slug, engineersDir = getEngineersDir()) {
   const validSlug = validateSlug(slug);
   const filePath = path.join(engineersDir, `${validSlug}.md`);
   if (!assertSafeRegularFileSync(filePath, "engineer file")) return null;
   return parseEngineerMarkdown(fs.readFileSync(filePath, "utf8"), validSlug);
 }
 
-export function saveEngineer(engineer, engineersDir = getEngineersDir()) {
+function saveEngineer(engineer, engineersDir = getEngineersDir()) {
   const filePath = getEngineerFilePath(engineer.slug, engineersDir);
   atomicWriteFile(filePath, asCliError(() => serializeEngineerMarkdown(engineer)), "engineer file");
   return filePath;
@@ -361,15 +354,13 @@ function loadProjectTeamState(projectPath) {
   }
 }
 
-export const loadProjectTeam = (projectPath) => loadProjectTeamState(projectPath).team;
-
-export function saveProjectTeam(projectPath, teamConfig) {
+function saveProjectTeam(projectPath, teamConfig) {
   const { teamFile } = assertSafeProjectTeamLocationSync(projectPath);
   atomicWriteFile(teamFile, asCliError(() => serializeProjectTeam(teamConfig)), ".paseo/engineers.json");
   return teamFile;
 }
 
-export function aggregateGuilds(engineers) {
+function aggregateGuilds(engineers) {
   const map = new Map();
   for (const eng of engineers) {
     for (const guildName of eng.guilds) {
@@ -392,7 +383,7 @@ function compileOptions(rows) {
   const booleans = new Set(["help", "json"]);
   const values = new Set();
   const multi = new Set();
-  const aliases = { "-h": "--help" };
+  const aliases = new Map([["-h", "--help"]]);
   for (const [flagCol, desc, isMulti] of rows) {
     const match = flagCol.match(/^(--[a-z][a-z0-9-]*)(?:\s+<[^>]+>)?$/);
     if (!match) continue;
@@ -401,7 +392,7 @@ function compileOptions(rows) {
     else if (flagCol.includes("<")) values.add(name);
     else booleans.add(name);
     const aliasMatch = desc.match(/alias:\s*(--[a-z][a-z0-9-]*)/);
-    if (aliasMatch) aliases[aliasMatch[1]] = match[1];
+    if (aliasMatch) aliases.set(aliasMatch[1], match[1]);
   }
   return { booleans, values, multi, aliases };
 }
@@ -416,7 +407,7 @@ function parseArgv(argv, { booleans, values: valueFlags, multi, aliases }) {
       positionals.push(...argv.slice(i + 1));
       break;
     }
-    token = aliases[token] ?? token;
+    token = aliases.get(token) ?? token;
     if (!token.startsWith("--")) {
       if (token.startsWith("-") && token !== "-") throw new CliError(`Unknown option: ${token}.`);
       positionals.push(token);
@@ -425,7 +416,8 @@ function parseArgv(argv, { booleans, values: valueFlags, multi, aliases }) {
     const eqIdx = token.indexOf("=");
     let name = eqIdx === -1 ? token.slice(2) : token.slice(2, eqIdx);
     const inlineValue = eqIdx === -1 ? undefined : token.slice(eqIdx + 1);
-    if (aliases[`--${name}`]) name = aliases[`--${name}`].slice(2);
+    const aliased = aliases.get(`--${name}`);
+    if (aliased) name = aliased.slice(2);
 
     if (booleans.has(name)) {
       if (inlineValue !== undefined) throw new CliError(`Option --${name} does not accept a value.`);
@@ -727,10 +719,10 @@ function mutationOptions(mode) {
     ],
     ["--set-option <key=value>", "Set a single provider option (repeatable; custom mode only)", true],
     ...(isCreate ? [] : [["--unset-option <key>", "Remove a provider option key (repeatable; custom mode only)", true]]),
-    ["--global-memory", `Enable global engineer memory${knowledgeSuffix || " (default: on)"}`],
-    ["--no-global-memory", `Disable global engineer memory${knowledgeSuffix}`],
-    ["--global-skills", `Enable global engineer skills${knowledgeSuffix || " (default: on)"}`],
-    ["--no-global-skills", `Disable global engineer skills${knowledgeSuffix}`],
+    ...GLOBAL_KNOWLEDGE_FLAGS.flatMap(([pos, neg, , label]) => [
+      [`--${pos}`, `Enable ${label}${knowledgeSuffix || " (default: on)"}`],
+      [`--${neg}`, `Disable ${label}${knowledgeSuffix}`],
+    ]),
   ];
 }
 
@@ -1109,7 +1101,7 @@ const PROJECT_COMMANDS = {
   list: defineCommand({
     usage: "paseo-engineers project list [--project <path>] [--json]",
     summary:
-      "List engineers assigned to a project, whether each exists globally, and their project instructions.",
+      "List engineers assigned to a project and whether each exists globally.",
     project: true,
     jsonDesc: "Output JSON object",
     colWidth: 26,
@@ -1132,7 +1124,6 @@ const PROJECT_COMMANDS = {
             name: globalEng?.name ?? null,
             guilds: globalEng?.guilds ?? [],
             default: Boolean(assignment.default),
-            instructions: assignment.instructions,
             ...pickDefined(assignment, PROJECT_KNOWLEDGE_KEYS),
           };
         });
@@ -1142,23 +1133,13 @@ const PROJECT_COMMANDS = {
         entries.length === 0
           ? "No engineers assigned.\n"
           : `${formatTable(
-              ["SLUG", "DEFAULT", "GLOBAL", "NAME", "INSTRUCTIONS"],
-              entries.map((entry) => {
-                const firstLine =
-                  entry.instructions
-                    .replace(/\r\n?/g, "\n")
-                    .split("\n")
-                    .find((line) => line.trim() !== "")
-                    ?.trim() ?? "";
-                const preview = firstLine.length > 60 ? `${firstLine.slice(0, 57)}...` : firstLine;
-                return [
-                  entry.slug,
-                  entry.default ? "yes" : "-",
-                  entry.exists ? "ok" : "missing",
-                  entry.name ?? "-",
-                  preview || "-",
-                ];
-              }),
+              ["SLUG", "DEFAULT", "GLOBAL", "NAME"],
+              entries.map((entry) => [
+                entry.slug,
+                entry.default ? "yes" : "-",
+                entry.exists ? "ok" : "missing",
+                entry.name ?? "-",
+              ]),
             )}\n`;
       return emitOutput(ctx, values, null, `Project: ${projectPath}\n${body}`);
     },
@@ -1169,16 +1150,12 @@ const PROJECT_COMMANDS = {
     summary: "Assign an engineer to a project in <project>/.paseo/engineers.json.",
     project: true,
     options: [
-      ["--instructions <text>", "Project-specific instructions"],
-      ["--instructions-file <path>", 'Read instructions from file (or "-" for stdin)'],
       ["--default", "Mark this engineer as the default for new workspaces"],
       ["--no-default", "Clear the default flag on this engineer"],
-      ["--project-memory", "Enable project-scoped engineer memory (default: on)"],
-      ["--no-project-memory", "Disable project-scoped engineer memory"],
-      ["--mute-global-memory", "Mute global memory in this project (default: unmuted)"],
-      ["--no-mute-global-memory", "Unmute global memory in this project"],
-      ["--project-skills", "Enable project-scoped engineer skills (default: on)"],
-      ["--no-project-skills", "Disable project-scoped engineer skills"],
+      ...PROJECT_KNOWLEDGE_FLAGS.flatMap(([pos, neg, , posVerb, negVerb, label, def]) => [
+        [`--${pos}`, `${posVerb} ${label} (default: ${def})`],
+        [`--${neg}`, `${negVerb} ${label}`],
+      ]),
       ["--allow-missing", "Allow assigning a slug that does not exist globally"],
     ],
     args: 1,
@@ -1194,17 +1171,9 @@ const PROJECT_COMMANDS = {
         );
       }
 
-      const providedInstructions = readTextSource(
-        values.instructions,
-        values["instructions-file"],
-        "instructions",
-        { used: false },
-        ctx.cwd,
-      );
       const projectPath = resolveValidatedProjectPath(values.project, ctx);
       const { team } = loadProjectTeamState(projectPath);
-      const previous = team.engineers[slug];
-      const instructions = providedInstructions ?? previous?.instructions ?? "";
+      const previous = Object.hasOwn(team.engineers, slug) ? team.engineers[slug] : undefined;
       const knowledgeFields = resolveFlagGroup(values, PROJECT_KNOWLEDGE_FLAGS, previous);
 
       let isDefault = Boolean(previous?.default);
@@ -1216,7 +1185,6 @@ const PROJECT_COMMANDS = {
       }
 
       team.engineers[slug] = {
-        instructions,
         ...(isDefault ? { default: true } : {}),
         ...knowledgeFields,
       };
@@ -1231,7 +1199,6 @@ const PROJECT_COMMANDS = {
           assigned: true,
           default: isDefault,
           exists: Boolean(globalEng),
-          instructions,
           ...knowledgeFields,
         },
         `Assigned engineer "${slug}"${isDefault ? " (default)" : ""} to ${projectPath}.\n`,
@@ -1265,46 +1232,6 @@ const PROJECT_COMMANDS = {
         values,
         { projectPath, teamFile, slug, unassigned: true },
         `Unassigned engineer "${slug}" from ${projectPath}.\n`,
-      );
-    },
-  }),
-
-  "set-instructions": defineCommand({
-    usage: "paseo-engineers project set-instructions <slug> [options]",
-    summary:
-      "Update project-specific instructions for an engineer already assigned to the project.\nProvide --instructions (empty string clears) or --instructions-file.",
-    project: true,
-    options: [
-      ["--instructions <text>", "Project-specific instructions (empty string clears)"],
-      ["--instructions-file <path>", 'Read instructions from file (or "-" for stdin)'],
-    ],
-    args: 1,
-    run({ values, positionals }, ctx) {
-      const slug = validateSlug(positionals[0]);
-      const instructions = readTextSource(
-        values.instructions,
-        values["instructions-file"],
-        "instructions",
-        { used: false },
-        ctx.cwd,
-      );
-      if (instructions === undefined) {
-        throw new CliError(
-          'Provide instructions via --instructions "..." or --instructions-file <path> (use "-" for stdin).',
-        );
-      }
-
-      const projectPath = resolveValidatedProjectPath(values.project, ctx);
-      const { team } = loadProjectTeamState(projectPath);
-      requireAssigned(team, slug, projectPath, true);
-      const previous = team.engineers[slug];
-      team.engineers[slug] = { ...previous, instructions };
-      const teamFile = saveProjectTeam(projectPath, team);
-      return emitOutput(
-        ctx,
-        values,
-        { projectPath, teamFile, slug, default: Boolean(previous?.default), instructions },
-        `Updated instructions for engineer "${slug}" in ${projectPath}.\n`,
       );
     },
   }),
@@ -1389,7 +1316,6 @@ Subcommands:
   list                              List engineers assigned to a project
   assign <slug>                     Assign a global engineer to a project
   unassign <slug>                   Remove an engineer from a project
-  set-instructions <slug>           Set project-specific instructions for an assigned engineer
   set-default <slug | --none>       Set or clear the default engineer for new workspaces
 
 Run "paseo-engineers project <subcommand> --help" for options.`;

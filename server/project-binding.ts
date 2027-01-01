@@ -15,7 +15,7 @@ export interface BoundProjectTarget {
   workspaceName: string | null;
 }
 
-function isEnoent(error: unknown): boolean {
+export function isEnoent(error: unknown): boolean {
   return (
     typeof error === "object" &&
     error !== null &&
@@ -28,13 +28,10 @@ function isEnoent(error: unknown): boolean {
 export async function canonicalizeExistingPath(rawPath: string): Promise<string | null> {
   const trimmed = rawPath.trim();
   if (!trimmed) return null;
-  const resolved = path.resolve(trimmed);
   try {
-    return await fs.realpath(resolved);
+    return await fs.realpath(path.resolve(trimmed));
   } catch (error) {
-    if (isEnoent(error)) {
-      return null;
-    }
+    if (isEnoent(error)) return null;
     throw error;
   }
 }
@@ -48,6 +45,31 @@ async function canonicalizeCandidate(rawPath: string): Promise<string> {
   }
 }
 
+async function assertSafeLstat(
+  targetPath: string,
+  kind: "dir" | "file",
+  label: string,
+  projectDir: string,
+): Promise<boolean> {
+  try {
+    const stat = await fs.lstat(targetPath);
+    if (stat.isSymbolicLink()) {
+      throw new Error(
+        `Refusing to access symlinked "${label}" ${kind === "dir" ? "directory" : "file"} in "${projectDir}".`,
+      );
+    }
+    if (kind === "dir" ? !stat.isDirectory() : !stat.isFile()) {
+      throw new Error(
+        `Refusing to access "${label}" in "${projectDir}": path is not a ${kind === "dir" ? "directory" : "regular file"}.`,
+      );
+    }
+    return true;
+  } catch (error) {
+    if (isEnoent(error)) return false;
+    throw error;
+  }
+}
+
 /**
  * Reject symlinked `.paseo` directories or `.paseo/engineers.json` files
  * (and non-directory `.paseo` / non-file `engineers.json`) so team config I/O
@@ -58,40 +80,9 @@ export async function assertSafeProjectTeamLocation(
 ): Promise<{ dotPaseoDir: string; configPath: string }> {
   const dotPaseoDir = path.join(projectDir, ".paseo");
   const configPath = path.join(dotPaseoDir, "engineers.json");
-
-  try {
-    const dirStat = await fs.lstat(dotPaseoDir);
-    if (dirStat.isSymbolicLink()) {
-      throw new Error(`Refusing to access symlinked ".paseo" directory in "${projectDir}".`);
-    }
-    if (!dirStat.isDirectory()) {
-      throw new Error(`Refusing to access ".paseo" in "${projectDir}": path is not a directory.`);
-    }
-  } catch (error) {
-    if (isEnoent(error)) {
-      return { dotPaseoDir, configPath };
-    }
-    throw error;
+  if (await assertSafeLstat(dotPaseoDir, "dir", ".paseo", projectDir)) {
+    await assertSafeLstat(configPath, "file", ".paseo/engineers.json", projectDir);
   }
-
-  try {
-    const fileStat = await fs.lstat(configPath);
-    if (fileStat.isSymbolicLink()) {
-      throw new Error(
-        `Refusing to access symlinked ".paseo/engineers.json" file in "${projectDir}".`,
-      );
-    }
-    if (!fileStat.isFile()) {
-      throw new Error(
-        `Refusing to access ".paseo/engineers.json" in "${projectDir}": path is not a regular file.`,
-      );
-    }
-  } catch (error) {
-    if (!isEnoent(error)) {
-      throw error;
-    }
-  }
-
   return { dotPaseoDir, configPath };
 }
 
@@ -106,10 +97,7 @@ export async function listAllWorkspaces(
 
   for (let pageIndex = 0; pageIndex < maxPages; pageIndex += 1) {
     const result = await paseo.workspaces.list({
-      page: {
-        limit: 200,
-        ...(cursor ? { cursor } : {}),
-      },
+      page: { limit: 200, ...(cursor ? { cursor } : {}) },
     });
     entries.push(...result.entries);
 
@@ -124,8 +112,39 @@ export async function listAllWorkspaces(
   return entries;
 }
 
+/** Lookup a workspace via `workspaces.ref(id).refresh()` with paginated list fallback. */
+export async function findWorkspaceById(
+  paseo: PaseoApi,
+  workspaceId: string,
+  prefetched?: PaseoWorkspace | null,
+): Promise<PaseoWorkspace | null> {
+  if (prefetched && prefetched.id === workspaceId) return prefetched;
+  try {
+    const ws = await paseo.workspaces.ref(workspaceId).refresh();
+    if (ws) return ws;
+  } catch {
+    // Fall back to paginated list.
+  }
+  try {
+    const all = await listAllWorkspaces(paseo);
+    return all.find((entry) => entry.id === workspaceId) ?? null;
+  } catch {
+    return null;
+  }
+}
+
 function projectDisplayName(project: PaseoProject): string {
   return project.projectCustomName || project.projectDisplayName;
+}
+
+async function assertSafeProjectLocations(
+  primaryPath: string,
+  rootPath: string,
+): Promise<void> {
+  await assertSafeProjectTeamLocation(primaryPath);
+  if (rootPath !== primaryPath) {
+    await assertSafeProjectTeamLocation(rootPath);
+  }
 }
 
 /**
@@ -143,17 +162,23 @@ export async function resolveBoundProjectPath(
     throw new Error("Project path is required.");
   }
 
-  const canonicalRequested = await canonicalizeExistingPath(trimmed);
+  const [canonicalRequested, { projects }] = await Promise.all([
+    canonicalizeExistingPath(trimmed),
+    paseo.projects.list(),
+  ]);
   if (!canonicalRequested) {
     throw new Error(`Project path "${trimmed}" does not exist.`);
   }
 
-  const { projects } = await paseo.projects.list();
+  const projectsWithRoot = projects.filter((p) => Boolean(p.projectRootPath));
+  const canonicalRoots = await Promise.all(
+    projectsWithRoot.map((p) => canonicalizeCandidate(p.projectRootPath)),
+  );
   const projectsById = new Map<string, { project: PaseoProject; canonicalRoot: string }>();
 
-  for (const project of projects) {
-    if (!project.projectRootPath) continue;
-    const canonicalRoot = await canonicalizeCandidate(project.projectRootPath);
+  for (let i = 0; i < projectsWithRoot.length; i += 1) {
+    const project = projectsWithRoot[i]!;
+    const canonicalRoot = canonicalRoots[i]!;
     projectsById.set(project.projectId, { project, canonicalRoot });
     if (canonicalRoot === canonicalRequested) {
       await assertSafeProjectTeamLocation(canonicalRequested);
@@ -169,28 +194,26 @@ export async function resolveBoundProjectPath(
   }
 
   const workspaces = await listAllWorkspaces(paseo);
-  for (const ws of workspaces) {
-    if (!ws.projectId) continue;
-    const registeredProject = projectsById.get(ws.projectId);
-    if (!registeredProject) continue;
+  const candidateWs = workspaces.filter(
+    (ws) => ws.projectId && ws.workspaceDirectory && projectsById.has(ws.projectId),
+  );
+  const canonicalWsDirs = await Promise.all(
+    candidateWs.map((ws) => canonicalizeCandidate(ws.workspaceDirectory!)),
+  );
 
-    if (ws.workspaceDirectory) {
-      const canonicalWsDir = await canonicalizeCandidate(ws.workspaceDirectory);
-      if (canonicalWsDir === canonicalRequested) {
-        await assertSafeProjectTeamLocation(canonicalRequested);
-        if (registeredProject.canonicalRoot !== canonicalRequested) {
-          await assertSafeProjectTeamLocation(registeredProject.canonicalRoot);
-        }
-        return {
-          projectPath: canonicalRequested,
-          projectRootPath: registeredProject.canonicalRoot,
-          projectId: registeredProject.project.projectId,
-          projectName: projectDisplayName(registeredProject.project),
-          workspaceId: ws.id,
-          workspaceName: ws.title || ws.name,
-        };
-      }
-    }
+  for (let i = 0; i < candidateWs.length; i += 1) {
+    if (canonicalWsDirs[i] !== canonicalRequested) continue;
+    const ws = candidateWs[i]!;
+    const registeredProject = projectsById.get(ws.projectId!)!;
+    await assertSafeProjectLocations(canonicalRequested, registeredProject.canonicalRoot);
+    return {
+      projectPath: canonicalRequested,
+      projectRootPath: registeredProject.canonicalRoot,
+      projectId: registeredProject.project.projectId,
+      projectName: projectDisplayName(registeredProject.project),
+      workspaceId: ws.id,
+      workspaceName: ws.title || ws.name,
+    };
   }
 
   throw new Error(
@@ -213,50 +236,35 @@ export async function resolveBoundWorkspace(
     throw new Error("Workspace ID is required.");
   }
 
-  let workspace: PaseoWorkspace | null =
-    prefetchedWorkspace && prefetchedWorkspace.id === workspaceId
-      ? prefetchedWorkspace
-      : null;
-  if (!workspace) {
-    try {
-      workspace = await paseo.workspaces.ref(workspaceId).refresh();
-    } catch {
-      workspace = null;
-    }
-  }
-
-  if (!workspace) {
-    const allWorkspaces = await listAllWorkspaces(paseo);
-    workspace = allWorkspaces.find((entry) => entry.id === workspaceId) ?? null;
-  }
+  const [workspace, { projects }] = await Promise.all([
+    findWorkspaceById(paseo, workspaceId, prefetchedWorkspace),
+    paseo.projects.list(),
+  ]);
 
   if (workspace?.id !== workspaceId) {
     throw new Error(`Workspace "${workspaceId}" is not registered.`);
   }
 
-  const { projects } = await paseo.projects.list();
   let matchedProject: PaseoProject | null = null;
   let canonicalProjectRoot: string | null = null;
 
   if (workspace.projectId) {
-    const byId = projects.find((project) => project.projectId === workspace!.projectId);
-    if (byId && byId.projectRootPath) {
+    const byId = projects.find((project) => project.projectId === workspace.projectId);
+    if (byId?.projectRootPath) {
       matchedProject = byId;
       canonicalProjectRoot = await canonicalizeCandidate(byId.projectRootPath);
     }
-  }
-
-  // A supplied ID is authoritative. Only legacy workspaces without one can bind by path.
-  if (!workspace.projectId && workspace.projectRootPath) {
-    const wsCanonicalRoot = await canonicalizeCandidate(workspace.projectRootPath);
-    for (const project of projects) {
-      if (!project.projectRootPath) continue;
-      const projCanonical = await canonicalizeCandidate(project.projectRootPath);
-      if (projCanonical === wsCanonicalRoot) {
-        matchedProject = project;
-        canonicalProjectRoot = projCanonical;
-        break;
-      }
+  } else if (workspace.projectRootPath) {
+    // A supplied ID is authoritative. Only legacy workspaces without one can bind by path.
+    const projectsWithRoot = projects.filter((p) => Boolean(p.projectRootPath));
+    const [wsCanonicalRoot, ...projCanonicals] = await Promise.all([
+      canonicalizeCandidate(workspace.projectRootPath),
+      ...projectsWithRoot.map((p) => canonicalizeCandidate(p.projectRootPath)),
+    ]);
+    const matchIdx = projCanonicals.indexOf(wsCanonicalRoot);
+    if (matchIdx !== -1) {
+      matchedProject = projectsWithRoot[matchIdx]!;
+      canonicalProjectRoot = wsCanonicalRoot;
     }
   }
 
@@ -266,25 +274,23 @@ export async function resolveBoundWorkspace(
     );
   }
 
-  if (
+  const [wsRootCheck, canonicalWorkspaceDir] = await Promise.all([
     workspace.projectId &&
     workspace.projectRootPath &&
-    workspace.projectRootPath !== matchedProject.projectRootPath &&
-    (await canonicalizeCandidate(workspace.projectRootPath)) !== canonicalProjectRoot
-  ) {
+    workspace.projectRootPath !== matchedProject.projectRootPath
+      ? canonicalizeCandidate(workspace.projectRootPath)
+      : Promise.resolve(null),
+    workspace.workspaceDirectory
+      ? canonicalizeExistingPath(workspace.workspaceDirectory)
+      : Promise.resolve(null),
+  ]);
+
+  if (wsRootCheck !== null && wsRootCheck !== canonicalProjectRoot) {
     throw new Error(`Workspace "${workspaceId}" has a conflicting project root.`);
   }
 
-  let canonicalWorkspaceDir: string | null = null;
-  if (workspace.workspaceDirectory) {
-    canonicalWorkspaceDir = await canonicalizeExistingPath(workspace.workspaceDirectory);
-  }
-
   const targetPath = canonicalWorkspaceDir ?? canonicalProjectRoot;
-  await assertSafeProjectTeamLocation(targetPath);
-  if (canonicalProjectRoot !== targetPath) {
-    await assertSafeProjectTeamLocation(canonicalProjectRoot);
-  }
+  await assertSafeProjectLocations(targetPath, canonicalProjectRoot);
 
   return {
     projectPath: targetPath,
@@ -320,13 +326,7 @@ export async function resolveBoundTarget(
     return boundWs;
   }
 
-  if (workspaceId) {
-    return resolveBoundWorkspace(paseo, workspaceId);
-  }
-
-  if (projectPath) {
-    return resolveBoundProjectPath(paseo, projectPath);
-  }
-
+  if (workspaceId) return resolveBoundWorkspace(paseo, workspaceId);
+  if (projectPath) return resolveBoundProjectPath(paseo, projectPath);
   throw new Error("Either workspaceId or projectPath is required.");
 }

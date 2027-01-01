@@ -18,7 +18,7 @@ export const INITIAL_ENGINEER_METADATA_KEY = "paseo-engineers.initial";
 export const ROUTING_TIMELINE_KIND = "engineer-routing";
 export const ROUTING_TIMELINE_VERSION = 1;
 
-export const ProviderOptionValueSchema = z.union([
+const ProviderOptionValueSchema = z.union([
   z.string(),
   z.number(),
   z.boolean(),
@@ -53,7 +53,6 @@ export const EngineerConfigSchema = z.object({
 export type EngineerConfig = z.infer<typeof EngineerConfigSchema>;
 
 export const ProjectEngineerAssignmentSchema = z.object({
-  instructions: z.string().default(""),
   default: z.boolean().optional(),
   projectMemoryEnabled: z.boolean().optional(),
   muteGlobalMemory: z.boolean().optional(),
@@ -78,15 +77,12 @@ export const ProjectTeamResultSchema = z.object({
 
 export type ProjectTeamResult = z.infer<typeof ProjectTeamResultSchema>;
 
-export const ProjectTeamSummaryStatusSchema = z.enum(["ok", "invalid", "unavailable"]);
-export type ProjectTeamSummaryStatus = z.infer<typeof ProjectTeamSummaryStatusSchema>;
-
 export const ProjectTeamSummarySchema = z.object({
   projectId: z.string(),
   projectPath: z.string(),
   assignedCount: z.number().int().nonnegative().nullable(),
   defaultSlug: z.string().nullable(),
-  status: ProjectTeamSummaryStatusSchema,
+  status: z.enum(["ok", "invalid", "unavailable"]),
 });
 export type ProjectTeamSummary = z.infer<typeof ProjectTeamSummarySchema>;
 
@@ -135,7 +131,7 @@ export function isProjectSkillsEnabled(
   return assignment.projectSkillsEnabled !== false;
 }
 
-export const ActiveEngineerInstanceSchema = z.object({
+const ActiveEngineerInstanceSchema = z.object({
   agentId: z.string(),
   workspaceId: z.string(),
   workspaceName: z.string().nullable().optional(),
@@ -149,7 +145,6 @@ export type ActiveEngineerInstance = z.infer<typeof ActiveEngineerInstanceSchema
 
 export const WorkspaceEngineerEntrySchema = z.object({
   engineer: EngineerConfigSchema,
-  projectInstructions: z.string(),
   isDefault: z.boolean().optional(),
   activeInstances: z.array(ActiveEngineerInstanceSchema),
 });
@@ -195,8 +190,6 @@ export const EngineerAgentMetadataSchema = z.object({
   contextFingerprint: z.string().optional(),
 });
 
-export type EngineerAgentMetadata = z.infer<typeof EngineerAgentMetadataSchema>;
-
 export const KnowledgeTargetSchema = z.discriminatedUnion("scope", [
   z.object({
     scope: z.literal("project"),
@@ -207,26 +200,9 @@ export const KnowledgeTargetSchema = z.discriminatedUnion("scope", [
     scope: z.literal("global"),
     engineerSlug: z.string().min(1),
   }),
-  z.object({
-    scope: z.literal("shared"),
-  }),
 ]);
 
 export type KnowledgeTarget = z.infer<typeof KnowledgeTargetSchema>;
-
-export const MemoryTargetSchema = z.discriminatedUnion("scope", [
-  z.object({
-    scope: z.literal("project"),
-    projectPath: z.string().min(1),
-    engineerSlug: z.string().min(1),
-  }),
-  z.object({
-    scope: z.literal("global"),
-    engineerSlug: z.string().min(1),
-  }),
-]);
-
-export type MemoryTarget = z.infer<typeof MemoryTargetSchema>;
 
 export const KnowledgeFileSchema = z.union([
   z.object({
@@ -249,7 +225,6 @@ export const KnowledgeItemSchema = z.object({
   file: KnowledgeFileSchema,
   revision: z.string(),
   bytes: z.number().int().nonnegative(),
-  enabled: z.boolean().optional(),
   description: z.string().optional(),
 });
 
@@ -295,21 +270,18 @@ export const JournalChangeSchema = z.object({
   file: KnowledgeFileSchema,
   before: z.string().nullable(),
   after: z.string().nullable(),
-  beforeEnabled: z.boolean().optional(),
-  afterEnabled: z.boolean().optional(),
 });
 
 export type JournalChange = z.infer<typeof JournalChangeSchema>;
 
 /** Convert any display name or guild name into a clean lowercase slug. */
 export function slugify(input: string): string {
-  const normalized = input
+  return input
     .trim()
     .toLowerCase()
     .replace(/[^a-z0-9_-]+/g, "-")
     .replace(/-+/g, "-")
     .replace(/^[-_]+|[-_]+$/g, "");
-  return normalized;
 }
 
 /** Deduplicate and trim a list of guild labels while keeping first-seen display casing. */

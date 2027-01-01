@@ -110,7 +110,7 @@ function parseDreamScope(
 }
 
 function parseLearnArgs(rawArgs: string): {
-  scope: "project" | "global" | "shared";
+  scope: "project" | "global";
   instructions: string;
 } {
   const trimmed = rawArgs.trim();
@@ -122,7 +122,7 @@ function parseLearnArgs(rawArgs: string): {
     return { scope: "project", instructions: trimmed };
   }
   const first = (match[1] ?? "").toLowerCase();
-  if (first === "project" || first === "global" || first === "shared") {
+  if (first === "project" || first === "global") {
     return {
       scope: first,
       instructions: (match[2] ?? "").trim(),

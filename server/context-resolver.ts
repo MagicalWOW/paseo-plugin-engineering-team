@@ -2,15 +2,11 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import {
-  ENGINEER_LABEL_KEY,
-  ENGINEER_METADATA_KEY,
-  EngineerAgentMetadataSchema,
   isGlobalMemoryEnabled,
   isGlobalMemoryIncluded,
   isGlobalSkillsEnabled,
   isProjectMemoryEnabled,
   isProjectSkillsEnabled,
-  slugify,
   type EngineerConfig,
   type KnowledgeTarget,
   type ProjectEngineerAssignment,
@@ -23,18 +19,20 @@ import {
   MAX_MEMORY_FILE_BYTES,
   assertSafeWalk,
   compareCodeUnits,
+  createCachedJsonStore,
+  extractAgentEngineerMetadata,
   getGlobalKnowledgeRoot,
   getKnowledgeBaseSegments,
   getKnowledgeFilePath,
-  getKnowledgeFileSegments,
   getPluginDataDir,
   isDreamAgent,
   isEnoent,
   listTopicIdsInScope,
-  readSafeTextFile,
+  mergeProfileOptions,
+  readVerifiedLeafTextFile,
+  resolveAgentProfile,
   sha256Text,
   truncateActiveFileForPrompt,
-  writeOperationalFileAtomic,
   type TruncatedActiveFile,
 } from "./knowledge";
 import { resolveBoundWorkspace } from "./project-binding";
@@ -43,10 +41,7 @@ import {
   buildEngineerRolePrompt,
   buildTeamRosterPrompt,
 } from "./prompts";
-import {
-  resolveActiveSkillsForEngineer,
-  type ResolvedActiveSkill,
-} from "./skills";
+import { resolveActiveSkillsForEngineer, type ResolvedActiveSkill } from "./skills";
 import { getEngineer, listEngineers, readProjectTeam } from "./storage";
 
 type PaseoApi = PluginHandlerContext["paseo"];
@@ -93,62 +88,58 @@ async function readScopeMemorySnapshot(
   rootDir: string,
   target: KnowledgeTarget,
 ): Promise<ScopeMemorySnapshot> {
-  const memoryFile = { kind: "memory" as const };
-  const decisionsFile = { kind: "decisions" as const };
-  const archiveFile = { kind: "archive" as const };
+  const memoryPath = getKnowledgeFilePath(rootDir, target, { kind: "memory" });
+  const decisionsPath = getKnowledgeFilePath(rootDir, target, { kind: "decisions" });
+  const archivePath = getKnowledgeFilePath(rootDir, target, { kind: "archive" });
+  const baseSegments = getKnowledgeBaseSegments(target, "memory");
+  const topicsDirPath = path.join(rootDir, ...baseSegments, "memory");
 
-  const memoryPath = getKnowledgeFilePath(rootDir, target, memoryFile);
-  const decisionsPath = getKnowledgeFilePath(rootDir, target, decisionsFile);
-  const archivePath = getKnowledgeFilePath(rootDir, target, archiveFile);
-  const topicsDirPath = path.join(rootDir, ...getKnowledgeBaseSegments(target, "memory"), "memory");
+  let baseWalk: Awaited<ReturnType<typeof assertSafeWalk>> | null = null;
+  try {
+    baseWalk = await assertSafeWalk(rootDir, baseSegments, "read", "dir");
+  } catch (error) {
+    console.error(`[paseo-engineers] Failed to inspect ${scope} memory dir:`, error);
+  }
 
   let memoryRaw: string | null = null;
   let decisionsRaw: string | null = null;
   let archiveExists = false;
   let topicIds: string[] = [];
 
-  try {
-    memoryRaw = await readSafeTextFile(
-      rootDir,
-      getKnowledgeFileSegments(target, memoryFile),
-      MAX_MEMORY_FILE_BYTES,
-    );
-  } catch (error) {
-    console.error(`[paseo-engineers] Failed to read ${scope} memory.md:`, error);
+  if (baseWalk?.exists) {
+    const dir = baseWalk.fullPath;
+    [memoryRaw, decisionsRaw, archiveExists, topicIds] = await Promise.all([
+      readVerifiedLeafTextFile(dir, "memory.md", MAX_MEMORY_FILE_BYTES).catch((error) => {
+        console.error(`[paseo-engineers] Failed to read ${scope} memory.md:`, error);
+        return null;
+      }),
+      readVerifiedLeafTextFile(dir, "decisions.md", MAX_MEMORY_FILE_BYTES).catch((error) => {
+        console.error(`[paseo-engineers] Failed to read ${scope} decisions.md:`, error);
+        return null;
+      }),
+      fs
+        .lstat(path.join(dir, "decisions-archive.md"))
+        .then((st) => {
+          if (st.isSymbolicLink() || !st.isFile()) {
+            throw new Error(`Refusing to access non-regular archive file.`);
+          }
+          return true;
+        })
+        .catch((error) => {
+          if (!isEnoent(error)) {
+            console.error(`[paseo-engineers] Failed to inspect ${scope} decisions-archive.md:`, error);
+          }
+          return false;
+        }),
+      listTopicIdsInScope(rootDir, target).catch((error) => {
+        console.error(`[paseo-engineers] Failed to list ${scope} topic files:`, error);
+        return [] as string[];
+      }),
+    ]);
   }
 
-  try {
-    decisionsRaw = await readSafeTextFile(
-      rootDir,
-      getKnowledgeFileSegments(target, decisionsFile),
-      MAX_MEMORY_FILE_BYTES,
-    );
-  } catch (error) {
-    console.error(`[paseo-engineers] Failed to read ${scope} decisions.md:`, error);
-  }
-
-  try {
-    const walk = await assertSafeWalk(
-      rootDir,
-      getKnowledgeFileSegments(target, archiveFile),
-      "read",
-      "file",
-    );
-    archiveExists = walk.exists;
-  } catch (error) {
-    console.error(`[paseo-engineers] Failed to inspect ${scope} decisions-archive.md:`, error);
-  }
-
-  try {
-    topicIds = await listTopicIdsInScope(rootDir, target);
-  } catch (error) {
-    console.error(`[paseo-engineers] Failed to list ${scope} topic files:`, error);
-  }
-
-  const topics: Array<{ id: string; path: string }> = topicIds.map((id) => ({
-    id,
-    path: getKnowledgeFilePath(rootDir, target, { kind: "topic", id }),
-  }));
+  const wrap = (raw: string | null) =>
+    raw !== null ? { ...truncateActiveFileForPrompt(raw), revision: sha256Text(raw) } : null;
 
   return {
     scope,
@@ -156,58 +147,49 @@ async function readScopeMemorySnapshot(
     decisionsPath,
     archivePath,
     topicsDirPath,
-    memory:
-      memoryRaw !== null
-        ? { ...truncateActiveFileForPrompt(memoryRaw), revision: sha256Text(memoryRaw) }
-        : null,
-    decisions:
-      decisionsRaw !== null
-        ? { ...truncateActiveFileForPrompt(decisionsRaw), revision: sha256Text(decisionsRaw) }
-        : null,
+    memory: wrap(memoryRaw),
+    decisions: wrap(decisionsRaw),
     archiveExists,
-    topics,
+    topics: topicIds.map((id) => ({
+      id,
+      path: getKnowledgeFilePath(rootDir, target, { kind: "topic", id }),
+    })),
   };
 }
 
 function renderScopeMemorySection(snapshot: ScopeMemorySnapshot): string {
-  const title =
-    snapshot.scope === "global"
-      ? "### Global Memory & Decisions"
-      : "### Project Memory & Decisions";
-  const lines: string[] = [title];
-
-  lines.push(
+  const label = snapshot.scope === "global" ? "Global" : "Project";
+  const lines: string[] = [
+    `### ${label} Memory & Decisions`,
     `- Memory file: \`${snapshot.memoryPath}\``,
     `- Decisions file: \`${snapshot.decisionsPath}\``,
     `- Topic files directory: \`${snapshot.topicsDirPath}/<topic>.md\``,
     `- Decisions archive: \`${snapshot.archivePath}\`${snapshot.archiveExists ? " (present; read on demand)" : " (on demand)"}`,
-  );
+  ];
 
   if (snapshot.topics.length > 0) {
-    const topicList = snapshot.topics.map((t) => `\`${t.path}\``).join(", ");
-    lines.push(`- Existing topic files (read on demand): ${topicList}`);
+    lines.push(
+      `- Existing topic files (read on demand): ${snapshot.topics.map((t) => `\`${t.path}\``).join(", ")}`,
+    );
   }
 
-  if (snapshot.memory && snapshot.memory.text.trim().length > 0) {
-    lines.push("", `#### ${snapshot.scope === "global" ? "Global" : "Project"} memory.md`);
-    if (snapshot.memory.truncated) {
+  const appendActiveFile = (
+    name: string,
+    filePath: string,
+    file: (TruncatedActiveFile & { revision: string }) | null,
+  ) => {
+    if (!file || file.text.trim().length === 0) return;
+    lines.push("", `#### ${label} ${name}`);
+    if (file.truncated) {
       lines.push(
-        `_(Showing first ${snapshot.memory.includedLines} of ${snapshot.memory.totalLines} lines, ${snapshot.memory.includedBytes} of ${snapshot.memory.totalBytes} bytes; read \`${snapshot.memoryPath}\` for full content.)_`,
+        `_(Showing first ${file.includedLines} of ${file.totalLines} lines, ${file.includedBytes} of ${file.totalBytes} bytes; read \`${filePath}\` for full content.)_`,
       );
     }
-    lines.push("", snapshot.memory.text.trimEnd());
-  }
+    lines.push("", file.text.trimEnd());
+  };
 
-  if (snapshot.decisions && snapshot.decisions.text.trim().length > 0) {
-    lines.push("", `#### ${snapshot.scope === "global" ? "Global" : "Project"} decisions.md`);
-    if (snapshot.decisions.truncated) {
-      lines.push(
-        `_(Showing first ${snapshot.decisions.includedLines} of ${snapshot.decisions.totalLines} lines, ${snapshot.decisions.includedBytes} of ${snapshot.decisions.totalBytes} bytes; read \`${snapshot.decisionsPath}\` for full content.)_`,
-      );
-    }
-    lines.push("", snapshot.decisions.text.trimEnd());
-  }
-
+  appendActiveFile("memory.md", snapshot.memoryPath, snapshot.memory);
+  appendActiveFile("decisions.md", snapshot.decisionsPath, snapshot.decisions);
   return lines.join("\n");
 }
 
@@ -216,54 +198,34 @@ function buildKnowledgePrompt(input: {
   projectSnapshot: ScopeMemorySnapshot | null;
 }): string {
   const { globalSnapshot, projectSnapshot } = input;
-  if (!globalSnapshot && !projectSnapshot) {
-    return "";
-  }
+  if (!globalSnapshot && !projectSnapshot) return "";
 
   const lines: string[] = ["## Engineer Memory & Decisions"];
-
   if (globalSnapshot && projectSnapshot) {
     lines.push(
       "",
       "**Precedence:** Project memory and decisions override Global memory and decisions whenever they conflict.",
     );
   }
+  if (globalSnapshot) lines.push("", renderScopeMemorySection(globalSnapshot));
+  if (projectSnapshot) lines.push("", renderScopeMemorySection(projectSnapshot));
 
-  // Order: Global first, then Project.
-  if (globalSnapshot) {
-    lines.push("", renderScopeMemorySection(globalSnapshot));
-  }
-  if (projectSnapshot) {
-    lines.push("", renderScopeMemorySection(projectSnapshot));
-  }
+  const scopeRule =
+    projectSnapshot && globalSnapshot
+      ? "- Default ambiguous memory or decision writes to the **Project** files above. Write to Global files only for genuinely cross-project engineering knowledge."
+      : projectSnapshot
+        ? "- Write durable project knowledge directly to the **Project** `memory.md` and `decisions.md` paths above. Global memory is disabled or muted for this project; do not write to global memory paths."
+        : "- Project memory is disabled for this project. Default ambiguous writes would target Project and must NOT silently spill over into Global; only write to the Global paths above when the user explicitly wants cross-project global memory.";
 
-  const guidanceLines: string[] = [
+  lines.push(
     "",
     "### Maintaining Memory & Decisions",
     `- Active prompt files (\`memory.md\` and \`decisions.md\`) are each bounded to ${ACTIVE_FILE_MAX_LINES} lines and ${ACTIVE_FILE_MAX_BYTES.toLocaleString("en-US")} bytes.`,
     "- Only write to the enabled file paths listed above.",
-  ];
-
-  if (projectSnapshot && globalSnapshot) {
-    guidanceLines.push(
-      "- Default ambiguous memory or decision writes to the **Project** files above. Write to Global files only for genuinely cross-project engineering knowledge.",
-    );
-  } else if (projectSnapshot) {
-    guidanceLines.push(
-      "- Write durable project knowledge directly to the **Project** `memory.md` and `decisions.md` paths above. Global memory is disabled or muted for this project; do not write to global memory paths.",
-    );
-  } else if (globalSnapshot) {
-    guidanceLines.push(
-      "- Project memory is disabled for this project. Default ambiguous writes would target Project and must NOT silently spill over into Global; only write to the Global paths above when the user explicitly wants cross-project global memory.",
-    );
-  }
-
-  guidanceLines.push(
+    scopeRule,
     "- Keep `memory.md` concise; move bulky reference material into on-demand topic files (`memory/<topic>.md`) and reference them from `memory.md`.",
     "- Preserve decision rationale in `decisions.md`. When a decision changes, mark the older decision as `Superseded by ...` instead of silently deleting its rationale.",
   );
-
-  lines.push(...guidanceLines);
   return lines.join("\n");
 }
 
@@ -273,14 +235,12 @@ function buildSkillsPrompt(input: {
   globalSkillsEnabled: boolean;
 }): string {
   const { activeSkills, projectSkillsEnabled, globalSkillsEnabled } = input;
-  if (activeSkills.length === 0 && !projectSkillsEnabled && !globalSkillsEnabled) {
-    return "";
-  }
+  if (activeSkills.length === 0 && !projectSkillsEnabled && !globalSkillsEnabled) return "";
 
   const lines: string[] = [
     "## Engineer Skills",
     "",
-    "Reusable procedural skills are available for this session (precedence: `project` > `global` > `shared`). Read a skill's `SKILL.md` before applying it.",
+    "Reusable procedural skills are available for this session (precedence: `project` > `global`). Read a skill's `SKILL.md` before applying it.",
   ];
 
   if (activeSkills.length > 0) {
@@ -298,44 +258,36 @@ function buildSkillsPrompt(input: {
   const writableScopes: string[] = [];
   if (projectSkillsEnabled) writableScopes.push("`project` (default)");
   if (globalSkillsEnabled) writableScopes.push("`global`");
-  writableScopes.push("`shared` (new shared skills start pending until enabled in UI)");
 
   lines.push(
     "",
     "### Managing Skills",
-    `- Use \`engineers_skill_manage\` (\`list\`, \`read\`, \`create\`, \`patch\`, \`edit\`, \`delete\`, \`write_file\`, \`remove_file\`) to manage skills.`,
+    "- Use `engineers_skill_manage` (`list`, `read`, `create`, `patch`, `edit`, `delete`, `write_file`, `remove_file`) to manage skills.",
     `- Enabled write scopes: ${writableScopes.join(", ")}.`,
-    "- Default ambiguous skill operations to `scope: \"project\"`. Never spill over into `global` or `shared` if project skills are disabled.",
+    '- Default ambiguous skill operations to `scope: "project"`. Never spill over into `global` if project skills are disabled.',
   );
 
   return lines.join("\n");
+}
+
+function sortRecordKeys(record: Readonly<Record<string, unknown>>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const key of Object.keys(record).sort(compareCodeUnits)) {
+    out[key] = record[key];
+  }
+  return out;
 }
 
 async function resolveEffectiveProfileForFingerprint(
   paseo: PaseoApi | null | undefined,
   engineer: EngineerConfig,
 ): Promise<Record<string, unknown> | null> {
-  if (!paseo || engineer.modelConfigMode !== "profile") {
-    return null;
-  }
+  if (!paseo || engineer.modelConfigMode !== "profile") return null;
   const profileId = engineer.agentProfileId.trim();
-  if (!profileId) {
-    return null;
-  }
+  if (!profileId) return null;
   try {
-    const { config } = await paseo.config.get();
-    const profile = config.agentProfiles?.find((item) => item.id === profileId);
-    if (!profile) {
-      return { id: profileId, missing: true };
-    }
-    const sortedOptions: Record<string, unknown> = {};
-    const merged = {
-      ...(profile.featureValues ?? {}),
-      ...(profile.options ?? {}),
-    };
-    for (const key of Object.keys(merged).sort(compareCodeUnits)) {
-      sortedOptions[key] = merged[key];
-    }
+    const profile = await resolveAgentProfile(paseo, profileId);
+    if (!profile) return { id: profileId, missing: true };
     return {
       id: profile.id,
       provider: profile.provider ?? "",
@@ -343,7 +295,7 @@ async function resolveEffectiveProfileForFingerprint(
       modeId: profile.modeId ?? "",
       thinkingOptionId: profile.thinkingOptionId ?? "",
       systemPrompt: profile.systemPrompt ?? "",
-      options: sortedOptions,
+      options: sortRecordKeys(mergeProfileOptions(profile)),
     };
   } catch {
     return { id: profileId, unavailable: true };
@@ -351,10 +303,6 @@ async function resolveEffectiveProfileForFingerprint(
 }
 
 function canonicalEngineerRolePayload(engineer: EngineerConfig): Record<string, unknown> {
-  const sortedProviderOptions: Record<string, unknown> = {};
-  for (const key of Object.keys(engineer.providerOptions).sort(compareCodeUnits)) {
-    sortedProviderOptions[key] = engineer.providerOptions[key];
-  }
   return {
     slug: engineer.slug,
     name: engineer.name,
@@ -370,7 +318,7 @@ function canonicalEngineerRolePayload(engineer: EngineerConfig): Record<string, 
     model: engineer.model,
     modeId: engineer.modeId,
     thinkingOptionId: engineer.thinkingOptionId,
-    providerOptions: sortedProviderOptions,
+    providerOptions: sortRecordKeys(engineer.providerOptions),
     globalMemoryEnabled: isGlobalMemoryEnabled(engineer),
     globalSkillsEnabled: isGlobalSkillsEnabled(engineer),
   };
@@ -408,19 +356,10 @@ export interface ResolveEngineerContextInput {
 export async function resolveEngineerContext(
   input: ResolveEngineerContextInput,
 ): Promise<ResolvedEngineerContext> {
-  const {
-    paseo,
-    engineer,
-    assigned,
-    assignment,
-    projectPath,
-    projectName,
-    isAssignedEngineer,
-  } = input;
+  const { paseo, engineer, assigned, assignment, projectPath, projectName, isAssignedEngineer } =
+    input;
 
   const verifiedAssigned = Boolean(isAssignedEngineer && engineer && assignment && projectPath);
-  const projectInstructions = assignment?.instructions ?? "";
-
   const globalMemoryEnabled = Boolean(
     verifiedAssigned &&
       engineer &&
@@ -438,60 +377,33 @@ export async function resolveEngineerContext(
     verifiedAssigned && assignment && isProjectSkillsEnabled(assignment) && projectPath,
   );
 
-  let globalSnapshot: ScopeMemorySnapshot | null = null;
-  let projectSnapshot: ScopeMemorySnapshot | null = null;
-  let activeSkills: ResolvedActiveSkill[] = [];
-
-  if (verifiedAssigned && engineer && projectPath) {
-    const tasks: Array<Promise<void>> = [];
-
-    if (globalMemoryEnabled) {
-      tasks.push(
-        readScopeMemorySnapshot("global", getGlobalKnowledgeRoot(), {
+  const canonicalProject = projectPath ? path.resolve(projectPath) : null;
+  const [globalSnapshot, projectSnapshot, activeSkills, effectiveProfile] = await Promise.all([
+    verifiedAssigned && engineer && globalMemoryEnabled
+      ? readScopeMemorySnapshot("global", getGlobalKnowledgeRoot(), {
           scope: "global",
           engineerSlug: engineer.slug,
-        }).then((snap) => {
-          globalSnapshot = snap;
-        }),
-      );
-    }
-
-    if (projectMemoryEnabled) {
-      const canonicalProject = path.resolve(projectPath);
-      tasks.push(
-        readScopeMemorySnapshot("project", canonicalProject, {
+        })
+      : Promise.resolve(null),
+    verifiedAssigned && engineer && projectMemoryEnabled && canonicalProject
+      ? readScopeMemorySnapshot("project", canonicalProject, {
           scope: "project",
           projectPath: canonicalProject,
           engineerSlug: engineer.slug,
-        }).then((snap) => {
-          projectSnapshot = snap;
-        }),
-      );
-    }
+        })
+      : Promise.resolve(null),
+    verifiedAssigned && engineer && projectPath
+      ? resolveActiveSkillsForEngineer({ engineer, assignment, projectPath })
+      : Promise.resolve([] as ResolvedActiveSkill[]),
+    engineer ? resolveEffectiveProfileForFingerprint(paseo, engineer) : Promise.resolve(null),
+  ]);
 
-    tasks.push(
-      resolveActiveSkillsForEngineer({
-        engineer,
-        assignment,
-        projectPath,
-      }).then((skills) => {
-        activeSkills = skills;
-      }),
-    );
-
-    await Promise.all(tasks);
-  }
-
-  const rolePrompt = engineer ? buildEngineerRolePrompt(engineer, projectInstructions) : "";
+  const rolePrompt = engineer ? buildEngineerRolePrompt(engineer) : "";
   const knowledgePrompt = verifiedAssigned
     ? buildKnowledgePrompt({ globalSnapshot, projectSnapshot })
     : "";
   const skillsPrompt = verifiedAssigned
-    ? buildSkillsPrompt({
-        activeSkills,
-        projectSkillsEnabled,
-        globalSkillsEnabled,
-      })
+    ? buildSkillsPrompt({ activeSkills, projectSkillsEnabled, globalSkillsEnabled })
     : "";
   const rosterPrompt =
     assigned.length > 0 || engineer
@@ -502,11 +414,6 @@ export async function resolveEngineerContext(
     (section) => section.trim().length > 0,
   );
 
-  const effectiveProfile = engineer
-    ? await resolveEffectiveProfileForFingerprint(paseo, engineer)
-    : null;
-
-  // Deterministic roster payload excluding transient activeInstances and timestamps.
   const canonicalRoster = [...assigned]
     .sort((a, b) => compareCodeUnits(a.engineer.slug, b.engineer.slug))
     .map((entry) => ({
@@ -517,38 +424,37 @@ export async function resolveEngineerContext(
       whenToCall: entry.engineer.whenToCall,
     }));
 
-  const fingerprintPayload = {
-    version: 1,
-    verifiedAssigned,
-    projectName: projectName?.trim() || null,
-    engineer: engineer ? canonicalEngineerRolePayload(engineer) : null,
-    effectiveProfile,
-    assignment: verifiedAssigned && assignment
-      ? {
-          instructions: assignment.instructions ?? "",
-          projectMemoryEnabled: isProjectMemoryEnabled(assignment),
-          muteGlobalMemory: !isGlobalMemoryIncluded(assignment),
-          projectSkillsEnabled: isProjectSkillsEnabled(assignment),
-        }
-      : null,
-    roster: canonicalRoster,
-    memory: {
-      global: canonicalScopeMemoryFingerprint(globalSnapshot),
-      project: canonicalScopeMemoryFingerprint(projectSnapshot),
-    },
-    skills: {
-      projectSkillsEnabled,
-      globalSkillsEnabled,
-      active: activeSkills.map((s) => ({
-        id: s.id,
-        scope: s.scope,
-        rootRevision: s.rootRevision,
-        enabled: s.enabled,
-      })),
-    },
-  };
-
-  const contextFingerprint = sha256Text(JSON.stringify(fingerprintPayload));
+  const contextFingerprint = sha256Text(
+    JSON.stringify({
+      version: 1,
+      verifiedAssigned,
+      projectName: projectName?.trim() || null,
+      engineer: engineer ? canonicalEngineerRolePayload(engineer) : null,
+      effectiveProfile,
+      assignment:
+        verifiedAssigned && assignment
+          ? {
+              projectMemoryEnabled: isProjectMemoryEnabled(assignment),
+              muteGlobalMemory: !isGlobalMemoryIncluded(assignment),
+              projectSkillsEnabled: isProjectSkillsEnabled(assignment),
+            }
+          : null,
+      roster: canonicalRoster,
+      memory: {
+        global: canonicalScopeMemoryFingerprint(globalSnapshot),
+        project: canonicalScopeMemoryFingerprint(projectSnapshot),
+      },
+      skills: {
+        projectSkillsEnabled,
+        globalSkillsEnabled,
+        active: activeSkills.map((s) => ({
+          id: s.id,
+          scope: s.scope,
+          rootRevision: s.rootRevision,
+        })),
+      },
+    }),
+  );
 
   const combinedRoleAndKnowledge = [rolePrompt, knowledgePrompt, skillsPrompt]
     .filter((section) => section.trim().length > 0)
@@ -596,15 +502,11 @@ interface AgentFingerprintsFile {
   agents: Record<string, StoredAgentFingerprintRecord>;
 }
 
-function getAgentFingerprintsPath(): string {
-  return path.join(getPluginDataDir(), "agent-fingerprints.json");
-}
-
-async function readAgentFingerprintsFile(): Promise<AgentFingerprintsFile> {
-  const filePath = getAgentFingerprintsPath();
-  try {
-    const raw = await fs.readFile(filePath, "utf8");
-    const parsed = JSON.parse(raw) as Partial<AgentFingerprintsFile>;
+const agentFingerprintsStore = createCachedJsonStore<AgentFingerprintsFile>(
+  () => path.join(getPluginDataDir(), "agent-fingerprints.json"),
+  () => ({ version: 1, agents: {} }),
+  (raw) => {
+    const parsed = raw as Partial<AgentFingerprintsFile>;
     const agents: Record<string, StoredAgentFingerprintRecord> = {};
     if (parsed && typeof parsed.agents === "object" && parsed.agents !== null) {
       for (const [agentId, rec] of Object.entries(parsed.agents)) {
@@ -619,14 +521,8 @@ async function readAgentFingerprintsFile(): Promise<AgentFingerprintsFile> {
       }
     }
     return { version: 1, agents };
-  } catch (error) {
-    if (isEnoent(error)) {
-      return { version: 1, agents: {} };
-    }
-    console.error(`[paseo-engineers] Failed to read "${filePath}":`, error);
-    return { version: 1, agents: {} };
-  }
-}
+  },
+);
 
 export async function recordAgentContextFingerprint(
   agentId: string,
@@ -635,39 +531,32 @@ export async function recordAgentContextFingerprint(
 ): Promise<void> {
   if (!agentId || !engineerSlug || !fingerprint) return;
   await withTargetLock(FINGERPRINT_LOCK_KEY, async () => {
-    const data = await readAgentFingerprintsFile();
-    data.agents[agentId] = {
-      engineerSlug,
-      fingerprint,
-      updatedAt: Date.now(),
-    };
+    const data = await agentFingerprintsStore.read();
+    const existing = data.agents[agentId];
+    if (existing?.fingerprint === fingerprint && existing.engineerSlug === engineerSlug) {
+      return;
+    }
+    data.agents[agentId] = { engineerSlug, fingerprint, updatedAt: Date.now() };
 
     const entries = Object.entries(data.agents);
     if (entries.length > MAX_TRACKED_AGENT_FINGERPRINTS) {
       entries.sort((a, b) => a[1].updatedAt - b[1].updatedAt);
-      const excess = entries.length - MAX_TRACKED_AGENT_FINGERPRINTS;
-      for (let i = 0; i < excess; i += 1) {
+      for (let i = 0; i < entries.length - MAX_TRACKED_AGENT_FINGERPRINTS; i += 1) {
         delete data.agents[entries[i]![0]];
       }
     }
 
-    await writeOperationalFileAtomic(
-      getAgentFingerprintsPath(),
-      `${JSON.stringify(data, null, 2)}\n`,
-    );
+    await agentFingerprintsStore.write(data);
   });
 }
 
 export async function removeAgentContextFingerprint(agentId: string): Promise<void> {
   if (!agentId) return;
   await withTargetLock(FINGERPRINT_LOCK_KEY, async () => {
-    const data = await readAgentFingerprintsFile();
+    const data = await agentFingerprintsStore.read();
     if (!(agentId in data.agents)) return;
     delete data.agents[agentId];
-    await writeOperationalFileAtomic(
-      getAgentFingerprintsPath(),
-      `${JSON.stringify(data, null, 2)}\n`,
-    );
+    await agentFingerprintsStore.write(data);
   });
 }
 
@@ -675,33 +564,9 @@ export async function getRecordedAgentContextFingerprint(
   agentId: string,
 ): Promise<StoredAgentFingerprintRecord | null> {
   return withTargetLock(FINGERPRINT_LOCK_KEY, async () => {
-    const data = await readAgentFingerprintsFile();
+    const data = await agentFingerprintsStore.read();
     return data.agents[agentId] ?? null;
   });
-}
-
-function extractEngineerMetaForDrift(agent: {
-  labels?: Readonly<Record<string, string>> | null;
-  metadata?: Readonly<Record<string, unknown>> | null;
-}): { engineerSlug: string; contextFingerprint?: string } | null {
-  const rawMeta = agent.metadata?.[ENGINEER_METADATA_KEY];
-  const parsedMeta =
-    rawMeta && typeof rawMeta === "object" && !Array.isArray(rawMeta)
-      ? EngineerAgentMetadataSchema.safeParse(rawMeta)
-      : null;
-
-  const slug =
-    (parsedMeta?.success ? slugify(parsedMeta.data.engineerSlug) : "") ||
-    (agent.labels?.[ENGINEER_LABEL_KEY] ? slugify(agent.labels[ENGINEER_LABEL_KEY]) : "");
-
-  if (!slug) return null;
-
-  return {
-    engineerSlug: slug,
-    ...(parsedMeta?.success && parsedMeta.data.contextFingerprint
-      ? { contextFingerprint: parsedMeta.data.contextFingerprint }
-      : {}),
-  };
 }
 
 export async function checkAgentContextDrift(
@@ -721,13 +586,8 @@ export async function checkAgentContextDrift(
     return { engineerSlug: null, stale: false };
   }
 
-  const meta = extractEngineerMetaForDrift({
-    labels: agent.labels,
-    metadata: agent.metadata,
-  });
-  if (!meta) {
-    return { engineerSlug: null, stale: false };
-  }
+  const meta = extractAgentEngineerMetadata({ labels: agent.labels, metadata: agent.metadata });
+  if (!meta) return { engineerSlug: null, stale: false };
 
   const recorded = await getRecordedAgentContextFingerprint(input.agentId);
   const baselineFingerprint = recorded?.fingerprint ?? meta.contextFingerprint ?? null;
@@ -735,32 +595,24 @@ export async function checkAgentContextDrift(
     return { engineerSlug: meta.engineerSlug, stale: false };
   }
 
-  let bound: Awaited<ReturnType<typeof resolveBoundWorkspace>> | null = null;
-  try {
-    bound = await resolveBoundWorkspace(paseo, input.workspaceId);
-  } catch {
-    bound = null;
-  }
-
-  const [allEngineers, teamRead] = await Promise.all([
+  const [bound, allEngineers] = await Promise.all([
+    resolveBoundWorkspace(paseo, input.workspaceId).catch(() => null),
     listEngineers(),
-    bound ? readProjectTeam(bound.projectPath, bound.projectRootPath) : Promise.resolve(null),
   ]);
+  const teamRead = bound ? await readProjectTeam(bound.projectPath, bound.projectRootPath) : null;
 
   const assignedMap = teamRead && !teamRead.parseError ? teamRead.config.engineers : {};
   const assigned: WorkspaceEngineerEntry[] = [];
   for (const eng of allEngineers) {
+    if (!Object.hasOwn(assignedMap, eng.slug)) continue;
     const asgn = assignedMap[eng.slug];
     if (!asgn) continue;
-    assigned.push({
-      engineer: eng,
-      projectInstructions: asgn.instructions ?? "",
-      isDefault: asgn.default === true,
-      activeInstances: [],
-    });
+    assigned.push({ engineer: eng, isDefault: asgn.default === true, activeInstances: [] });
   }
 
-  const assignment = assignedMap[meta.engineerSlug] ?? null;
+  const assignment = Object.hasOwn(assignedMap, meta.engineerSlug)
+    ? assignedMap[meta.engineerSlug]
+    : null;
   const engineer =
     allEngineers.find((e) => e.slug === meta.engineerSlug) ??
     (await getEngineer(meta.engineerSlug).catch(() => null));

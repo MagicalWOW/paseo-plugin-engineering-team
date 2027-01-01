@@ -19,7 +19,6 @@
 | `~/.paseo/paseo-engineers/engineers/<slug>.md` | Global Engineer definition (YAML frontmatter + Markdown sections). |
 | `~/.paseo/paseo-engineers/memory/<slug>/` | Global Engineer memory, decisions, topics, and archive (not managed by CLI). |
 | `~/.paseo/paseo-engineers/skills/<slug>/` | Global Engineer skills (not managed by CLI). |
-| `~/.paseo/paseo-engineers/skills/_shared/` | Team global shared skills (not managed by CLI). |
 | `<project>/.paseo/engineers.json` | Per-project team assignments (format version 1). |
 | `<project>/.paseo/engineers/<slug>/` | Per-project Engineer memory, decisions, and skills (not managed by CLI). |
 
@@ -75,9 +74,8 @@ All `project` subcommands accept `--project <path>` (must be a non-empty existin
 | Command | Options |
 | --- | --- |
 | `project list` | `--project <path>` |
-| `project assign <slug>` | `--project <path>`, `--instructions <text>` / `--instructions-file <path>`, `--default` / `--no-default`, `--project-memory` / `--no-project-memory`, `--mute-global-memory` / `--no-mute-global-memory`, `--project-skills` / `--no-project-skills`, `--allow-missing` |
+| `project assign <slug>` | `--project <path>`, `--default` / `--no-default`, `--project-memory` / `--no-project-memory`, `--mute-global-memory` / `--no-mute-global-memory`, `--project-skills` / `--no-project-skills`, `--allow-missing` |
 | `project unassign <slug>` | `--project <path>` |
-| `project set-instructions <slug>` | `--project <path>`, `--instructions <text>` (`""` clears) or `--instructions-file <path>` (one required; Engineer must already be assigned) |
 | `project set-default (<slug> \| --none)` | `--project <path>`, `--none` (mutually exclusive with `<slug>`; `<slug>` must already be assigned; `--none` does not create `.paseo/engineers.json` when absent) |
 
 ## Flag aliases and option parsing
@@ -105,7 +103,7 @@ Guild parsing:
 
 Text and `--*-file <path>` parsing:
 
-- Both inline text flags and `--*-file` inputs strip any leading UTF-8 BOM, normalize CRLF/CR line endings to LF, and trim trailing whitespace. Role sections on Engineers also trim leading whitespace when saved.
+- Both inline role section flags and `--*-file` inputs strip any leading UTF-8 BOM, normalize CRLF/CR line endings to LF, and trim leading and trailing whitespace when saved.
 - Pass `-` to read from standard input (at most one file flag per command may use `-`).
 - Passing both `--<field>` and `--<field>-file`, or an empty `--<field>-file ""`, fails.
 
@@ -155,8 +153,7 @@ Global Engineer object (`show`, `create`, `edit`, `duplicate`; array for `list`)
       "exists": true,
       "name": "Frontend Dev",
       "guilds": ["UX", "Frontend"],
-      "default": true,
-      "instructions": "Run npm run typecheck before finishing."
+      "default": true
     }
   ]
 }
@@ -167,9 +164,8 @@ Global Engineer object (`show`, `create`, `edit`, `duplicate`; array for `list`)
 Other JSON responses:
 
 - `delete`: `{ "deleted": true, "slug": "<slug>" }`
-- `project assign`: `{ "projectPath", "teamFile", "slug", "assigned": true, "default", "exists", "instructions", ...optional toggles }`
+- `project assign`: `{ "projectPath", "teamFile", "slug", "assigned": true, "default", "exists", ...optional toggles }`
 - `project unassign`: `{ "projectPath", "teamFile", "slug", "unassigned": true }`
-- `project set-instructions`: `{ "projectPath", "teamFile", "slug", "default", "instructions" }`
 - `project set-default`: `{ "projectPath", "teamFile", "defaultSlug": "<slug>" | null }`
 
 ## On-disk file formats (reference only)
@@ -225,7 +221,6 @@ Project team JSON (`<project>/.paseo/engineers.json`):
   "version": 1,
   "engineers": {
     "frontend-dev": {
-      "instructions": "Use the repo component library.",
       "default": true,
       "projectMemoryEnabled": true,
       "muteGlobalMemory": false,

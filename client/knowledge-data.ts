@@ -12,21 +12,22 @@ import {
   knowledgeListRpc,
   knowledgeReadRpc,
   knowledgeWriteRpc,
-  sharedSkillSetEnabledRpc,
 } from "../shared/rpc";
 import type {
   DreamConfig,
   KnowledgeFile,
   KnowledgeTarget,
-  MemoryTarget,
 } from "../shared/types";
 import {
+  getErrorMessage,
   TEAM_DREAM_SETTINGS_ROOT,
   TEAM_DRIFT_ROOT,
   TEAM_JOURNAL_ROOT,
   TEAM_KNOWLEDGE_ROOT,
   useTeamChangedSync,
 } from "./host-data";
+
+export { getErrorMessage };
 
 const EMPTY_INPUT = {} as const;
 
@@ -48,11 +49,21 @@ export function normalizeKnowledgeTarget<T extends KnowledgeTarget>(target: T): 
       engineerSlug: target.engineerSlug.trim(),
     };
   }
-  if (target.scope === "global") {
-    return {
-      ...target,
-      engineerSlug: target.engineerSlug.trim(),
-    };
+  return {
+    ...target,
+    engineerSlug: target.engineerSlug.trim(),
+  };
+}
+
+function normalizeOptionalTarget(
+  target: KnowledgeTarget | null,
+): KnowledgeTarget | null {
+  return target ? normalizeKnowledgeTarget(target) : null;
+}
+
+function requireTarget(target: KnowledgeTarget | null): KnowledgeTarget {
+  if (!target) {
+    throw new Error("Knowledge target is required.");
   }
   return target;
 }
@@ -65,10 +76,7 @@ export function knowledgeTargetKeyParts(target: KnowledgeTarget): readonly strin
       target.engineerSlug.trim(),
     ];
   }
-  if (target.scope === "global") {
-    return ["global", target.engineerSlug.trim()];
-  }
-  return ["shared"];
+  return ["global", target.engineerSlug.trim()];
 }
 
 export function knowledgeTargetSignature(
@@ -80,12 +88,8 @@ export function knowledgeTargetSignature(
 }
 
 export function knowledgeFileKey(file: KnowledgeFile): string {
-  if (file.kind === "topic") {
-    return `topic:${file.id}`;
-  }
-  if (file.kind === "skill") {
-    return `skill:${file.id}:${file.path}`;
-  }
+  if (file.kind === "topic") return `topic:${file.id}`;
+  if (file.kind === "skill") return `skill:${file.id}:${file.path}`;
   return file.kind;
 }
 
@@ -119,13 +123,6 @@ export function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-export function getErrorMessage(error: unknown): string {
-  if (error instanceof Error) {
-    return error.message;
-  }
-  return String(error);
-}
-
 export function isConflictError(error: unknown): boolean {
   if (error && typeof error === "object" && "code" in error) {
     const code = (error as { code?: unknown }).code;
@@ -133,58 +130,65 @@ export function isConflictError(error: unknown): boolean {
       return true;
     }
   }
-  const message = getErrorMessage(error).trim();
-  return /^CONFLICT(?::|\b)/i.test(message);
+  return /^CONFLICT(?::|\b)/i.test(getErrorMessage(error).trim());
 }
 
+const targetRootKey = (hostId: string, target: KnowledgeTarget) =>
+  [...TEAM_KNOWLEDGE_ROOT, hostId, ...knowledgeTargetKeyParts(target)] as const;
+const journalRootKey = (hostId: string, target: KnowledgeTarget) =>
+  [...TEAM_JOURNAL_ROOT, hostId, ...knowledgeTargetKeyParts(target)] as const;
+
 export const KNOWLEDGE_QUERY_KEYS = {
-  targetRoot: (hostId: string, target: KnowledgeTarget) =>
-    [...TEAM_KNOWLEDGE_ROOT, hostId, ...knowledgeTargetKeyParts(target)] as const,
+  targetRoot: targetRootKey,
   list: (hostId: string, target: KnowledgeTarget) =>
-    [
-      ...TEAM_KNOWLEDGE_ROOT,
-      hostId,
-      ...knowledgeTargetKeyParts(target),
-      "list",
-    ] as const,
+    [...targetRootKey(hostId, target), "list"] as const,
   read: (hostId: string, target: KnowledgeTarget, file: KnowledgeFile) =>
-    [
-      ...TEAM_KNOWLEDGE_ROOT,
-      hostId,
-      ...knowledgeTargetKeyParts(target),
-      "read",
-      knowledgeFileKey(file),
-    ] as const,
-  journalRoot: (hostId: string, target: KnowledgeTarget) =>
-    [...TEAM_JOURNAL_ROOT, hostId, ...knowledgeTargetKeyParts(target)] as const,
+    [...targetRootKey(hostId, target), "read", knowledgeFileKey(file)] as const,
+  journalRoot: journalRootKey,
   journalList: (hostId: string, target: KnowledgeTarget, cursor?: string) =>
-    [
-      ...TEAM_JOURNAL_ROOT,
-      hostId,
-      ...knowledgeTargetKeyParts(target),
-      "list",
-      cursor ?? "",
-    ] as const,
+    [...journalRootKey(hostId, target), "list", cursor ?? ""] as const,
   journalEntry: (hostId: string, target: KnowledgeTarget, id: string) =>
-    [
-      ...TEAM_JOURNAL_ROOT,
-      hostId,
-      ...knowledgeTargetKeyParts(target),
-      "entry",
-      id,
-    ] as const,
+    [...journalRootKey(hostId, target), "entry", id] as const,
   dreamSettings: (hostId: string) =>
     [...TEAM_DREAM_SETTINGS_ROOT, hostId] as const,
   contextDrift: (hostId: string, workspaceId: string, agentId: string) =>
     [...TEAM_DRIFT_ROOT, hostId, workspaceId, agentId] as const,
 } as const;
 
+function useKnowledgeTargetMutation<
+  TInput extends { hostId: string; target: KnowledgeTarget },
+  TResult,
+>(
+  mutationFn: (
+    input: TInput,
+    normalizedTarget: KnowledgeTarget,
+  ) => Promise<TResult>,
+) {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: (input: TInput) =>
+      mutationFn(input, normalizeKnowledgeTarget(input.target)),
+    onSuccess: (_data, variables) => {
+      const normalized = normalizeKnowledgeTarget(variables.target);
+      void queryClient.invalidateQueries({
+        queryKey: KNOWLEDGE_QUERY_KEYS.targetRoot(variables.hostId, normalized),
+      });
+      void queryClient.invalidateQueries({
+        queryKey: KNOWLEDGE_QUERY_KEYS.journalRoot(variables.hostId, normalized),
+      });
+      void queryClient.invalidateQueries({ queryKey: TEAM_DRIFT_ROOT });
+    },
+  });
+}
+
 export function useKnowledgeList(
   hostId: string,
   target: KnowledgeTarget | null,
   enabled = true,
+  pollDream = true,
 ) {
-  const normalizedTarget = target ? normalizeKnowledgeTarget(target) : null;
+  const normalizedTarget = normalizeOptionalTarget(target);
   const isEnabled = enabled && normalizedTarget !== null;
   useTeamChangedSync(isEnabled);
   const knowledgeList = useRpc(knowledgeListRpc);
@@ -198,15 +202,11 @@ export function useKnowledgeList(
     refetchOnMount: "always",
     refetchOnWindowFocus: true,
     refetchInterval: (query) => {
+      if (!pollDream) return false;
       const status = query.state.data?.dream?.status;
       return status === "queued" || status === "running" ? 4_000 : false;
     },
-    queryFn: () => {
-      if (!normalizedTarget) {
-        throw new Error("Knowledge target is required.");
-      }
-      return knowledgeList({ target: normalizedTarget });
-    },
+    queryFn: () => knowledgeList({ target: requireTarget(normalizedTarget) }),
   });
 }
 
@@ -216,7 +216,7 @@ export function useKnowledgeRead(
   file: KnowledgeFile | null,
   enabled = true,
 ) {
-  const normalizedTarget = target ? normalizeKnowledgeTarget(target) : null;
+  const normalizedTarget = normalizeOptionalTarget(target);
   const isEnabled = enabled && normalizedTarget !== null && file !== null;
   const knowledgeRead = useRpc(knowledgeReadRpc);
 
@@ -229,101 +229,54 @@ export function useKnowledgeRead(
     staleTime: 0,
     refetchOnMount: "always",
     queryFn: () => {
-      if (!normalizedTarget || !file) {
-        throw new Error("Knowledge target and file are required.");
-      }
-      return knowledgeRead({ target: normalizedTarget, file });
+      if (!file) throw new Error("Knowledge target and file are required.");
+      return knowledgeRead({ target: requireTarget(normalizedTarget), file });
     },
   });
 }
 
 export function useKnowledgeWrite() {
-  const queryClient = useQueryClient();
   const knowledgeWrite = useRpc(knowledgeWriteRpc);
 
-  return useMutation({
-    mutationFn: (input: {
-      hostId: string;
-      target: KnowledgeTarget;
-      file: KnowledgeFile;
-      expectedRevision: string | null;
-      text: string;
-    }) =>
+  return useKnowledgeTargetMutation(
+    (
+      input: {
+        hostId: string;
+        target: KnowledgeTarget;
+        file: KnowledgeFile;
+        expectedRevision: string | null;
+        text: string;
+      },
+      target,
+    ) =>
       knowledgeWrite({
-        target: normalizeKnowledgeTarget(input.target),
+        target,
         file: input.file,
         expectedRevision: input.expectedRevision,
         text: input.text,
       }),
-    onSuccess: (_data, variables) => {
-      const normalized = normalizeKnowledgeTarget(variables.target);
-      void queryClient.invalidateQueries({
-        queryKey: KNOWLEDGE_QUERY_KEYS.targetRoot(variables.hostId, normalized),
-      });
-      void queryClient.invalidateQueries({
-        queryKey: KNOWLEDGE_QUERY_KEYS.journalRoot(variables.hostId, normalized),
-      });
-      void queryClient.invalidateQueries({ queryKey: TEAM_DRIFT_ROOT });
-    },
-  });
+  );
 }
 
 export function useKnowledgeDelete() {
-  const queryClient = useQueryClient();
   const knowledgeDelete = useRpc(knowledgeDeleteRpc);
 
-  return useMutation({
-    mutationFn: (input: {
-      hostId: string;
-      target: KnowledgeTarget;
-      file: KnowledgeFile;
-      expectedRevision: string | null;
-    }) =>
+  return useKnowledgeTargetMutation(
+    (
+      input: {
+        hostId: string;
+        target: KnowledgeTarget;
+        file: KnowledgeFile;
+        expectedRevision: string | null;
+      },
+      target,
+    ) =>
       knowledgeDelete({
-        target: normalizeKnowledgeTarget(input.target),
+        target,
         file: input.file,
         expectedRevision: input.expectedRevision,
       }),
-    onSuccess: (_data, variables) => {
-      const normalized = normalizeKnowledgeTarget(variables.target);
-      void queryClient.invalidateQueries({
-        queryKey: KNOWLEDGE_QUERY_KEYS.targetRoot(variables.hostId, normalized),
-      });
-      void queryClient.invalidateQueries({
-        queryKey: KNOWLEDGE_QUERY_KEYS.journalRoot(variables.hostId, normalized),
-      });
-      void queryClient.invalidateQueries({ queryKey: TEAM_DRIFT_ROOT });
-    },
-  });
-}
-
-export function useSharedSkillSetEnabled() {
-  const queryClient = useQueryClient();
-  const setEnabled = useRpc(sharedSkillSetEnabledRpc);
-
-  return useMutation({
-    mutationFn: (input: {
-      hostId: string;
-      id: string;
-      enabled: boolean;
-      expectedRevision: string;
-    }) =>
-      setEnabled({
-        id: input.id,
-        enabled: input.enabled,
-        expectedRevision: input.expectedRevision,
-      }),
-    onSuccess: (_data, variables) => {
-      const sharedTarget: KnowledgeTarget = { scope: "shared" };
-      void queryClient.invalidateQueries({
-        queryKey: KNOWLEDGE_QUERY_KEYS.targetRoot(variables.hostId, sharedTarget),
-      });
-      void queryClient.invalidateQueries({
-        queryKey: KNOWLEDGE_QUERY_KEYS.journalRoot(variables.hostId, sharedTarget),
-      });
-      void queryClient.invalidateQueries({ queryKey: TEAM_DRIFT_ROOT });
-    },
-  });
+  );
 }
 
 export function useJournalList(
@@ -332,7 +285,7 @@ export function useJournalList(
   cursor?: string,
   enabled = true,
 ) {
-  const normalizedTarget = target ? normalizeKnowledgeTarget(target) : null;
+  const normalizedTarget = normalizeOptionalTarget(target);
   const isEnabled = enabled && normalizedTarget !== null;
   useTeamChangedSync(isEnabled);
   const journalList = useRpc(journalListRpc);
@@ -344,15 +297,11 @@ export function useJournalList(
     enabled: isEnabled,
     staleTime: 5_000,
     refetchOnMount: "always",
-    queryFn: () => {
-      if (!normalizedTarget) {
-        throw new Error("Knowledge target is required.");
-      }
-      return journalList({
-        target: normalizedTarget,
+    queryFn: () =>
+      journalList({
+        target: requireTarget(normalizedTarget),
         ...(cursor ? { cursor } : {}),
-      });
-    },
+      }),
   });
 }
 
@@ -362,7 +311,7 @@ export function useJournalEntry(
   id: string | null,
   enabled = true,
 ) {
-  const normalizedTarget = target ? normalizeKnowledgeTarget(target) : null;
+  const normalizedTarget = normalizeOptionalTarget(target);
   const cleanId = id?.trim() ?? "";
   const isEnabled = enabled && normalizedTarget !== null && cleanId.length > 0;
   const journalGet = useRpc(journalGetRpc);
@@ -375,39 +324,22 @@ export function useJournalEntry(
     enabled: isEnabled,
     staleTime: 30_000,
     queryFn: () => {
-      if (!normalizedTarget || !cleanId) {
-        throw new Error("Journal target and entry id are required.");
-      }
-      return journalGet({ target: normalizedTarget, id: cleanId });
+      if (!cleanId) throw new Error("Journal target and entry id are required.");
+      return journalGet({
+        target: requireTarget(normalizedTarget),
+        id: cleanId,
+      });
     },
   });
 }
 
 export function useJournalUndo() {
-  const queryClient = useQueryClient();
   const journalUndo = useRpc(journalUndoRpc);
 
-  return useMutation({
-    mutationFn: (input: {
-      hostId: string;
-      target: KnowledgeTarget;
-      id: string;
-    }) =>
-      journalUndo({
-        target: normalizeKnowledgeTarget(input.target),
-        id: input.id,
-      }),
-    onSuccess: (_data, variables) => {
-      const normalized = normalizeKnowledgeTarget(variables.target);
-      void queryClient.invalidateQueries({
-        queryKey: KNOWLEDGE_QUERY_KEYS.targetRoot(variables.hostId, normalized),
-      });
-      void queryClient.invalidateQueries({
-        queryKey: KNOWLEDGE_QUERY_KEYS.journalRoot(variables.hostId, normalized),
-      });
-      void queryClient.invalidateQueries({ queryKey: TEAM_DRIFT_ROOT });
-    },
-  });
+  return useKnowledgeTargetMutation(
+    (input: { hostId: string; target: KnowledgeTarget; id: string }, target) =>
+      journalUndo({ target, id: input.id }),
+  );
 }
 
 export function useDreamSettings(hostId: string, enabled = true) {
@@ -447,23 +379,12 @@ export function useSaveDreamSettings() {
 }
 
 export function useDreamStart() {
-  const queryClient = useQueryClient();
   const dreamStart = useRpc(dreamStartRpc);
 
-  return useMutation({
-    mutationFn: (input: { hostId: string; target: MemoryTarget }) =>
-      dreamStart({ target: normalizeKnowledgeTarget(input.target) }),
-    onSuccess: (_data, variables) => {
-      const normalized = normalizeKnowledgeTarget(variables.target);
-      void queryClient.invalidateQueries({
-        queryKey: KNOWLEDGE_QUERY_KEYS.targetRoot(variables.hostId, normalized),
-      });
-      void queryClient.invalidateQueries({
-        queryKey: KNOWLEDGE_QUERY_KEYS.journalRoot(variables.hostId, normalized),
-      });
-      void queryClient.invalidateQueries({ queryKey: TEAM_DRIFT_ROOT });
-    },
-  });
+  return useKnowledgeTargetMutation(
+    (_input: { hostId: string; target: KnowledgeTarget }, target) =>
+      dreamStart({ target }),
+  );
 }
 
 export function useContextDrift(

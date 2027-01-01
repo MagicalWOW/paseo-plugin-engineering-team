@@ -1,6 +1,7 @@
 import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { runCli } from "../../scripts/paseo-engineers.mjs";
 import {
   ENGINEER_GUILDS_LABEL_KEY,
   ENGINEER_LABEL_KEY,
@@ -155,7 +156,63 @@ export async function createTempEnv(prefix = "paseo-engineers-test-") {
   };
 }
 
-export async function waitFor(predicate, { timeoutMs = 3000, intervalMs = 10 } = {}) {
+export function makeToolContext(paseo, agentOverrides = {}) {
+  return {
+    paseo,
+    agent: makeHookAgent(agentOverrides),
+    notifications: {},
+    signal: new AbortController().signal,
+  };
+}
+
+export function createDeferred() {
+  let resolve;
+  let reject;
+  const promise = new Promise((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+export async function withIsolatedTempDir(prefix, fn) {
+  const root = await realpath(await mkdtemp(path.join(tmpdir(), prefix)));
+  const paseoHome = path.join(root, "paseo-home");
+  const engineersDir = path.join(paseoHome, "paseo-engineers", "engineers");
+  const projectDir = path.join(root, "project");
+  await Promise.all([
+    mkdir(engineersDir, { recursive: true }),
+    mkdir(projectDir, { recursive: true }),
+  ]);
+  try {
+    return await fn({ root, paseoHome, engineersDir, projectDir });
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+}
+
+export function invokeCli(argv, { engineersDir, cwd, env } = {}) {
+  let stdout = "";
+  let stderr = "";
+  const code = runCli(argv, {
+    engineersDir,
+    cwd,
+    env: env ?? {},
+    stdout: {
+      write(chunk) {
+        stdout += String(chunk);
+      },
+    },
+    stderr: {
+      write(chunk) {
+        stderr += String(chunk);
+      },
+    },
+  });
+  return { code, stdout, stderr };
+}
+
+export async function waitFor(predicate, { timeoutMs = 3000, intervalMs = 2 } = {}) {
   const deadline = Date.now() + timeoutMs;
   while (true) {
     const result = await predicate();

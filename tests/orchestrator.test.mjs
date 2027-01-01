@@ -42,7 +42,7 @@ async function setupProject(env, engineers, assignments) {
     version: 1,
     engineers:
       assignments ??
-      Object.fromEntries(engineers.map((e) => [e.slug, { instructions: `Rules for ${e.slug}` }])),
+      Object.fromEntries(engineers.map((e) => [e.slug, {}])),
   });
 }
 
@@ -135,7 +135,7 @@ test("startOrMessageEngineer start path merges profile options, sets metadata/la
     const call2 = mock.calls.agentsCreate[2];
     assert.equal(call2.metadata[ENGINEER_METADATA_KEY].inlineContextInjected, true);
     assert.match(call2.prompt, /\[Engineering Team Context\]/);
-    assert.match(call2.prompt, /Rules for inline-eng/);
+    assert.match(call2.prompt, /Inline Eng/);
     assert.match(call2.prompt, /Acknowledge briefly/);
 
     // Error paths on resolveEngineerAgentConfig
@@ -435,7 +435,7 @@ test("previewRoleContext covers assigned/unassigned and native/inline across cus
     assert.equal(profileRes.assigned, true);
     assert.equal(profileRes.needsInlineContext, true);
     assert.match(profileRes.contextBlock, /\[Engineering Team Context\]/);
-    assert.match(profileRes.contextBlock, /Rules for eng-profile/);
+    assert.match(profileRes.contextBlock, /Engineer Role: Profile \(@eng-profile\)/);
     assert.match(profileRes.contextFingerprint, /^[a-f0-9]{64}$/);
 
     // Explicit provider + modelConfigMode override
@@ -446,7 +446,7 @@ test("previewRoleContext covers assigned/unassigned and native/inline across cus
       provider: "synth-prev-inline/model-x",
     });
     assert.equal(overrideRes.needsInlineContext, true);
-    assert.match(overrideRes.contextBlock, /Rules for eng-native/);
+    assert.match(overrideRes.contextBlock, /Engineer Role: Native \(@eng-native\)/);
   } finally {
     await env.cleanup();
   }

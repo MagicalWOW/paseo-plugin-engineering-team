@@ -6,9 +6,8 @@ import {
 import { z } from "zod";
 import { engineerGuildSlugs, slugify } from "../shared/types";
 import { resolveEngineerContext } from "./context-resolver";
-import { isDreamAgent } from "./knowledge";
+import { extractAgentEngineerMetadata, isDreamAgent } from "./knowledge";
 import {
-  extractAgentEngineerMetadata,
   findEngineerByHandle,
   listAllWorkspacesActiveEngineers,
   listWorkspaceTeam,
@@ -18,7 +17,6 @@ import {
   startOrMessageEngineer,
   type WorkspaceTeamSnapshot,
 } from "./orchestrator";
-import { resolveBoundWorkspace } from "./project-binding";
 import { formatAttributedMessage } from "./prompts";
 import { executeSkillManage } from "./skills";
 import { getEngineer } from "./storage";
@@ -52,7 +50,7 @@ async function resolveCallerAttribution(
 
   let fromWorkspaceName: string | null = null;
   if (context.agent.workspaceId) {
-    if (prefetchedTeam && prefetchedTeam.workspaceId === context.agent.workspaceId) {
+    if (prefetchedTeam?.workspaceId === context.agent.workspaceId) {
       fromWorkspaceName = prefetchedTeam.workspaceName;
     } else {
       const ws = await resolveWorkspaceContext(
@@ -80,13 +78,10 @@ async function resolveTeamAndCaller(
   team: WorkspaceTeamSnapshot;
   caller: Awaited<ReturnType<typeof resolveCallerAttribution>>;
 }> {
-  const isSameWorkspace = targetWorkspaceId === context.agent.workspaceId;
-  if (isSameWorkspace) {
+  if (targetWorkspaceId === context.agent.workspaceId) {
     const team = await listWorkspaceTeam(context.paseo, targetWorkspaceId, context.agent.cwd);
-    const caller = await resolveCallerAttribution(context, team);
-    return { team, caller };
+    return { team, caller: await resolveCallerAttribution(context, team) };
   }
-
   const [team, caller] = await Promise.all([
     listWorkspaceTeam(context.paseo, targetWorkspaceId),
     resolveCallerAttribution(context),
@@ -111,9 +106,7 @@ export function createEngineerTools(): AgentToolDefinition[] {
       if (scope === "all_workspaces") {
         const allActive = await listAllWorkspacesActiveEngineers(context.paseo);
         const filtered = guildFilter
-          ? allActive.filter((item) =>
-              item.guilds.some((guild) => slugify(guild) === guildFilter),
-            )
+          ? allActive.filter((item) => item.guilds.some((guild) => slugify(guild) === guildFilter))
           : allActive;
 
         const lines =
@@ -133,11 +126,7 @@ export function createEngineerTools(): AgentToolDefinition[] {
 
         return {
           text: lines.join("\n"),
-          structuredContent: {
-            scope,
-            guild: guildFilter,
-            activeEngineers: filtered,
-          },
+          structuredContent: { scope, guild: guildFilter, activeEngineers: filtered },
         };
       }
 
@@ -169,21 +158,16 @@ export function createEngineerTools(): AgentToolDefinition[] {
         };
       }
 
-      const lines = entries.map((entry) => {
-        const { engineer, activeInstances } = entry;
+      const lines = entries.map(({ engineer, activeInstances }) => {
         const guildText = engineer.guilds.length > 0 ? engineer.guilds.join(", ") : "none";
         const activeText =
           activeInstances.length > 0
-            ? activeInstances
-                .map((inst) => `${inst.agentId} (${inst.status})`)
-                .join(", ")
+            ? activeInstances.map((inst) => `${inst.agentId} (${inst.status})`).join(", ")
             : "inactive";
         const parts = [
           `- ${engineer.name} (@${engineer.slug}) | Guilds: ${guildText} | Active: ${activeText}`,
         ];
-        if (engineer.goal.trim()) {
-          parts.push(`  Goal: ${engineer.goal.trim().replace(/\s+/g, " ")}`);
-        }
+        if (engineer.goal.trim()) parts.push(`  Goal: ${engineer.goal.trim().replace(/\s+/g, " ")}`);
         if (engineer.whenToCall.trim()) {
           parts.push(`  When to call: ${engineer.whenToCall.trim().replace(/\s+/g, " ")}`);
         }
@@ -231,10 +215,12 @@ export function createEngineerTools(): AgentToolDefinition[] {
         if (targetWorkspaceId !== callerWorkspaceId) {
           await resolveBoundTeam(context.paseo, callerTeam);
           team = await listWorkspaceTeam(context.paseo, targetWorkspaceId);
-          // Resolve the destination name once, then check the exact identity in the caller's roster.
           const target = findEngineerByHandle(team.assigned, input.engineer);
           if (!target || !callerTeam.assigned.some(({ engineer }) => engineer.slug === target.engineer.slug)) {
-            return { isError: true, text: "The Engineer must be assigned to both the current and destination projects." };
+            return {
+              isError: true,
+              text: "The Engineer must be assigned to both the current and destination projects.",
+            };
           }
         }
         const caller = await resolveCallerAttribution(context, callerTeam);
@@ -258,10 +244,7 @@ export function createEngineerTools(): AgentToolDefinition[] {
           structuredContent: result,
         };
       } catch (error) {
-        return {
-          isError: true,
-          text: error instanceof Error ? error.message : String(error),
-        };
+        return { isError: true, text: error instanceof Error ? error.message : String(error) };
       }
     },
   });
@@ -289,32 +272,27 @@ export function createEngineerTools(): AgentToolDefinition[] {
       if (input.agentId?.trim()) {
         const targetAgentId = input.agentId.trim();
         if (targetAgentId === context.agent.id) {
+          return { isError: true, text: "INVALID: Cannot send a message to yourself." };
+        }
+
+        const [refreshedTarget, caller] = await Promise.all([
+          context.paseo.agents.ref(targetAgentId).refresh().catch(() => null),
+          resolveCallerAttribution(context),
+        ]);
+        const targetAgent = refreshedTarget?.agent;
+        if (
+          targetAgent &&
+          (targetAgent.background ||
+            targetAgent.internal ||
+            targetAgent.archivedAt ||
+            isDreamAgent(targetAgent))
+        ) {
           return {
             isError: true,
-            text: "INVALID: Cannot send a message to yourself.",
+            text: `DISABLED: Refusing to message background, internal, archived, or dream helper agent "${targetAgentId}".`,
           };
         }
 
-        const refreshedTarget = await context.paseo.agents
-          .ref(targetAgentId)
-          .refresh()
-          .catch(() => null);
-        if (refreshedTarget?.agent) {
-          const targetAgent = refreshedTarget.agent;
-          if (
-            targetAgent.background ||
-            targetAgent.internal ||
-            targetAgent.archivedAt ||
-            isDreamAgent(targetAgent)
-          ) {
-            return {
-              isError: true,
-              text: `DISABLED: Refusing to message background, internal, archived, or dream helper agent "${targetAgentId}".`,
-            };
-          }
-        }
-
-        const caller = await resolveCallerAttribution(context);
         const formatted = formatAttributedMessage({
           message: input.message,
           fromLabel: caller.fromLabel,
@@ -361,10 +339,7 @@ export function createEngineerTools(): AgentToolDefinition[] {
         };
       }
       const targetSlug = entry.engineer.slug;
-      const activeInstances = entry.activeInstances.filter(
-        (inst) => inst.agentId !== context.agent.id,
-      );
-
+      const activeInstances = entry.activeInstances.filter((inst) => inst.agentId !== context.agent.id);
       if (activeInstances.length === 0) {
         return {
           isError: true,
@@ -419,10 +394,7 @@ export function createEngineerTools(): AgentToolDefinition[] {
     async execute(input, context) {
       const targetWorkspaceId = input.workspaceId?.trim() || context.agent.workspaceId;
       if (!targetWorkspaceId) {
-        return {
-          isError: true,
-          text: "No workspaceId available. Provide workspaceId explicitly.",
-        };
+        return { isError: true, text: "No workspaceId available. Provide workspaceId explicitly." };
       }
 
       const { team, caller } = await resolveTeamAndCaller(context, targetWorkspaceId);
@@ -444,9 +416,7 @@ export function createEngineerTools(): AgentToolDefinition[] {
           `Notified ${result.deliveries.length} active Engineer${result.deliveries.length === 1 ? "" : "s"} in guild "${result.guild}": ${result.deliveries.map((d) => `${d.engineerName} (@${d.engineerSlug}, ${d.agentId})`).join(", ")}.`,
         );
       }
-      for (const warning of result.warnings) {
-        lines.push(`Warning: ${warning}`);
-      }
+      for (const warning of result.warnings) lines.push(`Warning: ${warning}`);
 
       return {
         text: lines.join("\n") || `No active Engineers notified for guild "${result.guild}".`,
@@ -460,52 +430,43 @@ export function createEngineerTools(): AgentToolDefinition[] {
     name: "engineers_get_context",
     title: "Get Engineer Context",
     description:
-      "Return this Engineer's full global definition, project-specific instructions, and the current workspace's Engineering Team roster.",
+      "Return this Engineer's full global definition and the current workspace's Engineering Team roster.",
     input: z.object({}),
     async execute(_input, context) {
       let meta = extractAgentEngineerMetadata({ metadata: context.agent.metadata });
-      if (!meta) {
-        const refreshed = await context.paseo.agents
-          .ref(context.agent.id)
-          .refresh()
-          .catch(() => null);
-        if (refreshed?.agent) {
-          meta = extractAgentEngineerMetadata({
-            labels: refreshed.agent.labels,
-            metadata: refreshed.agent.metadata,
-          });
-        }
+      const [refreshed, team] = await Promise.all([
+        meta
+          ? Promise.resolve(null)
+          : context.paseo.agents.ref(context.agent.id).refresh().catch(() => null),
+        context.agent.workspaceId
+          ? listWorkspaceTeam(context.paseo, context.agent.workspaceId, context.agent.cwd)
+          : Promise.resolve(null),
+      ]);
+      if (!meta && refreshed?.agent) {
+        meta = extractAgentEngineerMetadata({
+          labels: refreshed.agent.labels,
+          metadata: refreshed.agent.metadata,
+        });
       }
-
-      const team = context.agent.workspaceId
-        ? await listWorkspaceTeam(context.paseo, context.agent.workspaceId, context.agent.cwd)
-        : null;
 
       const assignedEntry =
         meta && team ? findEngineerByHandle(team.assigned, meta.engineerSlug) : null;
-      const engineer =
-        assignedEntry?.engineer ?? (meta ? await getEngineer(meta.engineerSlug) : null);
-      const projectInstructions = assignedEntry?.projectInstructions ?? "";
-
-      let verifiedProjectPath: string | null = null;
-      if (context.agent.workspaceId) {
-        const bound = await resolveBoundWorkspace(
-          context.paseo,
-          context.agent.workspaceId,
-        ).catch(() => null);
-        verifiedProjectPath = bound?.projectPath ?? null;
-      }
+      const [engineer, bound] = await Promise.all([
+        assignedEntry?.engineer
+          ? Promise.resolve(assignedEntry.engineer)
+          : meta
+            ? getEngineer(meta.engineerSlug)
+            : Promise.resolve(null),
+        team ? resolveBoundTeam(context.paseo, team).catch(() => null) : Promise.resolve(null),
+      ]);
+      const verifiedProjectPath = bound?.projectPath ?? null;
 
       const resolvedContext = await resolveEngineerContext({
         paseo: context.paseo,
         engineer,
         assigned: team?.assigned ?? [],
         assignment:
-          assignedEntry && team
-            ? (team.assignments[assignedEntry.engineer.slug] ?? {
-                instructions: projectInstructions,
-              })
-            : null,
+          assignedEntry && team ? (team.assignments[assignedEntry.engineer.slug] ?? {}) : null,
         projectPath: verifiedProjectPath,
         projectName: team?.projectName ?? null,
         isAssignedEngineer: Boolean(assignedEntry && verifiedProjectPath),
@@ -514,41 +475,24 @@ export function createEngineerTools(): AgentToolDefinition[] {
       const lines: string[] = [];
       if (engineer) {
         lines.push(`Engineer: ${engineer.name} (@${engineer.slug})`);
-        if (engineer.guilds.length > 0) {
-          lines.push(`Guilds: ${engineer.guilds.join(", ")}`);
+        if (engineer.guilds.length > 0) lines.push(`Guilds: ${engineer.guilds.join(", ")}`);
+        for (const [label, value] of [
+          ["Goal", engineer.goal],
+          ["Job Description", engineer.jobDescription],
+          ["Success Criteria", engineer.successCriteria],
+          ["When to Call", engineer.whenToCall],
+          ["What Not to Do", engineer.whatNotToDo],
+        ] as const) {
+          if (value?.trim()) lines.push(`\n${label}:\n${value.trim()}`);
         }
-        if (engineer.goal.trim()) {
-          lines.push(`\nGoal:\n${engineer.goal.trim()}`);
-        }
-        if (engineer.jobDescription.trim()) {
-          lines.push(`\nJob Description:\n${engineer.jobDescription.trim()}`);
-        }
-        if (engineer.successCriteria?.trim()) {
-          lines.push(`\nSuccess Criteria:\n${engineer.successCriteria.trim()}`);
-        }
-        if (engineer.whenToCall.trim()) {
-          lines.push(`\nWhen to Call:\n${engineer.whenToCall.trim()}`);
-        }
-        if (engineer.whatNotToDo.trim()) {
-          lines.push(`\nWhat Not to Do:\n${engineer.whatNotToDo.trim()}`);
-        }
-        if (projectInstructions.trim()) {
-          lines.push(`\nProject-Specific Instructions:\n${projectInstructions.trim()}`);
-        }
-        if (resolvedContext.knowledgePrompt) {
-          lines.push(`\n${resolvedContext.knowledgePrompt}`);
-        }
-        if (resolvedContext.skillsPrompt) {
-          lines.push(`\n${resolvedContext.skillsPrompt}`);
-        }
+        if (resolvedContext.knowledgePrompt) lines.push(`\n${resolvedContext.knowledgePrompt}`);
+        if (resolvedContext.skillsPrompt) lines.push(`\n${resolvedContext.skillsPrompt}`);
       } else {
         lines.push("This tab is not running as a configured Engineer.");
       }
 
       if (team && team.assigned.length > 0) {
-        lines.push(
-          `\nProject Team (${team.projectName || team.workspaceName || team.workspaceId}):`,
-        );
+        lines.push(`\nProject Team (${team.projectName || team.workspaceName || team.workspaceId}):`);
         for (const entry of team.assigned) {
           const activeLabel =
             entry.activeInstances.length > 0
@@ -564,7 +508,6 @@ export function createEngineerTools(): AgentToolDefinition[] {
         text: lines.join("\n"),
         structuredContent: {
           engineer,
-          projectInstructions,
           workspaceId: context.agent.workspaceId,
           projectName: team?.projectName ?? null,
           assigned: team?.assigned ?? [],
@@ -584,7 +527,7 @@ export function createEngineerTools(): AgentToolDefinition[] {
     name: "engineers_skill_manage",
     title: "Manage Engineer Skills",
     description:
-      "List, read, create, patch, edit, delete, or manage supporting files in Engineer skills across project (default), global, or shared scopes. Newly created shared skills start pending until enabled by a user in the UI.",
+      "List, read, create, patch, edit, delete, or manage supporting files in Engineer skills across project (default) or global scopes.",
     input: z.object({
       action: z.enum([
         "list",
@@ -596,7 +539,7 @@ export function createEngineerTools(): AgentToolDefinition[] {
         "write_file",
         "remove_file",
       ]),
-      scope: z.enum(["project", "global", "shared"]).optional(),
+      scope: z.enum(["project", "global"]).optional(),
       id: z.string().optional(),
       path: z.string().optional(),
       text: z.string().optional(),
@@ -607,15 +550,9 @@ export function createEngineerTools(): AgentToolDefinition[] {
     async execute(input, context) {
       try {
         const result = await executeSkillManage(input, context);
-        return {
-          text: result.text,
-          structuredContent: result.structuredContent,
-        };
+        return { text: result.text, structuredContent: result.structuredContent };
       } catch (error) {
-        return {
-          isError: true,
-          text: error instanceof Error ? error.message : String(error),
-        };
+        return { isError: true, text: error instanceof Error ? error.message : String(error) };
       }
     },
   });

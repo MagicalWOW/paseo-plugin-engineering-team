@@ -5,19 +5,15 @@ import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import { z } from "zod";
 import {
   DreamConfigSchema,
-  ENGINEER_LABEL_KEY,
-  ENGINEER_METADATA_KEY,
-  EngineerAgentMetadataSchema,
   formatProviderModelSpec,
   isGlobalMemoryIncluded,
-  slugify,
   type DreamConfig,
   type DreamState,
   type EngineerConfig,
   type KnowledgeTarget,
-  type MemoryTarget,
 } from "../shared/types";
 import {
+  assertRevisionMatches,
   commitKnowledgeBatchLocked,
   ensureJournalRecovered,
   withTargetLock,
@@ -25,27 +21,24 @@ import {
   type StoredJournalChange,
 } from "./journal";
 import {
-  ACTIVE_FILE_MAX_BYTES,
-  ACTIVE_FILE_MAX_LINES,
   DREAM_METADATA_KEY,
   MAX_MEMORY_FILE_BYTES,
-  buildBoundKnowledgeTarget,
-  getKnowledgeFileSegments,
+  createCachedJsonStore,
   getPluginDataDir,
-  isDreamAgent,
   isEnoent,
   knowledgeError,
-  listTopicIdsInScope,
   measureActiveFile,
-  readSafeTextFile,
+  mergeProfileOptions,
+  readMemoryCoreFiles,
+  resolveAgentProfile,
+  resolveAssignedAgentById,
   resolveKnowledgeTarget,
   sha256Text,
   validateTopicId,
   writeOperationalFileAtomic,
   type ResolvedKnowledgeTarget,
 } from "./knowledge";
-import { resolveBoundWorkspace } from "./project-binding";
-import { emitTeamChange, getEngineer, readProjectTeam } from "./storage";
+import { emitTeamChange } from "./storage";
 
 type PaseoApi = PluginHandlerContext["paseo"];
 type PaseoAgentConfig = Parameters<PaseoApi["agents"]["create"]>[0]["config"];
@@ -54,21 +47,22 @@ const DREAM_SETTINGS_LOCK_KEY = "__dream_settings__";
 const DREAM_STATE_LOCK_KEY = "__dream_state__";
 const DREAM_COOLDOWN_MS = 10 * 60 * 1000;
 const DREAM_RUN_TIMEOUT_MS = 180_000;
-
 const DEFAULT_DREAM_CONFIG: DreamConfig = { mode: "inherit" };
+
+const VALID_DREAM_STATUSES = new Set<DreamState["status"]>([
+  "idle",
+  "queued",
+  "running",
+  "completed",
+  "failed",
+  "canceled",
+]);
 
 const DreamOutputSchema = z
   .object({
     memory: z.string(),
     decisions: z.string(),
-    topics: z.array(
-      z
-        .object({
-          id: z.string().min(1),
-          text: z.string(),
-        })
-        .strict(),
-    ),
+    topics: z.array(z.object({ id: z.string().min(1), text: z.string() }).strict()),
     archiveAppend: z.string(),
   })
   .strict();
@@ -90,7 +84,6 @@ interface DreamStateFile {
   targets: Record<string, StoredDreamTargetState>;
 }
 
-// Track active helper archive callbacks per targetKey so cancellation & finally never double-archive.
 const activeHelperHandles = new Map<string, { agentId: string; archive: () => Promise<void> }>();
 const pendingAbandonedHelperIds = new Set<string>();
 const dreamRecoveryByDataDir = new Map<string, Promise<void>>();
@@ -107,21 +100,11 @@ export async function getDreamSettings(): Promise<{
   config: DreamConfig;
   revision: string | null;
 }> {
-  const filePath = getDreamSettingsPath();
   try {
-    const raw = await fs.readFile(filePath, "utf8");
-    const parsed = DreamConfigSchema.parse(JSON.parse(raw));
-    return {
-      config: parsed,
-      revision: sha256Text(raw),
-    };
+    const raw = await fs.readFile(getDreamSettingsPath(), "utf8");
+    return { config: DreamConfigSchema.parse(JSON.parse(raw)), revision: sha256Text(raw) };
   } catch (error) {
-    if (isEnoent(error)) {
-      return {
-        config: { ...DEFAULT_DREAM_CONFIG },
-        revision: null,
-      };
-    }
+    if (isEnoent(error)) return { config: { ...DEFAULT_DREAM_CONFIG }, revision: null };
     throw knowledgeError(
       "UNAVAILABLE",
       `Failed to read dream settings: ${error instanceof Error ? error.message : String(error)}`,
@@ -130,22 +113,15 @@ export async function getDreamSettings(): Promise<{
 }
 
 function normalizeDreamConfig(config: DreamConfig): DreamConfig {
-  if (config.mode === "inherit") {
-    return { mode: "inherit" };
-  }
+  if (config.mode === "inherit") return { mode: "inherit" };
   if (config.mode === "profile") {
     const profileId = config.profileId.trim();
-    if (!profileId) {
-      throw knowledgeError("INVALID", "Dream profileId must be a non-empty string.");
-    }
+    if (!profileId) throw knowledgeError("INVALID", "Dream profileId must be a non-empty string.");
     return { mode: "profile", profileId };
   }
   const provider = config.provider.trim();
-  const model = config.model.trim();
-  if (!provider) {
-    throw knowledgeError("INVALID", "Dream custom provider must be a non-empty string.");
-  }
-  return { mode: "custom", provider, model };
+  if (!provider) throw knowledgeError("INVALID", "Dream custom provider must be a non-empty string.");
+  return { mode: "custom", provider, model: config.model.trim() };
 }
 
 export async function saveDreamSettings(input: {
@@ -158,38 +134,22 @@ export async function saveDreamSettings(input: {
   return withTargetLock(DREAM_SETTINGS_LOCK_KEY, async () => {
     let currentRevision: string | null = null;
     try {
-      const existingRaw = await fs.readFile(filePath, "utf8");
-      currentRevision = sha256Text(existingRaw);
+      currentRevision = sha256Text(await fs.readFile(filePath, "utf8"));
     } catch (error) {
-      if (!isEnoent(error)) {
-        throw error;
-      }
+      if (!isEnoent(error)) throw error;
     }
 
-    if (input.expectedRevision !== currentRevision) {
-      throw knowledgeError(
-        "CONFLICT",
-        `Dream settings revision mismatch: expected ${input.expectedRevision ?? "null"}, found ${currentRevision ?? "null"}.`,
-      );
-    }
-
+    assertRevisionMatches(input.expectedRevision, currentRevision, "dream settings");
     const serialized = `${JSON.stringify(normalized, null, 2)}\n`;
     await writeOperationalFileAtomic(filePath, serialized);
     emitTeamChange("settings");
-    return {
-      config: normalized,
-      revision: sha256Text(serialized),
-    };
+    return { config: normalized, revision: sha256Text(serialized) };
   });
 }
 
 // ============================================================================
 // Operational dream state persistence (dream-state.json)
 // ============================================================================
-
-function getDreamStatePath(): string {
-  return path.join(getPluginDataDir(), "dream-state.json");
-}
 
 function emptyStoredDreamState(): StoredDreamTargetState {
   return {
@@ -206,41 +166,31 @@ function emptyStoredDreamState(): StoredDreamTargetState {
 }
 
 function toWireDreamState(stored: StoredDreamTargetState | null | undefined): DreamState {
-  if (!stored) {
-    return { status: "idle", jobId: null, error: null };
-  }
-  return {
-    status: stored.status,
-    jobId: stored.jobId,
-    error: stored.error,
-  };
+  return stored
+    ? { status: stored.status, jobId: stored.jobId, error: stored.error }
+    : { status: "idle", jobId: null, error: null };
 }
 
-async function readDreamStateFile(): Promise<DreamStateFile> {
-  const filePath = getDreamStatePath();
-  try {
-    const raw = await fs.readFile(filePath, "utf8");
-    const parsed = JSON.parse(raw) as Partial<DreamStateFile>;
+function isActiveDreamStatus(status: DreamState["status"]): boolean {
+  return status === "queued" || status === "running";
+}
+
+const dreamStateStore = createCachedJsonStore<DreamStateFile>(
+  () => path.join(getPluginDataDir(), "dream-state.json"),
+  () => ({ version: 1, targets: {} }),
+  (raw) => {
+    const parsed = raw as Partial<DreamStateFile>;
     const targets: Record<string, StoredDreamTargetState> = {};
     if (parsed && typeof parsed.targets === "object" && parsed.targets !== null) {
       for (const [key, val] of Object.entries(parsed.targets)) {
         if (!val || typeof val !== "object") continue;
         targets[key] = {
           generation: typeof val.generation === "number" ? val.generation : 0,
-          status:
-            val.status === "idle" ||
-            val.status === "queued" ||
-            val.status === "running" ||
-            val.status === "completed" ||
-            val.status === "failed" ||
-            val.status === "canceled"
-              ? val.status
-              : "idle",
+          status: VALID_DREAM_STATUSES.has(val.status) ? val.status : "idle",
           jobId: typeof val.jobId === "string" ? val.jobId : null,
           error: typeof val.error === "string" ? val.error : null,
           helperAgentId: typeof val.helperAgentId === "string" ? val.helperAgentId : null,
-          sourceProjectPath:
-            typeof val.sourceProjectPath === "string" ? val.sourceProjectPath : null,
+          sourceProjectPath: typeof val.sourceProjectPath === "string" ? val.sourceProjectPath : null,
           lastInputDigest: typeof val.lastInputDigest === "string" ? val.lastInputDigest : null,
           lastOutputDigest: typeof val.lastOutputDigest === "string" ? val.lastOutputDigest : null,
           lastDreamAt: typeof val.lastDreamAt === "number" ? val.lastDreamAt : null,
@@ -248,28 +198,15 @@ async function readDreamStateFile(): Promise<DreamStateFile> {
       }
     }
     return { version: 1, targets };
-  } catch (error) {
-    if (isEnoent(error)) {
-      return { version: 1, targets: {} };
-    }
-    console.error(`[paseo-engineers] Failed to read "${filePath}":`, error);
-    return { version: 1, targets: {} };
-  }
-}
-
-async function writeDreamStateFile(data: DreamStateFile): Promise<void> {
-  await writeOperationalFileAtomic(getDreamStatePath(), `${JSON.stringify(data, null, 2)}\n`);
-}
+  },
+);
 
 export async function getDreamStateForTarget(
-  target: KnowledgeTarget,
+  _target: KnowledgeTarget,
   targetKey: string,
-): Promise<DreamState | null> {
-  if (target.scope === "shared") {
-    return null;
-  }
+): Promise<DreamState> {
   await ensureDreamRecovered();
-  const data = await readDreamStateFile();
+  const data = await dreamStateStore.read();
   return toWireDreamState(data.targets[targetKey]);
 }
 
@@ -280,11 +217,11 @@ async function cancelMatchingDreams(
   let emitted = false;
 
   await withTargetLock(DREAM_STATE_LOCK_KEY, async () => {
-    const data = await readDreamStateFile();
+    const data = await dreamStateStore.read();
     let changed = false;
     for (const [targetKey, existing] of Object.entries(data.targets)) {
       if (!predicate(targetKey, existing)) continue;
-      const wasActive = existing.status === "queued" || existing.status === "running";
+      const wasActive = isActiveDreamStatus(existing.status);
       existing.generation += 1;
       existing.lastInputDigest = null;
       existing.sourceProjectPath = null;
@@ -301,17 +238,13 @@ async function cancelMatchingDreams(
       }
       changed = true;
     }
-    if (changed) {
-      await writeDreamStateFile(data);
-    }
+    if (changed) await dreamStateStore.write(data);
   });
 
-  for (const archive of helpersToArchive) {
-    await archive();
+  if (helpersToArchive.length > 0) {
+    await Promise.all(helpersToArchive.map((archive) => archive()));
   }
-  if (emitted) {
-    emitTeamChange("dream");
-  }
+  if (emitted) emitTeamChange("dream");
 }
 
 export async function cancelDreamsForTarget(targetKey: string): Promise<void> {
@@ -335,42 +268,39 @@ export async function cancelGlobalDreamsForMutedProject(
   slug: string,
 ): Promise<void> {
   const normalizedSlug = slug.trim().toLowerCase();
-  const canonicalProject = path.resolve(projectPath);
   if (!normalizedSlug) return;
+  const canonicalProject = path.resolve(projectPath);
   await ensureDreamRecovered();
   const globalKey = `global:${normalizedSlug}`;
   await cancelMatchingDreams(
     (key, state) =>
       key === globalKey &&
-      (state.status === "queued" || state.status === "running") &&
+      isActiveDreamStatus(state.status) &&
       state.sourceProjectPath !== null &&
       path.resolve(state.sourceProjectPath) === canonicalProject,
   );
 }
 
 export async function cancelAllActiveDreams(): Promise<void> {
-  await cancelMatchingDreams(
-    (_key, state) => state.status === "queued" || state.status === "running",
-  );
+  await cancelMatchingDreams((_key, state) => isActiveDreamStatus(state.status));
 }
 
 async function runRecoverAbandonedDreamJobs(paseo?: PaseoApi | null): Promise<void> {
+  dreamStateStore.invalidate();
   const abandonedAgentIds: string[] = [];
   const abandonedJobIds = new Set<string>();
   let changed = false;
 
   await withTargetLock(DREAM_STATE_LOCK_KEY, async () => {
-    const data = await readDreamStateFile();
+    const data = await dreamStateStore.read();
     for (const [targetKey, state] of Object.entries(data.targets)) {
-      if (state.status === "queued" || state.status === "running") {
+      if (isActiveDreamStatus(state.status)) {
         state.generation += 1;
         state.status = "canceled";
         state.error = "Interrupted by plugin reload or daemon restart.";
         state.lastInputDigest = null;
         state.sourceProjectPath = null;
-        if (state.jobId) {
-          abandonedJobIds.add(state.jobId);
-        }
+        if (state.jobId) abandonedJobIds.add(state.jobId);
         if (state.helperAgentId) {
           abandonedAgentIds.push(state.helperAgentId);
           state.helperAgentId = null;
@@ -383,46 +313,41 @@ async function runRecoverAbandonedDreamJobs(paseo?: PaseoApi | null): Promise<vo
         changed = true;
       }
     }
-    if (changed) {
-      await writeDreamStateFile(data);
-    }
+    if (changed) await dreamStateStore.write(data);
   });
 
-  // Remove abandoned scratch directories (both named abandoned jobs and any stale orphan scratch dirs).
   const scratchRoot = path.join(getPluginDataDir(), "dream-scratch");
-  for (const jobId of abandonedJobIds) {
-    await fs.rm(path.join(scratchRoot, jobId), { recursive: true, force: true }).catch(() => {});
-  }
+  await Promise.all(
+    Array.from(abandonedJobIds, (jobId) =>
+      fs.rm(path.join(scratchRoot, jobId), { recursive: true, force: true }).catch(() => {}),
+    ),
+  );
   try {
-    const activeEntries = await fs.readdir(scratchRoot);
+    const [activeEntries, latestState] = await Promise.all([
+      fs.readdir(scratchRoot),
+      dreamStateStore.read(),
+    ]);
     const activeJobIds = new Set<string>();
-    const latestState = await readDreamStateFile();
     for (const st of Object.values(latestState.targets)) {
-      if ((st.status === "queued" || st.status === "running") && st.jobId) {
-        activeJobIds.add(st.jobId);
-      }
+      if (isActiveDreamStatus(st.status) && st.jobId) activeJobIds.add(st.jobId);
     }
-    for (const name of activeEntries) {
-      if (!activeJobIds.has(name)) {
-        await fs.rm(path.join(scratchRoot, name), { recursive: true, force: true }).catch(() => {});
-      }
-    }
+    await Promise.all(
+      activeEntries
+        .filter((name) => !activeJobIds.has(name))
+        .map((name) => fs.rm(path.join(scratchRoot, name), { recursive: true, force: true }).catch(() => {})),
+    );
   } catch {
     // Scratch root may not exist yet.
   }
 
   if (paseo) {
-    for (const agentId of abandonedAgentIds) {
-      await paseo.agents.ref(agentId).archive().catch(() => {});
-    }
+    await Promise.all(
+      abandonedAgentIds.map((agentId) => paseo.agents.ref(agentId).archive().catch(() => {})),
+    );
   } else {
-    for (const agentId of abandonedAgentIds) {
-      pendingAbandonedHelperIds.add(agentId);
-    }
+    for (const agentId of abandonedAgentIds) pendingAbandonedHelperIds.add(agentId);
   }
-  if (changed) {
-    emitTeamChange("dream");
-  }
+  if (changed) emitTeamChange("dream");
 }
 
 export async function recoverAbandonedDreamJobs(paseo?: PaseoApi | null): Promise<void> {
@@ -446,9 +371,7 @@ export async function flushAbandonedDreamHelpers(paseo: PaseoApi): Promise<void>
   if (pendingAbandonedHelperIds.size === 0) return;
   const ids = Array.from(pendingAbandonedHelperIds);
   pendingAbandonedHelperIds.clear();
-  for (const agentId of ids) {
-    await paseo.agents.ref(agentId).archive().catch(() => {});
-  }
+  await Promise.all(ids.map((agentId) => paseo.agents.ref(agentId).archive().catch(() => {})));
 }
 
 // ============================================================================
@@ -460,8 +383,7 @@ async function resolveProfileToAgentConfig(
   profileId: string,
   contextLabel: string,
 ): Promise<PaseoAgentConfig> {
-  const { config: daemonConfig } = await paseo.config.get();
-  const profile = daemonConfig.agentProfiles?.find((item) => item.id === profileId);
+  const profile = await resolveAgentProfile(paseo, profileId);
   if (!profile) {
     throw knowledgeError(
       "UNAVAILABLE",
@@ -475,10 +397,7 @@ async function resolveProfileToAgentConfig(
       `Agent profile "${profile.name || profileId}" (${contextLabel}) has no provider configured.`,
     );
   }
-  const mergedOptions: Record<string, unknown> = {
-    ...(profile.featureValues ?? {}),
-    ...(profile.options ?? {}),
-  };
+  const mergedOptions = mergeProfileOptions(profile);
   return {
     provider: formatProviderModelSpec(provider, profile.model),
     ...(profile.modeId ? { modeId: profile.modeId } : {}),
@@ -492,21 +411,15 @@ export async function resolveDreamAgentConfig(
   engineer: EngineerConfig | null,
   dreamSettings: DreamConfig,
 ): Promise<PaseoAgentConfig> {
-  // 1. Explicit dream settings override.
   if (dreamSettings.mode === "profile") {
     return resolveProfileToAgentConfig(paseo, dreamSettings.profileId, "dream settings");
   }
   if (dreamSettings.mode === "custom") {
     const provider = dreamSettings.provider.trim();
-    if (!provider) {
-      throw knowledgeError("UNAVAILABLE", "Dream settings custom provider is empty.");
-    }
-    return {
-      provider: formatProviderModelSpec(provider, dreamSettings.model),
-    };
+    if (!provider) throw knowledgeError("UNAVAILABLE", "Dream settings custom provider is empty.");
+    return { provider: formatProviderModelSpec(provider, dreamSettings.model) };
   }
 
-  // 2. Engineer's own configured profile or provider/model.
   if (engineer) {
     if (engineer.modelConfigMode === "profile" && engineer.agentProfileId.trim()) {
       return resolveProfileToAgentConfig(
@@ -516,19 +429,19 @@ export async function resolveDreamAgentConfig(
       );
     }
     if (engineer.provider.trim()) {
-      const hasOptions = Object.keys(engineer.providerOptions).length > 0;
       return {
         provider: formatProviderModelSpec(engineer.provider, engineer.model),
         ...(engineer.modeId.trim() ? { modeId: engineer.modeId.trim() } : {}),
         ...(engineer.thinkingOptionId.trim()
           ? { thinkingOptionId: engineer.thinkingOptionId.trim() }
           : {}),
-        ...(hasOptions ? { options: { ...engineer.providerOptions } } : {}),
+        ...(Object.keys(engineer.providerOptions).length > 0
+          ? { options: { ...engineer.providerOptions } }
+          : {}),
       };
     }
   }
 
-  // 3. Fallback: first enabled ready provider from snapshot.
   const snapshot = await paseo.providers.snapshot();
   const readyEntry = snapshot.entries.find(
     (entry) => entry.enabled === true && entry.status === "ready",
@@ -539,7 +452,6 @@ export async function resolveDreamAgentConfig(
       "No enabled ready provider is available to run Engineer dreaming.",
     );
   }
-
   const defaultModel = readyEntry.models?.find(
     (m) => m.isDefault === true && m.isSelectable !== false,
   );
@@ -586,7 +498,7 @@ function buildDreamPrompt(input: {
     "- Mark outdated decisions as `Superseded by ...` while preserving rationale.",
     "- Move ONLY already-superseded old entries into `archiveAppend` (append-only text to append to `decisions-archive.md`). Keep active decisions and their rationale in `decisions`.",
     "- Never silently erase decision rationale.",
-    "- Leave `archiveAppend` as an empty string \"\" if nothing should be archived.",
+    '- Leave `archiveAppend` as an empty string "" if nothing should be archived.',
     "",
     "Respond with ONLY a single strict JSON object matching this exact shape:",
     '{ "memory": string, "decisions": string, "topics": [{ "id": string, "text": string }], "archiveAppend": string }',
@@ -603,15 +515,10 @@ function buildDreamPrompt(input: {
 
 function parseStrictDreamJson(rawMessage: string): z.infer<typeof DreamOutputSchema> {
   const trimmed = rawMessage.trim();
-  if (!trimmed) {
-    throw knowledgeError("INVALID", "Dream agent returned an empty response.");
-  }
+  if (!trimmed) throw knowledgeError("INVALID", "Dream agent returned an empty response.");
 
-  let jsonCandidate = trimmed;
   const fencedMatch = trimmed.match(/^```(?:json)?[ \t]*\n([\s\S]*?)\n```$/);
-  if (fencedMatch) {
-    jsonCandidate = fencedMatch[1]!.trim();
-  }
+  const jsonCandidate = fencedMatch ? fencedMatch[1]!.trim() : trimmed;
 
   let parsedRaw: unknown;
   try {
@@ -637,6 +544,13 @@ function normalizeTrailingNewline(text: string): string {
   return text.length > 0 && !text.endsWith("\n") ? `${text}\n` : text;
 }
 
+function appendArchiveContent(existing: string | null, addition: string): string {
+  const cleanAddition = addition.trim();
+  if (!cleanAddition) return existing ?? "";
+  if (!existing || existing.trim().length === 0) return `${cleanAddition}\n`;
+  return `${normalizeTrailingNewline(existing)}\n${cleanAddition}\n`;
+}
+
 function validateDreamOutputSafety(input: {
   output: z.infer<typeof DreamOutputSchema>;
   beforeMemory: string | null;
@@ -646,43 +560,25 @@ function validateDreamOutputSafety(input: {
 }): void {
   const { output, beforeMemory, beforeDecisions, beforeArchive, existingTopicIds } = input;
 
-  // Reject blank-destructive wipes.
-  if (beforeMemory && beforeMemory.trim().length > 0 && output.memory.trim().length === 0) {
-    throw knowledgeError(
-      "INVALID",
-      "Dream output blanked non-empty memory.md; rejecting destructive result.",
-    );
+  if (beforeMemory?.trim() && output.memory.trim().length === 0) {
+    throw knowledgeError("INVALID", "Dream output blanked non-empty memory.md; rejecting destructive result.");
   }
-  if (
-    beforeDecisions &&
-    beforeDecisions.trim().length > 0 &&
-    output.decisions.trim().length === 0
-  ) {
-    throw knowledgeError(
-      "INVALID",
-      "Dream output blanked non-empty decisions.md; rejecting destructive result.",
-    );
+  if (beforeDecisions?.trim() && output.decisions.trim().length === 0) {
+    throw knowledgeError("INVALID", "Dream output blanked non-empty decisions.md; rejecting destructive result.");
   }
 
-  // Reject oversized outputs AFTER adding trailing newline.
-  const finalMemory = normalizeTrailingNewline(output.memory);
-  const finalDecisions = normalizeTrailingNewline(output.decisions);
-  if (Buffer.byteLength(finalMemory, "utf8") > MAX_MEMORY_FILE_BYTES) {
-    throw knowledgeError("INVALID", "Dream output memory.md exceeds maximum file size.");
-  }
-  if (Buffer.byteLength(finalDecisions, "utf8") > MAX_MEMORY_FILE_BYTES) {
-    throw knowledgeError("INVALID", "Dream output decisions.md exceeds maximum file size.");
-  }
-  if (Buffer.byteLength(output.archiveAppend, "utf8") > MAX_MEMORY_FILE_BYTES) {
-    throw knowledgeError("INVALID", "Dream output archiveAppend exceeds maximum file size.");
-  }
-
-  const finalArchive = appendArchiveContent(beforeArchive, output.archiveAppend);
-  if (Buffer.byteLength(finalArchive, "utf8") > MAX_MEMORY_FILE_BYTES) {
+  const assertMax = (text: string, label: string) => {
+    if (Buffer.byteLength(text, "utf8") > MAX_MEMORY_FILE_BYTES) {
+      throw knowledgeError("INVALID", `Dream output ${label} exceeds maximum file size.`);
+    }
+  };
+  assertMax(normalizeTrailingNewline(output.memory), "memory.md");
+  assertMax(normalizeTrailingNewline(output.decisions), "decisions.md");
+  assertMax(output.archiveAppend, "archiveAppend");
+  if (Buffer.byteLength(appendArchiveContent(beforeArchive, output.archiveAppend), "utf8") > MAX_MEMORY_FILE_BYTES) {
     throw knowledgeError("INVALID", "Dream output would make decisions-archive.md exceed maximum size.");
   }
 
-  // Validate new topic IDs & content (checking size AFTER trailing newline).
   const seenTopics = new Set<string>();
   for (const topic of output.topics) {
     const id = validateTopicId(topic.id);
@@ -699,23 +595,8 @@ function validateDreamOutputSafety(input: {
     if (topic.text.trim().length === 0) {
       throw knowledgeError("INVALID", `Dream output created empty topic "${id}".`);
     }
-    const finalTopicText = normalizeTrailingNewline(topic.text);
-    if (Buffer.byteLength(finalTopicText, "utf8") > MAX_MEMORY_FILE_BYTES) {
-      throw knowledgeError("INVALID", `Dream output topic "${id}" exceeds maximum file size.`);
-    }
+    assertMax(normalizeTrailingNewline(topic.text), `topic "${id}"`);
   }
-}
-
-function appendArchiveContent(existing: string | null, addition: string): string {
-  const cleanAddition = addition.trim();
-  if (!cleanAddition) {
-    return existing ?? "";
-  }
-  if (!existing || existing.trim().length === 0) {
-    return `${cleanAddition}\n`;
-  }
-  const base = existing.endsWith("\n") ? existing : `${existing}\n`;
-  return `${base}\n${cleanAddition}\n`;
 }
 
 function computeDreamDigest(memoryText: string | null, decisionsText: string | null): string {
@@ -732,7 +613,7 @@ function computeDreamDigest(memoryText: string | null, decisionsText: string | n
 // ============================================================================
 
 async function isGenerationCurrent(targetKey: string, generation: number): Promise<boolean> {
-  const data = await readDreamStateFile();
+  const data = await dreamStateStore.read();
   return (data.targets[targetKey]?.generation ?? 0) === generation;
 }
 
@@ -743,42 +624,32 @@ async function updateDreamStateIfGeneration(
 ): Promise<boolean> {
   let updated = false;
   await withTargetLock(DREAM_STATE_LOCK_KEY, async () => {
-    const data = await readDreamStateFile();
+    const data = await dreamStateStore.read();
     const state = data.targets[targetKey];
-    if (!state || state.generation !== generation) {
-      return;
-    }
+    if (!state || state.generation !== generation) return;
     updater(state);
-    await writeDreamStateFile(data);
+    await dreamStateStore.write(data);
     updated = true;
   });
-  if (updated) {
-    emitTeamChange("dream");
-  }
+  if (updated) emitTeamChange("dream");
   return updated;
 }
 
 async function revalidateTargetForDreamCommit(
   paseo: PaseoApi,
-  target: MemoryTarget,
+  target: KnowledgeTarget,
   sourceProjectPath?: string | null,
 ): Promise<ResolvedKnowledgeTarget> {
   const resolved = await resolveKnowledgeTarget(paseo, target);
   if (target.scope === "project") {
     if (resolved.parseError) {
-      throw knowledgeError(
-        "UNAVAILABLE",
-        `Project team configuration is malformed: ${resolved.parseError}`,
-      );
+      throw knowledgeError("UNAVAILABLE", `Project team configuration is malformed: ${resolved.parseError}`);
     }
     if (!resolved.engineer || !resolved.assigned) {
       throw knowledgeError("UNASSIGNED", `Engineer @${target.engineerSlug} is no longer assigned.`);
     }
     if (!resolved.memoryEnabled) {
-      throw knowledgeError(
-        "DISABLED",
-        `Project memory is disabled for @${target.engineerSlug}.`,
-      );
+      throw knowledgeError("DISABLED", `Project memory is disabled for @${target.engineerSlug}.`);
     }
     return resolved;
   }
@@ -790,7 +661,6 @@ async function revalidateTargetForDreamCommit(
     throw knowledgeError("DISABLED", `Global memory is disabled for @${target.engineerSlug}.`);
   }
 
-  // If triggered from a project context, strictly re-validate assignment & muteGlobalMemory (never fail open).
   if (sourceProjectPath) {
     const projectResolved = await resolveKnowledgeTarget(paseo, {
       scope: "project",
@@ -798,10 +668,7 @@ async function revalidateTargetForDreamCommit(
       engineerSlug: target.engineerSlug,
     });
     if (projectResolved.parseError) {
-      throw knowledgeError(
-        "UNAVAILABLE",
-        `Project team configuration is malformed: ${projectResolved.parseError}`,
-      );
+      throw knowledgeError("UNAVAILABLE", `Project team configuration is malformed: ${projectResolved.parseError}`);
     }
     if (!projectResolved.assigned) {
       throw knowledgeError(
@@ -810,10 +677,7 @@ async function revalidateTargetForDreamCommit(
       );
     }
     if (projectResolved.muteGlobalMemory) {
-      throw knowledgeError(
-        "DISABLED",
-        `Global memory is muted for @${target.engineerSlug} in this project.`,
-      );
+      throw knowledgeError("DISABLED", `Global memory is muted for @${target.engineerSlug} in this project.`);
     }
   }
 
@@ -822,7 +686,7 @@ async function revalidateTargetForDreamCommit(
 
 async function executeDreamJob(input: {
   paseo: PaseoApi;
-  target: MemoryTarget;
+  target: KnowledgeTarget;
   targetKey: string;
   jobId: string;
   generation: number;
@@ -840,56 +704,34 @@ async function executeDreamJob(input: {
     });
     if (!stillRunning) return;
 
-    // Step 1: Snapshot base state under target lock.
     const snapshot = await withTargetLock(targetKey, async () => {
       const resolved = await revalidateTargetForDreamCommit(paseo, target, sourceProjectPath);
-      const [memoryText, decisionsText, archiveText, existingTopicIds] = await Promise.all([
-        readSafeTextFile(
-          resolved.rootDir,
-          getKnowledgeFileSegments(resolved.target, { kind: "memory" }),
-          MAX_MEMORY_FILE_BYTES,
-        ),
-        readSafeTextFile(
-          resolved.rootDir,
-          getKnowledgeFileSegments(resolved.target, { kind: "decisions" }),
-          MAX_MEMORY_FILE_BYTES,
-        ),
-        readSafeTextFile(
-          resolved.rootDir,
-          getKnowledgeFileSegments(resolved.target, { kind: "archive" }),
-          MAX_MEMORY_FILE_BYTES,
-        ),
-        listTopicIdsInScope(resolved.rootDir, resolved.target),
-      ]);
+      const core = await readMemoryCoreFiles(resolved.rootDir, resolved.target, {
+        includeArchive: true,
+        includeTopics: true,
+      });
       return {
         resolved,
-        memoryText,
-        decisionsText,
-        archiveText,
-        memoryRev: memoryText === null ? null : sha256Text(memoryText),
-        decisionsRev: decisionsText === null ? null : sha256Text(decisionsText),
-        archiveRev: archiveText === null ? null : sha256Text(archiveText),
-        existingTopicIds,
+        memoryText: core.memory,
+        decisionsText: core.decisions,
+        archiveText: core.archive,
+        memoryRev: core.memory === null ? null : sha256Text(core.memory),
+        decisionsRev: core.decisions === null ? null : sha256Text(core.decisions),
+        archiveRev: core.archive === null ? null : sha256Text(core.archive),
+        existingTopicIds: core.topicIds,
       };
     });
 
-    if (!(await isGenerationCurrent(targetKey, generation))) {
-      return;
-    }
+    if (!(await isGenerationCurrent(targetKey, generation))) return;
 
-    // Step 2: Resolve dream model config.
     const { config: dreamSettings } = await getDreamSettings();
     const agentConfig = await resolveDreamAgentConfig(
       paseo,
       snapshot.resolved.engineer,
       dreamSettings,
     );
+    if (!(await isGenerationCurrent(targetKey, generation))) return;
 
-    if (!(await isGenerationCurrent(targetKey, generation))) {
-      return;
-    }
-
-    // Step 3: Create isolated background helper agent in private scratch dir.
     await fs.mkdir(scratchDir, { recursive: true });
     const handle = await paseo.agents.create({
       cwd: scratchDir,
@@ -906,16 +748,12 @@ async function executeDreamJob(input: {
       await paseo.agents.ref(handle.id).archive().catch(() => {});
     };
 
-    // Register helper handle inside DREAM_STATE_LOCK_KEY only if generation is still current.
     const persistedHelper = await updateDreamStateIfGeneration(targetKey, generation, (state) => {
       state.helperAgentId = handle.id;
       activeHelperHandles.set(targetKey, { agentId: handle.id, archive: archiveThisHelper! });
     });
-    if (!persistedHelper) {
-      return;
-    }
+    if (!persistedHelper) return;
 
-    // Step 4: Run consolidation prompt.
     const prompt = buildDreamPrompt({
       scope: target.scope,
       engineerSlug: target.engineerSlug,
@@ -927,9 +765,7 @@ async function executeDreamJob(input: {
     });
 
     const runResult = await handle.run(prompt, { timeoutMs: DREAM_RUN_TIMEOUT_MS });
-    if (!(await isGenerationCurrent(targetKey, generation))) {
-      return;
-    }
+    if (!(await isGenerationCurrent(targetKey, generation))) return;
 
     if (runResult.status !== "idle") {
       throw knowledgeError(
@@ -947,44 +783,19 @@ async function executeDreamJob(input: {
       existingTopicIds: new Set(snapshot.existingTopicIds),
     });
 
-    // Step 5: Re-acquire target lock, revalidate generation + flags + assignment/mute + base revisions, commit atomically.
     const commitResult = await withTargetLock(targetKey, async () => {
-      if (!(await isGenerationCurrent(targetKey, generation))) {
-        return { aborted: true as const };
-      }
+      if (!(await isGenerationCurrent(targetKey, generation))) return { aborted: true as const };
 
-      const freshResolved = await revalidateTargetForDreamCommit(
-        paseo,
-        target,
-        sourceProjectPath,
-      );
-      const [curMemory, curDecisions, curArchive, curTopicIds] = await Promise.all([
-        readSafeTextFile(
-          freshResolved.rootDir,
-          getKnowledgeFileSegments(freshResolved.target, { kind: "memory" }),
-          MAX_MEMORY_FILE_BYTES,
-        ),
-        readSafeTextFile(
-          freshResolved.rootDir,
-          getKnowledgeFileSegments(freshResolved.target, { kind: "decisions" }),
-          MAX_MEMORY_FILE_BYTES,
-        ),
-        readSafeTextFile(
-          freshResolved.rootDir,
-          getKnowledgeFileSegments(freshResolved.target, { kind: "archive" }),
-          MAX_MEMORY_FILE_BYTES,
-        ),
-        listTopicIdsInScope(freshResolved.rootDir, freshResolved.target),
-      ]);
-
-      const curMemRev = curMemory === null ? null : sha256Text(curMemory);
-      const curDecRev = curDecisions === null ? null : sha256Text(curDecisions);
-      const curArchRev = curArchive === null ? null : sha256Text(curArchive);
+      const freshResolved = await revalidateTargetForDreamCommit(paseo, target, sourceProjectPath);
+      const cur = await readMemoryCoreFiles(freshResolved.rootDir, freshResolved.target, {
+        includeArchive: true,
+        includeTopics: true,
+      });
 
       if (
-        curMemRev !== snapshot.memoryRev ||
-        curDecRev !== snapshot.decisionsRev ||
-        curArchRev !== snapshot.archiveRev
+        (cur.memory === null ? null : sha256Text(cur.memory)) !== snapshot.memoryRev ||
+        (cur.decisions === null ? null : sha256Text(cur.decisions)) !== snapshot.decisionsRev ||
+        (cur.archive === null ? null : sha256Text(cur.archive)) !== snapshot.archiveRev
       ) {
         throw knowledgeError(
           "CONFLICT",
@@ -992,7 +803,7 @@ async function executeDreamJob(input: {
         );
       }
 
-      const curTopicSet = new Set(curTopicIds);
+      const curTopicSet = new Set(cur.topicIds);
       for (const topic of parsedOutput.topics) {
         if (curTopicSet.has(topic.id)) {
           throw knowledgeError(
@@ -1003,52 +814,29 @@ async function executeDreamJob(input: {
       }
 
       const changes: StoredJournalChange[] = [];
+      const nextMemory = normalizeTrailingNewline(parsedOutput.memory);
+      const nextDecisions = normalizeTrailingNewline(parsedOutput.decisions);
 
-      const nextMemory =
-        parsedOutput.memory.length > 0 && !parsedOutput.memory.endsWith("\n")
-          ? `${parsedOutput.memory}\n`
-          : parsedOutput.memory;
-      const nextDecisions =
-        parsedOutput.decisions.length > 0 && !parsedOutput.decisions.endsWith("\n")
-          ? `${parsedOutput.decisions}\n`
-          : parsedOutput.decisions;
-
-      if (nextMemory !== (curMemory ?? "") && (curMemory !== null || nextMemory.trim().length > 0)) {
-        changes.push({
-          file: { kind: "memory" },
-          before: curMemory,
-          after: nextMemory,
-        });
+      if (nextMemory !== (cur.memory ?? "") && (cur.memory !== null || nextMemory.trim().length > 0)) {
+        changes.push({ file: { kind: "memory" }, before: cur.memory, after: nextMemory });
       }
-
       if (
-        nextDecisions !== (curDecisions ?? "") &&
-        (curDecisions !== null || nextDecisions.trim().length > 0)
+        nextDecisions !== (cur.decisions ?? "") &&
+        (cur.decisions !== null || nextDecisions.trim().length > 0)
       ) {
-        changes.push({
-          file: { kind: "decisions" },
-          before: curDecisions,
-          after: nextDecisions,
-        });
+        changes.push({ file: { kind: "decisions" }, before: cur.decisions, after: nextDecisions });
       }
-
       for (const topic of parsedOutput.topics) {
-        const topicText = topic.text.endsWith("\n") ? topic.text : `${topic.text}\n`;
         changes.push({
           file: { kind: "topic", id: topic.id },
           before: null,
-          after: topicText,
+          after: normalizeTrailingNewline(topic.text),
         });
       }
-
       if (parsedOutput.archiveAppend.trim().length > 0) {
-        const nextArchive = appendArchiveContent(curArchive, parsedOutput.archiveAppend);
-        if (nextArchive !== (curArchive ?? "")) {
-          changes.push({
-            file: { kind: "archive" },
-            before: curArchive,
-            after: nextArchive,
-          });
+        const nextArchive = appendArchiveContent(cur.archive, parsedOutput.archiveAppend);
+        if (nextArchive !== (cur.archive ?? "")) {
+          changes.push({ file: { kind: "archive" }, before: cur.archive, after: nextArchive });
         }
       }
 
@@ -1062,9 +850,9 @@ async function executeDreamJob(input: {
         });
       }
 
-      const finalMemory = changes.find((c) => c.file.kind === "memory")?.after ?? curMemory;
+      const finalMemory = changes.find((c) => c.file.kind === "memory")?.after ?? cur.memory;
       const finalDecisions =
-        changes.find((c) => c.file.kind === "decisions")?.after ?? curDecisions;
+        changes.find((c) => c.file.kind === "decisions")?.after ?? cur.decisions;
 
       return {
         aborted: false as const,
@@ -1072,9 +860,7 @@ async function executeDreamJob(input: {
       };
     });
 
-    if (commitResult.aborted) {
-      return;
-    }
+    if (commitResult.aborted) return;
 
     await updateDreamStateIfGeneration(targetKey, generation, (state) => {
       state.status = "completed";
@@ -1095,8 +881,7 @@ async function executeDreamJob(input: {
     });
   } finally {
     if (helperAgentId) {
-      const currentHandle = activeHelperHandles.get(targetKey);
-      if (currentHandle?.agentId === helperAgentId) {
+      if (activeHelperHandles.get(targetKey)?.agentId === helperAgentId) {
         activeHelperHandles.delete(targetKey);
       }
       if (archiveThisHelper) {
@@ -1113,126 +898,50 @@ async function executeDreamJob(input: {
 // Public entrypoints: manual dreamStartRpc & automatic threshold trigger
 // ============================================================================
 
-function extractEngineerSlugFromAgent(agent: {
-  labels?: Readonly<Record<string, string>> | null;
-  metadata?: Readonly<Record<string, unknown>> | null;
-}): string | null {
-  const fromLabel = agent.labels?.[ENGINEER_LABEL_KEY]?.trim();
-  if (fromLabel) {
-    return slugify(fromLabel) || null;
-  }
-  const rawMeta = agent.metadata?.[ENGINEER_METADATA_KEY];
-  if (rawMeta && typeof rawMeta === "object" && !Array.isArray(rawMeta)) {
-    const parsed = EngineerAgentMetadataSchema.safeParse(rawMeta);
-    if (parsed.success) {
-      return slugify(parsed.data.engineerSlug) || null;
-    }
-  }
-  return null;
-}
-
 export async function startManualDream(
   paseo: PaseoApi,
   input:
-    | { target: MemoryTarget }
+    | { target: KnowledgeTarget }
     | { workspaceId: string; agentId: string; scope: "project" | "global" },
 ): Promise<{ dream: DreamState }> {
   await Promise.all([ensureDreamRecovered(), ensureJournalRecovered()]);
-  let memoryTarget: MemoryTarget;
+  let target: KnowledgeTarget;
   let sourceProjectPath: string | null = null;
 
   if ("target" in input) {
-    memoryTarget = input.target;
+    target = input.target;
   } else {
-    let bound: Awaited<ReturnType<typeof resolveBoundWorkspace>>;
-    try {
-      bound = await resolveBoundWorkspace(paseo, input.workspaceId);
-    } catch (error) {
-      throw knowledgeError(
-        "UNASSIGNED",
-        error instanceof Error ? error.message : String(error),
-      );
-    }
-
-    const refreshed = await paseo.agents.ref(input.agentId).refresh().catch(() => null);
-    const agent = refreshed?.agent ?? null;
-    if (!agent || agent.archivedAt) {
-      throw knowledgeError("UNAVAILABLE", `Agent "${input.agentId}" is not available.`);
-    }
-    if (agent.background || isDreamAgent(agent)) {
-      throw knowledgeError("DISABLED", "Cannot start dreaming from a background or dream agent.");
-    }
-    if (!agent.workspaceId || agent.workspaceId !== input.workspaceId) {
-      throw knowledgeError(
-        "INVALID",
-        `Agent "${input.agentId}" does not belong to workspace "${input.workspaceId}".`,
-      );
-    }
-
-    const slug = extractEngineerSlugFromAgent({
-      labels: agent.labels,
-      metadata: agent.metadata,
-    });
-    if (!slug) {
-      throw knowledgeError(
-        "UNASSIGNED",
-        `Agent "${input.agentId}" is not running as an assigned Engineer.`,
-      );
-    }
-
-    const [engineer, teamRead] = await Promise.all([
-      getEngineer(slug).catch(() => null),
-      readProjectTeam(bound.projectPath, bound.projectRootPath),
-    ]);
-    if (teamRead.parseError) {
-      throw knowledgeError("UNAVAILABLE", `Malformed project team config: ${teamRead.parseError}`);
-    }
-    const assignment = teamRead.config.engineers[slug];
-    if (!engineer || !assignment) {
-      throw knowledgeError(
-        "UNASSIGNED",
-        `Engineer "@${slug}" is not assigned to project "${bound.projectName ?? bound.projectPath}".`,
-      );
-    }
-
+    const { engineer, assignment, bound } = await resolveAssignedAgentById(
+      paseo,
+      input.workspaceId,
+      input.agentId,
+      "Cannot start dreaming from a background or dream agent.",
+    );
     sourceProjectPath = bound.projectPath;
     if (input.scope === "global" && !isGlobalMemoryIncluded(assignment)) {
       throw knowledgeError(
         "DISABLED",
-        `Global memory is muted for @${slug} in project "${bound.projectName ?? bound.projectPath}".`,
+        `Global memory is muted for @${engineer.slug} in project "${bound.projectName ?? bound.projectPath}".`,
       );
     }
-
-    memoryTarget =
+    target =
       input.scope === "project"
-        ? { scope: "project", projectPath: bound.projectPath, engineerSlug: slug }
-        : { scope: "global", engineerSlug: slug };
+        ? { scope: "project", projectPath: bound.projectPath, engineerSlug: engineer.slug }
+        : { scope: "global", engineerSlug: engineer.slug };
   }
 
-  const resolved = await revalidateTargetForDreamCommit(paseo, memoryTarget, sourceProjectPath);
-  const canonicalTarget = resolved.target as MemoryTarget;
-
-  const [memoryText, decisionsText] = await Promise.all([
-    readSafeTextFile(
-      resolved.rootDir,
-      getKnowledgeFileSegments(canonicalTarget, { kind: "memory" }),
-      MAX_MEMORY_FILE_BYTES,
-    ),
-    readSafeTextFile(
-      resolved.rootDir,
-      getKnowledgeFileSegments(canonicalTarget, { kind: "decisions" }),
-      MAX_MEMORY_FILE_BYTES,
-    ),
-  ]);
-  const inputDigest = computeDreamDigest(memoryText, decisionsText);
+  const resolved = await revalidateTargetForDreamCommit(paseo, target, sourceProjectPath);
+  const canonicalTarget = resolved.target;
+  const core = await readMemoryCoreFiles(resolved.rootDir, canonicalTarget);
+  const inputDigest = computeDreamDigest(core.memory, core.decisions);
 
   const jobId = `dream-${Date.now()}-${crypto.randomBytes(4).toString("hex")}`;
   let generation = 0;
 
   await withTargetLock(DREAM_STATE_LOCK_KEY, async () => {
-    const data = await readDreamStateFile();
+    const data = await dreamStateStore.read();
     const existing = data.targets[resolved.targetKey] ?? emptyStoredDreamState();
-    if (existing.status === "queued" || existing.status === "running") {
+    if (isActiveDreamStatus(existing.status)) {
       throw knowledgeError(
         "BUSY",
         `A dream job (${existing.jobId}) is already ${existing.status} for this target.`,
@@ -1249,11 +958,10 @@ export async function startManualDream(
       sourceProjectPath: canonicalTarget.scope === "global" ? sourceProjectPath : null,
       lastInputDigest: inputDigest,
     };
-    await writeDreamStateFile(data);
+    await dreamStateStore.write(data);
   });
 
   emitTeamChange("dream");
-
   setImmediate(() => {
     void executeDreamJob({
       paseo,
@@ -1265,13 +973,7 @@ export async function startManualDream(
     });
   });
 
-  return {
-    dream: {
-      status: "queued",
-      jobId,
-      error: null,
-    },
-  };
+  return { dream: { status: "queued", jobId, error: null } };
 }
 
 /**
@@ -1289,8 +991,8 @@ export async function maybeQueueAutomaticDreamsAfterTurn(
   await Promise.all([ensureDreamRecovered(), ensureJournalRecovered()]);
 
   for (const resolved of targets) {
-    if (!resolved.memoryEnabled || resolved.target.scope === "shared") continue;
-    const memoryTarget = resolved.target as MemoryTarget;
+    if (!resolved.memoryEnabled) continue;
+    const target = resolved.target;
 
     let memoryText: string | null = null;
     let decisionsText: string | null = null;
@@ -1300,26 +1002,18 @@ export async function maybeQueueAutomaticDreamsAfterTurn(
       decisionsText = prefetched.decisionsText;
     } else {
       try {
-        [memoryText, decisionsText] = await Promise.all([
-          readSafeTextFile(
-            resolved.rootDir,
-            getKnowledgeFileSegments(memoryTarget, { kind: "memory" }),
-            MAX_MEMORY_FILE_BYTES,
-          ),
-          readSafeTextFile(
-            resolved.rootDir,
-            getKnowledgeFileSegments(memoryTarget, { kind: "decisions" }),
-            MAX_MEMORY_FILE_BYTES,
-          ),
-        ]);
+        const core = await readMemoryCoreFiles(resolved.rootDir, target);
+        memoryText = core.memory;
+        decisionsText = core.decisions;
       } catch {
         continue;
       }
     }
 
-    const memMetrics = measureActiveFile(memoryText ?? "");
-    const decMetrics = measureActiveFile(decisionsText ?? "");
-    if (!memMetrics.exceedsLimit && !decMetrics.exceedsLimit) {
+    if (
+      !measureActiveFile(memoryText ?? "").exceedsLimit &&
+      !measureActiveFile(decisionsText ?? "").exceedsLimit
+    ) {
       continue;
     }
 
@@ -1328,21 +1022,14 @@ export async function maybeQueueAutomaticDreamsAfterTurn(
     let scheduledJob: { jobId: string; generation: number } | null = null;
 
     await withTargetLock(DREAM_STATE_LOCK_KEY, async () => {
-      const data = await readDreamStateFile();
+      const data = await dreamStateStore.read();
       const existing = data.targets[resolved.targetKey] ?? emptyStoredDreamState();
-
-      if (existing.status === "queued" || existing.status === "running") {
-        return;
-      }
-      // Suppress repeated automatic dreams on unchanged oversize content (including failed attempts or dream's own output).
       if (
+        isActiveDreamStatus(existing.status) ||
         existing.lastInputDigest === inputDigest ||
-        existing.lastOutputDigest === inputDigest
+        existing.lastOutputDigest === inputDigest ||
+        (existing.lastDreamAt !== null && now - existing.lastDreamAt < DREAM_COOLDOWN_MS)
       ) {
-        return;
-      }
-      // 10-minute cooldown applies ONLY to subsequent changed over-limit automatic turns.
-      if (existing.lastDreamAt !== null && now - existing.lastDreamAt < DREAM_COOLDOWN_MS) {
         return;
       }
 
@@ -1355,11 +1042,11 @@ export async function maybeQueueAutomaticDreamsAfterTurn(
         jobId,
         error: null,
         helperAgentId: null,
-        sourceProjectPath: memoryTarget.scope === "global" ? (sourceProjectPath ?? null) : null,
+        sourceProjectPath: target.scope === "global" ? (sourceProjectPath ?? null) : null,
         lastInputDigest: inputDigest,
         lastDreamAt: now,
       };
-      await writeDreamStateFile(data);
+      await dreamStateStore.write(data);
       scheduledJob = { jobId, generation };
     });
 
@@ -1369,15 +1056,13 @@ export async function maybeQueueAutomaticDreamsAfterTurn(
       setImmediate(() => {
         void executeDreamJob({
           paseo,
-          target: memoryTarget,
+          target,
           targetKey: resolved.targetKey,
           jobId,
           generation,
-          sourceProjectPath: memoryTarget.scope === "global" ? sourceProjectPath : null,
+          sourceProjectPath: target.scope === "global" ? sourceProjectPath : null,
         });
       });
     }
   }
 }
-
-export { ACTIVE_FILE_MAX_BYTES, ACTIVE_FILE_MAX_LINES, buildBoundKnowledgeTarget };

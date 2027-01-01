@@ -9,18 +9,9 @@ import {
   createTempEnv,
   makeAgent,
   makeEngineer,
-  makeHookAgent,
+  makeToolContext,
   makeWorkspace,
 } from "./helpers/mock-paseo.mjs";
-
-function makeToolContext(paseo, agentOverrides = {}) {
-  return {
-    paseo,
-    agent: makeHookAgent(agentOverrides),
-    notifications: {},
-    signal: new AbortController().signal,
-  };
-}
 
 test("engineers_call requires the destination identity on both rosters, including forceNew", async () => {
   const env = await createTempEnv();

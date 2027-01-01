@@ -1,7 +1,7 @@
 {
   "id": "paseo-engineers",
   "name": "Paseo Engineers",
-  "description": "Define reusable specialist Engineers with their own models and profiles, assign them to projects with local instructions and persistent memory and skills, and collaborate with them by @mention, guild, or engineers_call across workspaces.",
+  "description": "Define reusable specialist Engineers with their own models or Agent Profiles, assign them to projects with persistent memory and skills, and collaborate with them by @mention, guild, or engineers_call across workspaces.",
   "icon": "assets/icon.png",
   "media": [
     "assets/hero-en.png",
@@ -14,7 +14,7 @@
   "translations": {
     "zh-CN": {
       "name": "Paseo 工程师团队",
-      "description": "定义可复用的专业工程师角色，为每个角色配置独立的模型和配置文件，按项目分配并添加本地说明、持久记忆与技能，再通过 @提及、公会或 engineers_call 在工作区中与他们协作。",
+      "description": "定义可复用的专业工程师角色，为每个角色配置独立的模型或 Agent 配置文件，将其分配到项目并启用持久记忆与技能，再通过 @提及、公会或 engineers_call 跨工作区与他们协作。",
       "media": [
         "assets/hero-zh-CN.png",
         "assets/showcase-collaboration-zh-CN.png",

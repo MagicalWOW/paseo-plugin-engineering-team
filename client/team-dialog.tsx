@@ -1,21 +1,8 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import type { PluginHostProps } from "@getpaseo/plugin/client";
 import { Icon, Modal, ScrollView } from "@getpaseo/plugin/client/ui";
-import {
-  type ComponentType,
-  type ReactNode,
-  type RefAttributes,
-  useEffect,
-  useRef,
-} from "react";
-import {
-  ActivityIndicator,
-  Pressable,
-  StyleSheet,
-  Text,
-  View,
-  type ViewProps,
-} from "react-native";
+import { type ComponentType, type ReactNode, type RefAttributes, useEffect, useRef } from "react";
+import { ActivityIndicator, Pressable, StyleSheet, Text, View, type ViewProps } from "react-native";
 import { useTeamTranslation } from "./i18n";
 
 type HostPlatform = PluginHostProps["layout"]["platform"];
@@ -25,29 +12,17 @@ interface WebKeyDownEvent {
   defaultPrevented?: boolean;
   preventDefault?: () => void;
   stopPropagation?: () => void;
-  nativeEvent?: {
-    key?: string;
-    defaultPrevented?: boolean;
-  };
+  nativeEvent?: { key?: string; defaultPrevented?: boolean };
 }
 
-type FocusableViewHandle = View & {
-  focus?: () => void;
-};
-
-type KeyAwareViewProps = ViewProps & {
-  onKeyDown?: (event: WebKeyDownEvent) => void;
-};
+type FocusableViewHandle = View & { focus?: () => void };
 
 const KeyAwareView = View as unknown as ComponentType<
-  KeyAwareViewProps & RefAttributes<FocusableViewHandle>
+  ViewProps & { onKeyDown?: (event: WebKeyDownEvent) => void } & RefAttributes<FocusableViewHandle>
 >;
 
 /** Returns true when TeamDialog renders its wide pane-scoped web/Electron overlay. */
-export function shouldUseWideTeamDialog(
-  compact: boolean,
-  platform: HostPlatform,
-): boolean {
+export function shouldUseWideTeamDialog(compact: boolean, platform: HostPlatform): boolean {
   return !compact && platform === "web";
 }
 
@@ -67,6 +42,8 @@ export interface TeamDialogProps {
   /** When provided, replaces the dialog body and footer with an in-place confirmation view. */
   confirmation?: ReactNode;
   maxWidth?: number;
+  /** Stretch dialog height near full viewport on wide screens (e.g. for file editors). */
+  fullHeight?: boolean;
 }
 
 export function TeamDialog({
@@ -83,6 +60,7 @@ export function TeamDialog({
   footer,
   confirmation,
   maxWidth = 1040,
+  fullHeight = false,
 }: TeamDialogProps) {
   const { t } = useTeamTranslation();
   const visible = open && !suspended;
@@ -92,11 +70,19 @@ export function TeamDialog({
 
   useEffect(() => {
     if (!visible || !useWideOverlay) return;
-    const timer = setTimeout(() => {
-      dialogRef.current?.focus?.();
-    }, 0);
+    const timer = setTimeout(() => dialogRef.current?.focus?.(), 0);
     return () => clearTimeout(timer);
   }, [visible, useWideOverlay, isConfirming]);
+
+  const subtitleNode = subtitle ? (
+    <Text
+      numberOfLines={1}
+      ellipsizeMode="middle"
+      style={[styles.subtitleText, { color: theme.colors.foregroundMuted }]}
+    >
+      {subtitle}
+    </Text>
+  ) : null;
 
   if (!useWideOverlay) {
     return (
@@ -105,42 +91,21 @@ export function TeamDialog({
         icon={icon}
         open={visible}
         onOpenChange={(nextOpen) => {
-          if (!nextOpen && visible) {
-            onRequestClose();
-          }
+          if (!nextOpen && visible) onRequestClose();
         }}
       >
         <Modal.Content
           key={isConfirming ? "confirm" : "content"}
-          contentContainerStyle={[
-            styles.nativeContent,
-            compact ? styles.nativeContentCompact : styles.nativeContentWide,
-          ]}
+          contentContainerStyle={[styles.nativeContent, compact ? styles.pad16 : styles.pad24]}
         >
           {isConfirming ? (
             confirmation
           ) : (
             <>
-              {subtitle ? (
-                <Text
-                  numberOfLines={1}
-                  ellipsizeMode="middle"
-                  style={[
-                    styles.nativeSubtitle,
-                    { color: theme.colors.foregroundMuted },
-                  ]}
-                >
-                  {subtitle}
-                </Text>
-              ) : null}
+              {subtitleNode}
               {children}
               {footer ? (
-                <View
-                  style={[
-                    styles.nativeFooter,
-                    { borderTopColor: theme.colors.border },
-                  ]}
-                >
+                <View style={[styles.nativeFooter, { borderTopColor: theme.colors.border }]}>
                   {footer}
                 </View>
               ) : null}
@@ -151,25 +116,24 @@ export function TeamDialog({
     );
   }
 
-  if (!visible) {
-    return null;
-  }
+  if (!visible) return null;
 
   function handleKeyDown(event: WebKeyDownEvent) {
     const key = event.key ?? event.nativeEvent?.key;
-    if (key !== "Escape") return;
-    const alreadyHandled =
-      Boolean(event.defaultPrevented) ||
-      Boolean(event.nativeEvent?.defaultPrevented);
-    if (alreadyHandled) return;
+    if (key !== "Escape" || event.defaultPrevented || event.nativeEvent?.defaultPrevented) return;
     event.preventDefault?.();
     event.stopPropagation?.();
     onRequestClose();
   }
 
+  const surfaceChrome = {
+    backgroundColor: theme.colors.surface0,
+    borderColor: theme.colors.border,
+  };
+
   return (
     <KeyAwareView
-      style={styles.overlayRoot}
+      style={[styles.overlayRoot, fullHeight ? styles.pad16 : null]}
       pointerEvents="box-none"
       onKeyDown={handleKeyDown}
     >
@@ -189,43 +153,19 @@ export function TeamDialog({
         tabIndex={-1}
         style={[
           styles.dialogCard,
-          {
-            maxWidth,
-            backgroundColor: theme.colors.surface0,
-            borderColor: theme.colors.border,
-          },
+          fullHeight ? styles.dialogCardFullHeight : null,
+          { maxWidth },
+          surfaceChrome,
         ]}
       >
-        <View
-          style={[
-            styles.header,
-            {
-              backgroundColor: theme.colors.surface0,
-              borderBottomColor: theme.colors.border,
-            },
-          ]}
-        >
-          <View style={styles.headerTitleRow}>
-            {icon ? <View style={styles.headerIcon}>{icon}</View> : null}
-            <View style={styles.headerTitleCol}>
-              <Text
-                numberOfLines={1}
-                style={[styles.headerTitle, { color: theme.colors.foreground }]}
-              >
+        <View style={[styles.row, styles.header, surfaceChrome]}>
+          <View style={[styles.row, styles.flexMin0, styles.gap10]}>
+            {icon ? <View style={styles.centered}>{icon}</View> : null}
+            <View style={[styles.flexMin0, styles.titleCol]}>
+              <Text numberOfLines={1} style={[styles.titleText, { color: theme.colors.foreground }]}>
                 {title}
               </Text>
-              {subtitle ? (
-                <Text
-                  numberOfLines={1}
-                  ellipsizeMode="middle"
-                  style={[
-                    styles.headerSubtitle,
-                    { color: theme.colors.foregroundMuted },
-                  ]}
-                >
-                  {subtitle}
-                </Text>
-              ) : null}
+              {subtitleNode}
             </View>
           </View>
 
@@ -236,6 +176,7 @@ export function TeamDialog({
             onPress={onRequestClose}
             style={({ pressed }) => [
               styles.closeButton,
+              styles.centered,
               {
                 backgroundColor: pressed ? theme.colors.surface2 : "transparent",
                 borderColor: pressed ? theme.colors.border : "transparent",
@@ -250,7 +191,7 @@ export function TeamDialog({
           <ScrollView
             key="confirm"
             style={styles.bodyScroll}
-            contentContainerStyle={styles.confirmationContent}
+            contentContainerStyle={[styles.pad24, styles.alignCenter]}
             keyboardShouldPersistTaps="handled"
           >
             {confirmation}
@@ -259,26 +200,18 @@ export function TeamDialog({
           <>
             <ScrollView
               key="content"
-              style={styles.bodyScroll}
-              contentContainerStyle={styles.bodyContent}
+              style={[styles.bodyScroll, fullHeight ? styles.flexOne : null]}
+              contentContainerStyle={[
+                styles.nativeContent,
+                styles.pad24,
+                fullHeight ? styles.flexGrowOne : null,
+              ]}
               keyboardShouldPersistTaps="handled"
             >
               {children}
             </ScrollView>
 
-            {footer ? (
-              <View
-                style={[
-                  styles.stickyFooter,
-                  {
-                    backgroundColor: theme.colors.surface0,
-                    borderTopColor: theme.colors.border,
-                  },
-                ]}
-              >
-                {footer}
-              </View>
-            ) : null}
+            {footer ? <View style={[styles.stickyFooter, surfaceChrome]}>{footer}</View> : null}
           </>
         )}
       </KeyAwareView>
@@ -301,6 +234,17 @@ export interface DiscardConfirmationProps {
   onSave?: () => void | Promise<void>;
 }
 
+interface ConfirmActionItem {
+  key: string;
+  label: string;
+  fg: string;
+  bg: string;
+  border?: string;
+  disabled?: boolean;
+  isSave?: boolean;
+  onPress(): void;
+}
+
 export function DiscardConfirmation({
   title,
   message,
@@ -316,52 +260,65 @@ export function DiscardConfirmation({
   onSave,
 }: DiscardConfirmationProps) {
   const { t } = useTeamTranslation();
-  const resolvedTitle = title ?? t("dialog.discardTitle");
-  const resolvedKeepLabel = keepLabel ?? t("dialog.keepEditing");
-  const resolvedDiscardLabel = discardLabel ?? t("dialog.discard");
-  const resolvedSaveLabel = saveLabel ?? t("dialog.saveAndClose");
   const isSaveDisabled = busy || saveDisabled;
+
+  const actions: ConfirmActionItem[] = [
+    {
+      key: "keep",
+      label: keepLabel ?? t("dialog.keepEditing"),
+      fg: theme.colors.foreground,
+      bg: theme.colors.surface2,
+      border: theme.colors.border,
+      onPress: onKeepEditing,
+    },
+    {
+      key: "discard",
+      label: discardLabel ?? t("dialog.discard"),
+      fg: theme.colors.statusDanger,
+      bg: theme.colors.surface2,
+      border: theme.colors.statusDanger,
+      onPress: onDiscard,
+    },
+    ...(onSave
+      ? [
+          {
+            key: "save",
+            label: saveLabel ?? t("dialog.saveAndClose"),
+            fg: theme.colors.accentForeground,
+            bg: theme.colors.accent,
+            disabled: isSaveDisabled,
+            isSave: true,
+            onPress: () => {
+              if (!isSaveDisabled) void onSave();
+            },
+          },
+        ]
+      : []),
+  ];
 
   return (
     <View
       style={[
         styles.confirmCard,
         compact ? styles.confirmCardCompact : styles.confirmCardWide,
-        {
-          backgroundColor: theme.colors.surface1,
-          borderColor: theme.colors.border,
-        },
+        { backgroundColor: theme.colors.surface1, borderColor: theme.colors.border },
       ]}
     >
       <View style={styles.confirmHeader}>
         <View
           style={[
             styles.confirmIconBadge,
-            {
-              backgroundColor: theme.colors.surface2,
-              borderColor: theme.colors.statusWarning,
-            },
+            styles.centered,
+            { backgroundColor: theme.colors.surface2, borderColor: theme.colors.statusWarning },
           ]}
         >
-          <Icon
-            name="AlertTriangle"
-            size={18}
-            color={theme.colors.statusWarning}
-          />
+          <Icon name="AlertTriangle" size={18} color={theme.colors.statusWarning} />
         </View>
-        <View style={styles.confirmTextCol}>
-          <Text
-            accessibilityRole="header"
-            style={[styles.confirmTitle, { color: theme.colors.foreground }]}
-          >
-            {resolvedTitle}
+        <View style={[styles.flexMin0, styles.confirmTextCol]}>
+          <Text accessibilityRole="header" style={[styles.titleText, { color: theme.colors.foreground }]}>
+            {title ?? t("dialog.discardTitle")}
           </Text>
-          <Text
-            style={[
-              styles.confirmMessage,
-              { color: theme.colors.foregroundMuted },
-            ]}
-          >
+          <Text style={[styles.confirmMessage, { color: theme.colors.foregroundMuted }]}>
             {message}
           </Text>
         </View>
@@ -369,132 +326,70 @@ export function DiscardConfirmation({
 
       <View
         style={[
-          styles.confirmActions,
+          styles.gap10,
           compact ? styles.confirmActionsCompact : styles.confirmActionsWide,
         ]}
       >
-        <Pressable
-          accessibilityRole="button"
-          accessibilityState={{ disabled: busy }}
-          disabled={busy}
-          onPress={onKeepEditing}
-          style={({ pressed }) => [
-            styles.confirmButton,
-            compact ? styles.confirmButtonCompact : null,
-            styles.confirmBorderedButton,
-            {
-              backgroundColor: theme.colors.surface2,
-              borderColor: theme.colors.border,
-              opacity: busy ? 0.6 : pressed ? 0.85 : 1,
-            },
-          ]}
-        >
-          <Text
-            style={[styles.confirmButtonText, { color: theme.colors.foreground }]}
-          >
-            {resolvedKeepLabel}
-          </Text>
-        </Pressable>
-
-        <Pressable
-          accessibilityRole="button"
-          accessibilityState={{ disabled: busy }}
-          disabled={busy}
-          onPress={onDiscard}
-          style={({ pressed }) => [
-            styles.confirmButton,
-            compact ? styles.confirmButtonCompact : null,
-            styles.confirmBorderedButton,
-            {
-              backgroundColor: theme.colors.surface2,
-              borderColor: theme.colors.statusDanger,
-              opacity: busy ? 0.6 : pressed ? 0.85 : 1,
-            },
-          ]}
-        >
-          <Text
-            style={[
-              styles.confirmButtonText,
-              { color: theme.colors.statusDanger },
-            ]}
-          >
-            {resolvedDiscardLabel}
-          </Text>
-        </Pressable>
-
-        {onSave ? (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityState={{ disabled: isSaveDisabled, busy }}
-            disabled={isSaveDisabled}
-            onPress={() => {
-              if (!isSaveDisabled) {
-                void onSave();
-              }
-            }}
-            style={({ pressed }) => [
-              styles.confirmButton,
-              compact ? styles.confirmButtonCompact : null,
-              {
-                backgroundColor: theme.colors.accent,
-                opacity: isSaveDisabled ? 0.6 : pressed ? 0.88 : 1,
-              },
-            ]}
-          >
-            {busy ? (
-              <ActivityIndicator
-                size="small"
-                color={theme.colors.accentForeground}
-              />
-            ) : (
-              <Icon
-                name="Check"
-                size={15}
-                color={theme.colors.accentForeground}
-              />
-            )}
-            <Text
-              style={[
-                styles.confirmButtonText,
-                { color: theme.colors.accentForeground },
+        {actions.map((action) => {
+          const disabled = action.disabled ?? busy;
+          const a11yState = action.isSave ? { disabled, busy } : { disabled };
+          return (
+            <Pressable
+              key={action.key}
+              accessibilityRole="button"
+              accessibilityState={a11yState}
+              disabled={disabled}
+              onPress={action.onPress}
+              style={({ pressed }) => [
+                styles.row,
+                styles.confirmButton,
+                compact ? styles.confirmButtonCompact : null,
+                action.border ? styles.bordered : null,
+                {
+                  backgroundColor: action.bg,
+                  borderColor: action.border,
+                  opacity: disabled ? 0.6 : pressed ? (action.isSave ? 0.88 : 0.85) : 1,
+                },
               ]}
             >
-              {resolvedSaveLabel}
-            </Text>
-          </Pressable>
-        ) : null}
+              {action.isSave ? (
+                busy ? (
+                  <ActivityIndicator size="small" color={action.fg} />
+                ) : (
+                  <Icon name="Check" size={15} color={action.fg} />
+                )
+              ) : null}
+              <Text style={[styles.confirmButtonText, { color: action.fg }]}>{action.label}</Text>
+            </Pressable>
+          );
+        })}
       </View>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  nativeContent: {
-    gap: 18,
-  },
-  nativeContentCompact: {
-    padding: 16,
-  },
-  nativeContentWide: {
-    padding: 24,
-  },
-  nativeSubtitle: {
-    fontSize: 12,
-  },
-  nativeFooter: {
-    borderTopWidth: 1,
-    paddingTop: 14,
-  },
+  row: { flexDirection: "row", alignItems: "center" },
+  flexOne: { flex: 1 },
+  flexGrowOne: { flexGrow: 1 },
+  flexMin0: { flex: 1, minWidth: 0 },
+  alignCenter: { alignItems: "center" },
+  bordered: { borderWidth: 1 },
+  gap10: { gap: 10 },
+  pad16: { padding: 16 },
+  pad24: { padding: 24 },
+  centered: { flexShrink: 0, alignItems: "center", justifyContent: "center" },
+  titleText: { fontSize: 16, fontWeight: "600" },
+  subtitleText: { fontSize: 12 },
+  nativeContent: { gap: 18 },
+  nativeFooter: { borderTopWidth: 1, paddingTop: 14 },
   overlayRoot: {
     ...StyleSheet.absoluteFillObject,
     justifyContent: "center",
     alignItems: "center",
     padding: 24,
   },
-  backdrop: {
-    ...StyleSheet.absoluteFillObject,
-    backgroundColor: "rgba(0, 0, 0, 0.55)",
-  },
+  backdrop: { ...StyleSheet.absoluteFillObject, backgroundColor: "rgba(0, 0, 0, 0.55)" },
   dialogCard: {
     width: "100%",
     maxHeight: "90%",
@@ -506,139 +401,35 @@ const styles = StyleSheet.create({
     shadowRadius: 24,
     shadowOffset: { width: 0, height: 12 },
   },
+  dialogCardFullHeight: { height: "92%", maxHeight: "94%" },
   header: {
-    flexDirection: "row",
-    alignItems: "center",
     justifyContent: "space-between",
     gap: 12,
     paddingHorizontal: 24,
     paddingVertical: 16,
     borderBottomWidth: 1,
   },
-  headerTitleRow: {
-    flex: 1,
-    minWidth: 0,
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 10,
-  },
-  headerIcon: {
-    flexShrink: 0,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  headerTitleCol: {
-    flex: 1,
-    minWidth: 0,
-    gap: 2,
-  },
-  headerTitle: {
-    fontSize: 16,
-    fontWeight: "600",
-  },
-  headerSubtitle: {
-    fontSize: 12,
-  },
-  closeButton: {
-    width: 34,
-    height: 34,
-    borderRadius: 8,
-    borderWidth: 1,
-    alignItems: "center",
-    justifyContent: "center",
-    flexShrink: 0,
-  },
-  bodyScroll: {
-    flexShrink: 1,
-    minHeight: 0,
-  },
-  bodyContent: {
-    padding: 24,
-    gap: 18,
-  },
-  confirmationContent: {
-    padding: 24,
-    alignItems: "center",
-  },
-  stickyFooter: {
-    paddingHorizontal: 24,
-    paddingVertical: 14,
-    borderTopWidth: 1,
-  },
-  confirmCard: {
-    width: "100%",
-    borderWidth: 1,
-    borderRadius: 12,
-  },
-  confirmCardCompact: {
-    padding: 16,
-    gap: 16,
-  },
-  confirmCardWide: {
-    maxWidth: 560,
-    alignSelf: "center",
-    padding: 20,
-    gap: 20,
-  },
-  confirmHeader: {
-    flexDirection: "row",
-    alignItems: "flex-start",
-    gap: 12,
-  },
-  confirmIconBadge: {
-    width: 36,
-    height: 36,
-    borderRadius: 10,
-    borderWidth: 1,
-    alignItems: "center",
-    justifyContent: "center",
-    flexShrink: 0,
-  },
-  confirmTextCol: {
-    flex: 1,
-    minWidth: 0,
-    gap: 6,
-  },
-  confirmTitle: {
-    fontSize: 16,
-    fontWeight: "600",
-  },
-  confirmMessage: {
-    fontSize: 14,
-    lineHeight: 20,
-  },
-  confirmActions: {
-    gap: 10,
-  },
-  confirmActionsCompact: {
-    flexDirection: "column",
-    alignItems: "stretch",
-  },
-  confirmActionsWide: {
-    flexDirection: "row",
-    flexWrap: "wrap",
-    alignItems: "center",
-    justifyContent: "flex-end",
-  },
+  titleCol: { gap: 2 },
+  closeButton: { width: 34, height: 34, borderRadius: 8, borderWidth: 1 },
+  bodyScroll: { flexShrink: 1, minHeight: 0 },
+  stickyFooter: { paddingHorizontal: 24, paddingVertical: 14, borderTopWidth: 1 },
+  confirmCard: { width: "100%", borderWidth: 1, borderRadius: 12 },
+  confirmCardCompact: { padding: 16, gap: 16 },
+  confirmCardWide: { maxWidth: 560, alignSelf: "center", padding: 20, gap: 20 },
+  confirmHeader: { flexDirection: "row", alignItems: "flex-start", gap: 12 },
+  confirmIconBadge: { width: 36, height: 36, borderRadius: 10, borderWidth: 1 },
+  confirmTextCol: { gap: 6 },
+  confirmMessage: { fontSize: 14, lineHeight: 20 },
+  confirmActionsCompact: { flexDirection: "column", alignItems: "stretch" },
+  confirmActionsWide: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", justifyContent: "flex-end" },
   confirmButton: {
     minHeight: 40,
     borderRadius: 8,
     paddingHorizontal: 14,
     paddingVertical: 9,
-    flexDirection: "row",
-    alignItems: "center",
     justifyContent: "center",
     gap: 6,
   },
-  confirmButtonCompact: {
-    minHeight: 44,
-    paddingVertical: 11,
-  },
-  confirmBorderedButton: {
-    borderWidth: 1,
-  },
-  confirmButtonText: {
-    fontSize: 13,
-    fontWeight: "600",
-  },
+  confirmButtonCompact: { minHeight: 44, paddingVertical: 11 },
+  confirmButtonText: { fontSize: 13, fontWeight: "600" },
 });

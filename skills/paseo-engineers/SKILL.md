@@ -25,7 +25,7 @@ Configure global Paseo Engineers, guilds, model/profile settings, memory/skills 
 
 ### 1. Inspect existing state
 
-Read current global Engineers, guilds, and project assignments first so you match existing slugs, guild spellings, defaults, and instructions:
+Read current global Engineers, guilds, and project assignments first so you match existing slugs, guild spellings, defaults, and memory/skills toggles:
 
 ```bash
 paseo-engineers list --json
@@ -52,11 +52,11 @@ paseo provider models codex --thinking --json
 
 Default to `--profile <id>` when a matching Paseo Agent Profile exists. Use `--provider <provider>` (with optional `--model`, `--mode`, `--thinking`, `--set-option key=value`) when the Engineer needs custom model settings.
 
-### 3. Separate global roles from project instructions
+### 3. Keep global Engineer definitions cross-project
 
 - Put cross-project role behavior in the global Engineer (`--goal`, `--job-description`, `--success-criteria`, `--when-to-call`, `--what-not-to-do`).
 - Keep `--goal` short so `${name} - ${goal}` fits within 72 characters (Paseo truncates slash command descriptions at 72 characters). Keep both `--goal` and `--when-to-call` front-loaded and under 180 characters (Paseo truncates them at 180 characters in teammates' inline team rosters).
-- Put repository paths, stack rules, build/test commands, and repo-specific constraints in project `--instructions`, never in the global Engineer definition.
+- Keep repository paths, stack rules, build/test commands, and repo-specific constraints out of global Engineer definitions (general project rules belong in the project's `AGENTS.md`; role-specific project knowledge belongs in that Engineer's project memory or project skills).
 
 ### 4. Apply changes with `--json`
 
@@ -100,13 +100,12 @@ paseo-engineers duplicate frontend-dev --name "Mobile Dev" --add-guild "Mobile" 
 paseo-engineers delete mobile-dev --json
 ```
 
-For multi-line role sections or project instructions, pass `--<field>-file <path>` (or `-` to read from stdin; at most one `-` per command).
+For multi-line role sections, pass `--<field>-file <path>` (or `-` to read from stdin; at most one `-` per command).
 
-Manage per-project assignments (`project assign` creates `.paseo/engineers.json` if missing and preserves existing instructions, default state, and toggles you do not explicitly override):
+Manage per-project assignments (`project assign` creates `.paseo/engineers.json` if missing and preserves existing default state and toggles you do not explicitly override):
 
 ```bash
 paseo-engineers project assign frontend-dev \
-  --instructions "Use the repo component library and run npm run typecheck before finishing." \
   --default \
   --json
 
@@ -114,11 +113,6 @@ paseo-engineers project assign frontend-dev \
   --mute-global-memory \
   --no-project-skills \
   --json
-
-paseo-engineers project set-instructions frontend-dev --instructions-file - --json <<'EOF'
-Use the repo component library.
-Run npm run typecheck before finishing.
-EOF
 
 paseo-engineers project set-default frontend-dev --json
 paseo-engineers project set-default --none --json
@@ -140,7 +134,7 @@ Confirm the slug, guilds, `modelConfigMode`, model/profile fields, memory/skills
 ## Rules
 
 - **Never hand-edit Engineer `.md` files or `.paseo/engineers.json`**: always mutate through `paseo-engineers` so writes stay atomic, schema-valid, and canonical. If an existing file is already malformed so the CLI refuses to parse it, repair only the syntax error minimally (or ask the user before overwriting) and re-verify with the CLI.
-- **Confirm destructive changes before running them**: require explicit user confirmation before `paseo-engineers delete <slug>`, before `paseo-engineers project unassign <slug>` when project instructions would be lost, or before clearing non-empty instructions or all guilds. CLI mutations are immediate with no undo.
+- **Confirm destructive changes before running them**: require explicit user confirmation before `paseo-engineers delete <slug>`, before `paseo-engineers project unassign <slug>`, or before clearing non-empty role sections or all guilds. CLI mutations are immediate with no undo.
 - **Make every new or switched Engineer launchable**: set `--profile <id>` or `--provider <provider>` (and `--model <model>` when the provider has no catalog default). An Engineer without a profile or provider cannot be launched in Paseo.
 - **Never invent IDs**: use only verified profile, provider, model, mode, and thinking IDs from Step 2; invalid IDs cause Engineer launches to fail.
 - **Never store secrets**: keep API keys, tokens, passwords, and personal credentials out of Engineer files and `.paseo/engineers.json` (project files are commonly committed to git).
@@ -150,7 +144,7 @@ Confirm the slug, guilds, `modelConfigMode`, model/profile fields, memory/skills
 
 - **Worktree precedence**: At runtime, Paseo reads `<worktree>/.paseo/engineers.json` first and only falls back to `<main-repo>/.paseo/engineers.json` when the worktree file does not exist. Writing a `.paseo/engineers.json` in a worktree shadows the main repo's team config in that worktree. Without `--project`, the CLI auto-resolves to the worktree and prints a `Warning:` on `stderr` showing the main repo path.
 - **Project registration**: The CLI writes `.paseo/engineers.json` to any existing directory, but Paseo's UI and daemon only load it for directories registered as a Paseo project (or a workspace of one).
-- **Fresh tab required after edits**: Paseo's daemon watches global Engineer files automatically (no daemon restart needed), but already-open Engineer tabs keep their startup role/instruction/toggle snapshot (flagged as stale) until you open a fresh Engineer tab.
+- **Fresh tab required after edits**: Paseo's daemon watches global Engineer files automatically (no daemon restart needed), but already-open Engineer tabs keep their startup role and toggle snapshot (flagged as stale) until you open a fresh Engineer tab.
 - **Renames, deletions, and unassignments do not cascade**: `edit --new-slug <new>` and `delete <slug>` only touch `<engineersDir>/<slug>.md`. They do not update `.paseo/engineers.json` (deleted slugs show `exists: false` / `missing` in `project list`) or move/delete global (`memory/<slug>/`, `skills/<slug>/`) or project (`.paseo/engineers/<slug>/`) knowledge folders. `project unassign` also leaves `.paseo/engineers/<slug>/` on disk. The CLI warns on `stderr` when leftovers exist; update affected projects and report leftover folders to the user.
 - **Model/profile mode switching**: `--profile` cannot be combined with `--clear-profile` or custom model flags, and custom model flags fail on a profile-mode Engineer unless you switch modes via `--clear-profile` or `--provider <provider>`. Switching modes automatically clears the inactive side's fields. Changing `--provider` on a custom-mode Engineer keeps the previous `model` and warns on `stderr` unless you also pass `--model <id>` or `--model ""`.
 - **Slash command eligibility**: Direct `/<slug>` shortcuts convert `_` to `-`, require a leading letter `a-z` (digit-leading slugs get no `/<slug>`), skip reserved command names (CLI warns on `stderr`), and give Engineer slugs precedence over guild slugs on collisions. All valid Engineers and guilds still work via `@<slug>`, `/engineer <slug>`, and `/guild <guild>`.

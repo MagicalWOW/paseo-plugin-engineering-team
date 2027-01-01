@@ -904,8 +904,8 @@ test("Draft chat tab restores pre-Engineer settings, strips owned inline role pr
         workspaceId: "ws_1",
         projectPath: "/repo/ws",
         assigned: [
-          { engineer: e1, projectInstructions: "", isDefault: true, activeInstances: [] },
-          { engineer: e2, projectInstructions: "", isDefault: false, activeInstances: [] },
+          { engineer: e1, isDefault: true, activeInstances: [] },
+          { engineer: e2, isDefault: false, activeInstances: [] },
         ],
         guilds: [],
       },

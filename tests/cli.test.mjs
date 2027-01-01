@@ -3,14 +3,13 @@ import { execFile, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { mkdir, readFile, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
-import test from "node:test";
+import { describe, test } from "node:test";
 import { promisify } from "node:util";
 import {
   RESERVED_SLASH_COMMANDS as CLI_RESERVED_SLASH_COMMANDS,
   detectGitWorktree,
   parseEngineerMarkdown,
   resolveProjectRoot,
-  runCli,
   serializeEngineerMarkdown,
 } from "../scripts/paseo-engineers.mjs";
 import {
@@ -18,7 +17,7 @@ import {
   ProjectTeamConfigSchema,
   RESERVED_SLASH_COMMANDS as SHARED_RESERVED_SLASH_COMMANDS,
 } from "../shared/types.ts";
-import { captureConsoleErrors, createTempEnv } from "./helpers/mock-paseo.mjs";
+import { invokeCli, withIsolatedTempDir } from "./helpers/mock-paseo.mjs";
 
 const execFileAsync = promisify(execFile);
 const CLI_PATH = path.resolve(
@@ -26,32 +25,26 @@ const CLI_PATH = path.resolve(
   "../scripts/paseo-engineers.mjs",
 );
 
-function invokeCli(argv, { engineersDir, cwd, env } = {}) {
-  let stdout = "";
-  let stderr = "";
-  const code = runCli(argv, {
-    engineersDir,
-    cwd,
-    env: env ?? {},
-    stdout: {
-      write(chunk) {
-        stdout += String(chunk);
-      },
-    },
-    stderr: {
-      write(chunk) {
-        stderr += String(chunk);
-      },
-    },
-  });
-  return { code, stdout, stderr };
+function captureSyncConsoleErrors(fn) {
+  const errors = [];
+  const original = console.error;
+  console.error = (...args) => {
+    errors.push(args);
+  };
+  try {
+    return { result: fn(), errors };
+  } finally {
+    console.error = original;
+  }
 }
 
 function runSubprocessWithStdin(args, { input, env, cwd } = {}) {
+  const subEnv = { ...process.env, ...env };
+  delete subEnv.PASEO_ENGINEERS_DATA_DIR;
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [CLI_PATH, ...args], {
       cwd,
-      env: { ...process.env, ...env },
+      env: subEnv,
       stdio: ["pipe", "pipe", "pipe"],
     });
     let stdout = "";
@@ -73,11 +66,9 @@ function runSubprocessWithStdin(args, { input, env, cwd } = {}) {
   });
 }
 
+describe("paseo-engineers CLI", { concurrency: true }, () => {
 test("paseo-engineers CLI full CRUD, duplicate, guilds, and project lifecycle (in-process)", async () => {
-  const env = await createTempEnv("paseo-engineers-cli-crud-");
-  const { engineersDir, projectDir } = env;
-
-  try {
+  await withIsolatedTempDir("paseo-engineers-cli-crud-", async ({ engineersDir, projectDir }) => {
     // 1. Empty list
     const empty = invokeCli(["list", "--json"], { engineersDir });
     assert.equal(empty.code, 0);
@@ -160,22 +151,15 @@ test("paseo-engineers CLI full CRUD, duplicate, guilds, and project lifecycle (i
     assert.equal(dup3.slug, "mobiledev");
     assert.deepEqual(dup3.guilds, ["UX", "FrontendDev", "Mobile"]);
 
-    // 5. Project assign, --default, set-instructions, set-default, unassign
+    // 5. Project assign, --default, set-default, unassign
     const a1 = JSON.parse(
       invokeCli(
-        ["project", "assign", "frontenddev", "--project", projectDir, "--instructions", "UI rules", "--default", "--json"],
+        ["project", "assign", "frontenddev", "--project", projectDir, "--default", "--json"],
         { engineersDir },
       ).stdout,
     );
     assert.equal(a1.default, true);
-
-    const inst = JSON.parse(
-      invokeCli(
-        ["project", "set-instructions", "frontenddev", "--project", projectDir, "--instructions", "Updated", "--json"],
-        { engineersDir },
-      ).stdout,
-    );
-    assert.equal(inst.default, true);
+    assert.equal("instructions" in a1, false);
 
     invokeCli(["project", "assign", "mobiledev", "--project", projectDir, "--default", "--json"], {
       engineersDir,
@@ -209,16 +193,11 @@ test("paseo-engineers CLI full CRUD, duplicate, guilds, and project lifecycle (i
     invokeCli(["project", "unassign", "frontenddev", "--project", projectDir, "--json"], { engineersDir });
     invokeCli(["delete", "frontenddev", "--json"], { engineersDir });
     assert.equal(existsSync(path.join(engineersDir, "frontenddev.md")), false);
-  } finally {
-    await env.cleanup();
-  }
+  });
 });
 
 test("CLI reports exit code 1 on invalid flags, missing targets, and conflicting options", async () => {
-  const env = await createTempEnv("paseo-engineers-cli-errors-");
-  const { engineersDir, projectDir } = env;
-
-  try {
+  await withIsolatedTempDir("paseo-engineers-cli-errors-", async ({ engineersDir, projectDir }) => {
     invokeCli(["create", "--name", "Alpha", "--provider", "codex"], { engineersDir });
 
     const errorCases = [
@@ -235,9 +214,9 @@ test("CLI reports exit code 1 on invalid flags, missing targets, and conflicting
       [["duplicate", "missing"], /not found/],
       [["project", "nope"], /Unknown project subcommand/],
       [["project", "assign", "alpha", "--project", projectDir, "--default", "--no-default"], /Cannot pass both --default and --no-default/],
+      [["project", "assign", "alpha", "--project", projectDir, "--instructions", "Hi"], /Unknown option/],
       [["project", "unassign", "alpha", "--project", projectDir], /not assigned/],
-      [["project", "set-instructions", "alpha", "--project", projectDir], /Provide instructions/],
-      [["project", "set-instructions", "alpha", "--project", projectDir, "--instructions", "Hi"], /not assigned/],
+      [["project", "set-instructions", "alpha", "--project", projectDir], /Unknown project subcommand/],
       [["project", "set-default", "alpha", "--project", projectDir], /not assigned/],
       [["project", "set-default", "--none", "alpha", "--project", projectDir], /Usage: paseo-engineers project set-default --none/],
     ];
@@ -248,16 +227,11 @@ test("CLI reports exit code 1 on invalid flags, missing targets, and conflicting
       assert.match(res.stderr, /^Error:/);
       assert.match(res.stderr, pattern);
     }
-  } finally {
-    await env.cleanup();
-  }
+  });
 });
 
 test("edit --new-slug renames atomically and rejects collisions without clobbering files", async () => {
-  const env = await createTempEnv("paseo-engineers-cli-rename-");
-  const { engineersDir } = env;
-
-  try {
+  await withIsolatedTempDir("paseo-engineers-cli-rename-", async ({ engineersDir }) => {
     invokeCli(["create", "--name", "Alpha", "--provider", "codex"], { engineersDir });
     invokeCli(["create", "--name", "Beta", "--provider", "codex"], { engineersDir });
 
@@ -273,16 +247,11 @@ test("edit --new-slug renames atomically and rejects collisions without clobberi
     assert.equal(existsSync(path.join(engineersDir, "alpha.md")), false);
     assert.equal(existsSync(path.join(engineersDir, "alpha-v2.md")), true);
     assert.equal(invokeCli(["show", "alpha-v2", "--json"], { engineersDir }).code, 0);
-  } finally {
-    await env.cleanup();
-  }
+  });
 });
 
 test("profile/custom mode switching, validation, and --unset-option across create, edit, and duplicate", async () => {
-  const env = await createTempEnv("paseo-engineers-cli-dup-mode-");
-  const { engineersDir } = env;
-
-  try {
+  await withIsolatedTempDir("paseo-engineers-cli-dup-mode-", async ({ engineersDir }) => {
     // Profile engineer cannot combine --profile with custom model options
     const badCreate = invokeCli(
       ["create", "--name", "BadProfile", "--profile", "prof_1", "--set-option", "fast_mode=true"],
@@ -417,16 +386,11 @@ test("profile/custom mode switching, validation, and --unset-option across creat
     // Original file remains uncorrupted
     const stillGood = JSON.parse(invokeCli(["show", "dup-provider", "--json"], { engineersDir }).stdout);
     assert.deepEqual(stillGood.providerOptions, { fast_mode: true, tag: "@qa" });
-  } finally {
-    await env.cleanup();
-  }
+  });
 });
 
 test("--set-option preserves literal # characters without YAML comment stripping", async () => {
-  const env = await createTempEnv("paseo-engineers-cli-hash-opt-");
-  const { engineersDir } = env;
-
-  try {
+  await withIsolatedTempDir("paseo-engineers-cli-hash-opt-", async ({ engineersDir }) => {
     const createdRes = invokeCli(
       [
         "create",
@@ -475,27 +439,20 @@ test("--set-option preserves literal # characters without YAML comment stripping
       note: "a #b",
       tag: "#urgent",
     });
-  } finally {
-    await env.cleanup();
-  }
+  });
 });
 
 test("--*-file flags normalize CRLF, reject conflicts and missing files, and --allow-missing works", async () => {
-  const env = await createTempEnv("paseo-engineers-cli-files-");
-  const { root, engineersDir, projectDir } = env;
-
-  try {
+  await withIsolatedTempDir("paseo-engineers-cli-files-", async ({ root, engineersDir, projectDir }) => {
     const goalFile = path.join(root, "goal.txt");
     const descFile = path.join(root, "desc.txt");
     const callFile = path.join(root, "call.txt");
     const avoidFile = path.join(root, "avoid.txt");
-    const instFile = path.join(root, "inst.txt");
 
     await writeFile(goalFile, "Goal line 1\r\nGoal line 2\r\n", "utf8");
     await writeFile(descFile, "Desc line\r\n", "utf8");
     await writeFile(callFile, "Call line\r\n", "utf8");
     await writeFile(avoidFile, "Avoid line\r\n", "utf8");
-    await writeFile(instFile, "Inst 1\r\nInst 2\r\n", "utf8");
 
     const created = invokeCli(
       [
@@ -544,31 +501,24 @@ test("--*-file flags normalize CRLF, reject conflicts and missing files, and --a
         "ghost",
         "--project",
         projectDir,
-        "--instructions-file",
-        instFile,
         "--allow-missing",
         "--json",
       ],
       { engineersDir },
     );
     assert.equal(assignedGhost.code, 0);
-    assert.equal(JSON.parse(assignedGhost.stdout).instructions, "Inst 1\nInst 2");
+    assert.equal(JSON.parse(assignedGhost.stdout).exists, false);
 
     const listed = JSON.parse(
       invokeCli(["project", "list", "--project", projectDir, "--json"], { engineersDir }).stdout,
     );
     assert.equal(listed.engineers[0].slug, "ghost");
     assert.equal(listed.engineers[0].exists, false);
-  } finally {
-    await env.cleanup();
-  }
+  });
 });
 
 test("resolveProjectRoot discovers .git dir and .git worktree file, and malformed JSON blocks all project commands", async () => {
-  const env = await createTempEnv("paseo-engineers-cli-git-");
-  const { root, engineersDir } = env;
-
-  try {
+  await withIsolatedTempDir("paseo-engineers-cli-git-", async ({ root, engineersDir }) => {
     const repoDir = path.join(root, "repo-dir");
     const nestedDir = path.join(repoDir, "packages", "app");
     const wtDir = path.join(root, "repo-wt");
@@ -605,7 +555,6 @@ test("resolveProjectRoot discovers .git dir and .git worktree file, and malforme
       ["project", "list", "--project", repoDir],
       ["project", "assign", "alpha", "--project", repoDir],
       ["project", "unassign", "alpha", "--project", repoDir],
-      ["project", "set-instructions", "alpha", "--project", repoDir, "--instructions", "X"],
       ["project", "set-default", "alpha", "--project", repoDir],
     ]) {
       const res = invokeCli(argv, { engineersDir });
@@ -613,9 +562,7 @@ test("resolveProjectRoot discovers .git dir and .git worktree file, and malforme
       assert.match(res.stderr, /Failed to parse/);
     }
     assert.equal(await readFile(badFile, "utf8"), badContent);
-  } finally {
-    await env.cleanup();
-  }
+  });
 });
 
 test("markdown serializer handles special YAML scalars round-trip", () => {
@@ -639,11 +586,9 @@ test("markdown serializer handles special YAML scalars round-trip", () => {
   assert.deepEqual(parseEngineerMarkdown(serializeEngineerMarkdown(input), "qa-lead"), input);
 });
 
-test("subprocess smoke: stdin '-' works for create and project set-instructions", async () => {
-  const env = await createTempEnv("paseo-engineers-cli-sub-ok-");
-  const subEnv = { PASEO_ENGINEERS_DIR: env.engineersDir };
-
-  try {
+test("subprocess smoke: stdin '-' works for create and edit", async () => {
+  await withIsolatedTempDir("paseo-engineers-cli-sub-ok-", async ({ engineersDir }) => {
+    const subEnv = { PASEO_ENGINEERS_DIR: engineersDir };
     const createRes = await runSubprocessWithStdin(
       ["create", "--name", "StdinDev", "--goal-file", "-", "--provider", "codex", "--json"],
       { input: "Piped goal line 1\nPiped goal line 2\n", env: subEnv },
@@ -651,44 +596,28 @@ test("subprocess smoke: stdin '-' works for create and project set-instructions"
     assert.equal(createRes.code, 0, createRes.stderr);
     assert.equal(JSON.parse(createRes.stdout).goal, "Piped goal line 1\nPiped goal line 2");
 
-    await execFileAsync(
-      process.execPath,
-      [CLI_PATH, "project", "assign", "stdindev", "--project", env.projectDir],
-      { env: { ...process.env, ...subEnv } },
+    const editRes = await runSubprocessWithStdin(
+      ["edit", "stdindev", "--job-description-file", "-", "--json"],
+      { input: "Piped job description\r\n", env: subEnv },
     );
-
-    const instRes = await runSubprocessWithStdin(
-      ["project", "set-instructions", "stdindev", "--project", env.projectDir, "--instructions-file", "-", "--json"],
-      { input: "Piped instructions\r\n", env: subEnv },
-    );
-    assert.equal(instRes.code, 0, instRes.stderr);
-    assert.equal(JSON.parse(instRes.stdout).instructions, "Piped instructions");
-  } finally {
-    await env.cleanup();
-  }
+    assert.equal(editRes.code, 0, editRes.stderr);
+    assert.equal(JSON.parse(editRes.stdout).jobDescription, "Piped job description");
+  });
 });
 
 test("subprocess smoke: double stdin '-' fails cleanly with exit code 1", async () => {
-  const env = await createTempEnv("paseo-engineers-cli-sub-err-");
-  const subEnv = { PASEO_ENGINEERS_DIR: env.engineersDir };
-
-  try {
+  await withIsolatedTempDir("paseo-engineers-cli-sub-err-", async ({ engineersDir }) => {
     const res = await runSubprocessWithStdin(
       ["create", "--name", "DoubleStdin", "--goal-file", "-", "--job-description-file", "-"],
-      { input: "data\n", env: subEnv },
+      { input: "data\n", env: { PASEO_ENGINEERS_DIR: engineersDir } },
     );
     assert.equal(res.code, 1);
     assert.match(res.stderr, /Standard input \(-\) can only be used for one file flag/);
-  } finally {
-    await env.cleanup();
-  }
+  });
 });
 
 test("CLI --success-criteria and --success-criteria-file lifecycle across create, show, edit, and duplicate", async () => {
-  const env = await createTempEnv("paseo-engineers-cli-sc-");
-  const { root, engineersDir } = env;
-
-  try {
+  await withIsolatedTempDir("paseo-engineers-cli-sc-", async ({ root, engineersDir }) => {
     const scFile = path.join(root, "sc.txt");
     const scUpdatedFile = path.join(root, "sc-updated.txt");
     const scDupFile = path.join(root, "sc-dup.txt");
@@ -854,27 +783,32 @@ test("CLI --success-criteria and --success-criteria-file lifecycle across create
     );
     assert.equal(missingFile.code, 1);
     assert.match(missingFile.stderr, /File not found for --success-criteria-file/);
-  } finally {
-    await env.cleanup();
-  }
+  });
 });
 
 test("subprocess smoke: stdin '-' works for --success-criteria-file across create, edit, and duplicate, and rejects double stdin", async () => {
-  const env = await createTempEnv("paseo-engineers-cli-sc-stdin-");
-  const subEnv = { PASEO_ENGINEERS_DIR: env.engineersDir };
-
-  try {
-    const createRes = await runSubprocessWithStdin(
-      ["create", "--name", "StdinCriteria", "--success-criteria-file", "-", "--provider", "codex", "--json"],
-      { input: "Piped criterion 1\r\nPiped criterion 2\r\n", env: subEnv },
-    );
+  await withIsolatedTempDir("paseo-engineers-cli-sc-stdin-", async ({ engineersDir }) => {
+    const subEnv = { PASEO_ENGINEERS_DIR: engineersDir };
+    const [createRes, doubleStdin] = await Promise.all([
+      runSubprocessWithStdin(
+        ["create", "--name", "StdinCriteria", "--success-criteria-file", "-", "--provider", "codex", "--json"],
+        { input: "Piped criterion 1\r\nPiped criterion 2\r\n", env: subEnv },
+      ),
+      runSubprocessWithStdin(
+        ["create", "--name", "DoubleScStdin", "--goal-file", "-", "--success-criteria-file", "-"],
+        { input: "data\n", env: subEnv },
+      ),
+    ]);
     assert.equal(createRes.code, 0, createRes.stderr);
     assert.equal(
       JSON.parse(createRes.stdout).successCriteria,
       "Piped criterion 1\nPiped criterion 2",
     );
-    const createdMd = await readFile(path.join(env.engineersDir, "stdincriteria.md"), "utf8");
+    const createdMd = await readFile(path.join(engineersDir, "stdincriteria.md"), "utf8");
     assert.match(createdMd, /## Success Criteria\n\nPiped criterion 1\nPiped criterion 2/);
+
+    assert.equal(doubleStdin.code, 1);
+    assert.match(doubleStdin.stderr, /Standard input \(-\) can only be used for one file flag/);
 
     const editRes = await runSubprocessWithStdin(
       ["edit", "stdincriteria", "--success-criteria-file", "-", "--json"],
@@ -889,23 +823,11 @@ test("subprocess smoke: stdin '-' works for --success-criteria-file across creat
     );
     assert.equal(dupRes.code, 0, dupRes.stderr);
     assert.equal(JSON.parse(dupRes.stdout).successCriteria, "Duplicated piped criterion");
-
-    const doubleStdin = await runSubprocessWithStdin(
-      ["create", "--name", "DoubleScStdin", "--goal-file", "-", "--success-criteria-file", "-"],
-      { input: "data\n", env: subEnv },
-    );
-    assert.equal(doubleStdin.code, 1);
-    assert.match(doubleStdin.stderr, /Standard input \(-\) can only be used for one file flag/);
-  } finally {
-    await env.cleanup();
-  }
+  });
 });
 
 test("CLI global memory/skills flags across create, show, edit, duplicate, and _shared slug rejection", async () => {
-  const env = await createTempEnv("paseo-engineers-cli-global-flags-");
-  const { engineersDir } = env;
-
-  try {
+  await withIsolatedTempDir("paseo-engineers-cli-global-flags-", async ({ engineersDir }) => {
     // 1. Create without flags omits both fields in JSON, disk Markdown, and human show output
     const baseRes = invokeCli(
       ["create", "--name", "BaseEng", "--provider", "codex", "--json"],
@@ -1006,16 +928,11 @@ test("CLI global memory/skills flags across create, show, edit, duplicate, and _
     const sharedSlug = invokeCli(["create", "--name", "Shared", "--slug", "_shared"], { engineersDir });
     assert.equal(sharedSlug.code, 1);
     assert.match(sharedSlug.stderr, /Invalid slug/);
-  } finally {
-    await env.cleanup();
-  }
+  });
 });
 
-test("CLI project assign/list/set-instructions/set-default preserve project memory/mute/skills flags", async () => {
-  const env = await createTempEnv("paseo-engineers-cli-proj-flags-");
-  const { engineersDir, projectDir } = env;
-
-  try {
+test("CLI project assign/list/set-default preserve project memory/mute/skills flags and drop legacy instructions", async () => {
+  await withIsolatedTempDir("paseo-engineers-cli-proj-flags-", async ({ engineersDir, projectDir }) => {
     invokeCli(["create", "--name", "Alpha", "--provider", "codex"], { engineersDir });
     invokeCli(["create", "--name", "Beta", "--provider", "codex"], { engineersDir });
     const teamFilePath = path.join(projectDir, ".paseo", "engineers.json");
@@ -1027,6 +944,7 @@ test("CLI project assign/list/set-instructions/set-default preserve project memo
     assert.equal("projectMemoryEnabled" in betaAssign, false);
     assert.equal("muteGlobalMemory" in betaAssign, false);
     assert.equal("projectSkillsEnabled" in betaAssign, false);
+    assert.equal("instructions" in betaAssign, false);
 
     // 2. Assign with explicit true and explicit false flags
     const alphaAssign = JSON.parse(
@@ -1037,8 +955,6 @@ test("CLI project assign/list/set-instructions/set-default preserve project memo
           "alpha",
           "--project",
           projectDir,
-          "--instructions",
-          "Keep lean",
           "--default",
           "--project-memory",
           "--no-mute-global-memory",
@@ -1060,40 +976,91 @@ test("CLI project assign/list/set-instructions/set-default preserve project memo
     assert.equal(alphaListed.projectMemoryEnabled, true);
     assert.equal(alphaListed.muteGlobalMemory, false);
     assert.equal(alphaListed.projectSkillsEnabled, true);
+    assert.equal("instructions" in alphaListed, false);
 
-    // 3. Re-assign with only --instructions preserves all 3 flags
+    // 3. Re-assign without flags preserves all 3 flags and default
     const alphaReassign = JSON.parse(
       invokeCli(
-        ["project", "assign", "alpha", "--project", projectDir, "--instructions", "Updated", "--json"],
+        ["project", "assign", "alpha", "--project", projectDir, "--json"],
         { engineersDir },
       ).stdout,
     );
     assert.equal(alphaReassign.projectMemoryEnabled, true);
     assert.equal(alphaReassign.muteGlobalMemory, false);
     assert.equal(alphaReassign.projectSkillsEnabled, true);
+    assert.equal(alphaReassign.default, true);
 
-    // 4. set-instructions preserves all 3 flags AND default
-    const instRes = invokeCli(
-      ["project", "set-instructions", "alpha", "--project", projectDir, "--instructions", "Via set-instructions", "--json"],
-      { engineersDir },
+    // 4. Legacy instructions saved in .paseo/engineers.json are silently ignored on read and dropped on next save
+    await writeFile(
+      teamFilePath,
+      JSON.stringify(
+        {
+          version: 1,
+          engineers: {
+            alpha: {
+              instructions: "Legacy rule to ignore and drop",
+              default: true,
+              projectMemoryEnabled: true,
+              muteGlobalMemory: false,
+              projectSkillsEnabled: true,
+            },
+            beta: { instructions: "Old beta rule" },
+          },
+        },
+        null,
+        2,
+      ) + "\n",
+      "utf8",
     );
-    assert.equal(instRes.code, 0, instRes.stderr);
-    const diskAfterInst = JSON.parse(await readFile(teamFilePath, "utf8"));
-    assert.deepEqual(diskAfterInst.engineers.alpha, {
-      instructions: "Via set-instructions",
-      default: true,
-      projectMemoryEnabled: true,
-      muteGlobalMemory: false,
-      projectSkillsEnabled: true,
-    });
+    const legacyListRes = invokeCli(["project", "list", "--project", projectDir, "--json"], { engineersDir });
+    assert.equal(legacyListRes.code, 0, legacyListRes.stderr);
+    assert.equal(legacyListRes.stderr, "");
+    const legacyList = JSON.parse(legacyListRes.stdout);
+    assert.equal("instructions" in legacyList.engineers[0], false);
+    assert.equal("instructions" in legacyList.engineers[1], false);
 
-    // 5. set-default <other> and set-default --none preserve all 3 flags
+    // 4b. project assign drops legacy instructions from disk while preserving flags
+    assert.equal(
+      invokeCli(["project", "assign", "beta", "--project", projectDir, "--project-skills", "--json"], { engineersDir }).code,
+      0,
+    );
+    const diskAfterAssign = JSON.parse(await readFile(teamFilePath, "utf8"));
+    assert.equal("instructions" in diskAfterAssign.engineers.alpha, false);
+    assert.equal("instructions" in diskAfterAssign.engineers.beta, false);
+    assert.equal(diskAfterAssign.engineers.beta.projectSkillsEnabled, true);
+
+    // Restore legacy instructions to verify set-default also drops them
+    await writeFile(
+      teamFilePath,
+      JSON.stringify(
+        {
+          version: 1,
+          engineers: {
+            alpha: {
+              instructions: "Legacy rule to ignore and drop",
+              default: true,
+              projectMemoryEnabled: true,
+              muteGlobalMemory: false,
+              projectSkillsEnabled: true,
+            },
+            beta: { instructions: "Old beta rule" },
+          },
+        },
+        null,
+        2,
+      ) + "\n",
+      "utf8",
+    );
+
+    // 5. set-default <other> and set-default --none preserve all 3 flags and drop legacy instructions
     assert.equal(
       invokeCli(["project", "set-default", "beta", "--project", projectDir, "--json"], { engineersDir }).code,
       0,
     );
     const diskAfterOther = JSON.parse(await readFile(teamFilePath, "utf8"));
     assert.equal(diskAfterOther.engineers.beta.default, true);
+    assert.equal("instructions" in diskAfterOther.engineers.beta, false);
+    assert.equal("instructions" in diskAfterOther.engineers.alpha, false);
     assert.equal(diskAfterOther.engineers.alpha.default, undefined);
     assert.equal(diskAfterOther.engineers.alpha.projectMemoryEnabled, true);
     assert.equal(diskAfterOther.engineers.alpha.muteGlobalMemory, false);
@@ -1119,18 +1086,13 @@ test("CLI project assign/list/set-instructions/set-default preserve project memo
       assert.equal(res.code, 1, `Expected exit 1 for ${argv.join(" ")}`);
       assert.match(res.stderr, /Cannot pass both/);
     }
-  } finally {
-    await env.cleanup();
-  }
+  });
 });
 
 test("CLI reserved slash commands share canonical source and warn on non-shortcut slugs, unconfigured creates, and provider swaps", async () => {
   assert.equal(CLI_RESERVED_SLASH_COMMANDS, SHARED_RESERVED_SLASH_COMMANDS);
 
-  const env = await createTempEnv("paseo-engineers-cli-warnings-");
-  const { engineersDir } = env;
-
-  try {
+  await withIsolatedTempDir("paseo-engineers-cli-warnings-", async ({ engineersDir }) => {
     // Creating without --profile or --provider succeeds with a clear stderr warning and shows (unset)
     const unconfigured = invokeCli(["create", "--name", "DraftEng", "--json"], { engineersDir });
     assert.equal(unconfigured.code, 0);
@@ -1226,16 +1188,11 @@ test("CLI reserved slash commands share canonical source and warn on non-shortcu
     assert.equal(swapClean.code, 0);
     assert.equal(swapClean.stderr, "");
     assert.equal(JSON.parse(swapClean.stdout).model, "");
-  } finally {
-    await env.cleanup();
-  }
+  });
 });
 
 test("CLI rejects empty identifiers, no-op edit, bad guild/option combos, and handles duplicate partial inputs cleanly", async () => {
-  const env = await createTempEnv("paseo-engineers-cli-strict-");
-  const { engineersDir } = env;
-
-  try {
+  await withIsolatedTempDir("paseo-engineers-cli-strict-", async ({ engineersDir }) => {
     invokeCli(["create", "--name", "Alpha", "--provider", "codex", "--guilds", "Core"], { engineersDir });
 
     const errorCases = [
@@ -1284,17 +1241,12 @@ test("CLI rejects empty identifiers, no-op edit, bad guild/option combos, and ha
     assert.equal(neither.code, 0, neither.stderr);
     assert.equal(JSON.parse(neither.stdout).slug, "alpha-copy");
     assert.equal(JSON.parse(neither.stdout).name, "Alpha Copy");
-  } finally {
-    await env.cleanup();
-  }
+  });
 });
 
 test("CLI warns on rename/delete/unassign when knowledge directories are left behind", async () => {
-  const env = await createTempEnv("paseo-engineers-cli-orphan-warn-");
-  const { engineersDir, projectDir } = env;
-  const globalRoot = path.dirname(engineersDir);
-
-  try {
+  await withIsolatedTempDir("paseo-engineers-cli-orphan-warn-", async ({ engineersDir, projectDir }) => {
+    const globalRoot = path.dirname(engineersDir);
     invokeCli(["create", "--name", "Alpha", "--provider", "codex"], { engineersDir });
     invokeCli(["create", "--name", "Clean", "--provider", "codex"], { engineersDir });
 
@@ -1353,16 +1305,11 @@ test("CLI warns on rename/delete/unassign when knowledge directories are left be
     });
     assert.equal(cleanUnassign.code, 0);
     assert.equal(cleanUnassign.stderr, "");
-  } finally {
-    await env.cleanup();
-  }
+  });
 });
 
 test("CLI warns when auto-resolving a git worktree, avoids creating empty file on set-default --none, normalizes inline/file text, and keeps warnings on ctx.stderr", async () => {
-  const env = await createTempEnv("paseo-engineers-cli-project-hardening-");
-  const { root, engineersDir } = env;
-
-  try {
+  await withIsolatedTempDir("paseo-engineers-cli-project-hardening-", async ({ root, engineersDir }) => {
     invokeCli(["create", "--name", "Alpha", "--provider", "codex"], { engineersDir });
 
     // Create a realistic git main repo + linked worktrees (absolute & relative gitdir, bare repo, broken) + submodule layout
@@ -1486,24 +1433,24 @@ test("CLI warns when auto-resolving a git worktree, avoids creating empty file o
     assert.equal(invokeCli(["project", "list", "--project", fileProj], { engineersDir }).code, 1);
 
     // Inline and file text inputs normalize CRLF, CR, BOM, and trailing whitespace identically
-    const instFile = path.join(root, "instructions.txt");
+    const goalFile = path.join(root, "goal.txt");
     const rawText = "\uFEFFLine 1\r\nLine 2\rLine 3   \r\n\r\n";
-    await writeFile(instFile, rawText, "utf8");
+    await writeFile(goalFile, rawText, "utf8");
 
     const fromInline = JSON.parse(
       invokeCli(
-        ["project", "assign", "alpha", "--project", mainRepo, "--instructions", rawText, "--json"],
+        ["edit", "alpha", "--goal", rawText, "--json"],
         { engineersDir },
       ).stdout,
     );
     const fromFile = JSON.parse(
       invokeCli(
-        ["project", "set-instructions", "alpha", "--project", mainRepo, "--instructions-file", instFile, "--json"],
+        ["edit", "alpha", "--goal-file", goalFile, "--json"],
         { engineersDir },
       ).stdout,
     );
-    assert.equal(fromInline.instructions, "Line 1\nLine 2\nLine 3");
-    assert.equal(fromFile.instructions, fromInline.instructions);
+    assert.equal(fromInline.goal, "Line 1\nLine 2\nLine 3");
+    assert.equal(fromFile.goal, fromInline.goal);
 
     // Empty or directory --*-file fails with clean CliError
     const emptyFileFlag = invokeCli(["edit", "alpha", "--goal-file", ""], { engineersDir });
@@ -1516,23 +1463,18 @@ test("CLI warns when auto-resolving a git worktree, avoids creating empty file o
 
     // Malformed engineer markdown warning routes cleanly through ctx.stderr (no console.error leak)
     await writeFile(path.join(engineersDir, "broken.md"), "no frontmatter at all\n", "utf8");
-    const captured = await captureConsoleErrors(() =>
+    const captured = captureSyncConsoleErrors(() =>
       invokeCli(["list", "--json"], { engineersDir }),
     );
     assert.equal(captured.errors.length, 0);
     assert.equal(captured.result.code, 0);
     assert.match(captured.result.stderr, /Warning: Skipping unreadable or malformed engineer file/);
     assert.deepEqual(JSON.parse(captured.result.stdout).map((e) => e.slug), ["alpha"]);
-  } finally {
-    await env.cleanup();
-  }
+  });
 });
 
 test("edit/duplicate mode transitions, clearing fields, --flag=value/aliases, and prototype key guards", async () => {
-  const env = await createTempEnv("paseo-engineers-cli-transitions-");
-  const { engineersDir } = env;
-
-  try {
+  await withIsolatedTempDir("paseo-engineers-cli-transitions-", async ({ engineersDir }) => {
     // Create via aliases and --flag=value syntax in custom mode
     const created = invokeCli(
       [
@@ -1739,16 +1681,11 @@ test("edit/duplicate mode transitions, clearing fields, --flag=value/aliases, an
       JSON.parse(invokeCli(["show", "alias-eng", "--json"], { engineersDir }).stdout).providerOptions,
       {},
     );
-  } finally {
-    await env.cleanup();
-  }
+  });
 });
 
 test("inline role normalization, symlink refusal, set-default --none modes, and malformed-file stderr routing across commands", async () => {
-  const env = await createTempEnv("paseo-engineers-cli-safety-");
-  const { root, engineersDir, projectDir } = env;
-
-  try {
+  await withIsolatedTempDir("paseo-engineers-cli-safety-", async ({ root, engineersDir, projectDir }) => {
     // Inline role sections normalize BOM, CRLF, lone CR, and trailing whitespace identically to --*-file
     const inlineCreated = invokeCli(
       [
@@ -1854,23 +1791,18 @@ test("inline role normalization, symlink refusal, set-default --none modes, and 
       ["guilds", "--json"],
       ["project", "list", "--project", projectDir, "--json"],
     ]) {
-      const captured = await captureConsoleErrors(() => invokeCli(argv, { engineersDir }));
+      const captured = captureSyncConsoleErrors(() => invokeCli(argv, { engineersDir }));
       assert.equal(captured.errors.length, 0, `console.error leaked for ${argv.join(" ")}`);
       assert.equal(captured.result.code, 0);
       assert.match(captured.result.stderr, /Warning:/);
       assert.ok(captured.result.stderr.includes("corrupt.md"));
       assert.doesNotThrow(() => JSON.parse(captured.result.stdout));
     }
-  } finally {
-    await env.cleanup();
-  }
+  });
 });
 
 test("worktree heuristic fallback and warning across all mutating project commands", async () => {
-  const env = await createTempEnv("paseo-engineers-cli-worktree-mut-");
-  const { root, engineersDir } = env;
-
-  try {
+  await withIsolatedTempDir("paseo-engineers-cli-worktree-mut-", async ({ root, engineersDir }) => {
     invokeCli(["create", "--name", "Alpha", "--provider", "codex"], { engineersDir });
 
     const mainRepo = path.join(root, "main-repo");
@@ -1900,7 +1832,6 @@ test("worktree heuristic fallback and warning across all mutating project comman
     // Every mutating project subcommand warns when auto-resolved inside a worktree and keeps JSON valid
     for (const argv of [
       ["project", "assign", "alpha", "--json"],
-      ["project", "set-instructions", "alpha", "--instructions", "Worktree rule", "--json"],
       ["project", "set-default", "alpha", "--json"],
       ["project", "set-default", "--none", "--json"],
       ["project", "unassign", "alpha", "--json"],
@@ -1919,19 +1850,14 @@ test("worktree heuristic fallback and warning across all mutating project comman
     );
     assert.equal(explicitAssign.code, 0);
     assert.equal(explicitAssign.stderr, "");
-  } finally {
-    await env.cleanup();
-  }
+  });
 });
 
 test("help routing, help-vs-parser flag parity, and full CLI JSON output contracts", async () => {
-  const env = await createTempEnv("paseo-engineers-cli-contracts-");
-  const { root, engineersDir, projectDir } = env;
-  const probeEngineersDir = path.join(root, "probe-engineers");
-  const probeProjectDir = path.join(root, "probe-project");
-  await mkdir(probeProjectDir, { recursive: true });
-
-  try {
+  await withIsolatedTempDir("paseo-engineers-cli-contracts-", async ({ root, engineersDir, projectDir }) => {
+    const probeEngineersDir = path.join(root, "probe-engineers");
+    const probeProjectDir = path.join(root, "probe-project");
+    await mkdir(probeProjectDir, { recursive: true });
     // Verify each help target routes to its own Usage header and matches across --help, -h, and help subcommands
     const helpGroups = [
       {
@@ -1983,10 +1909,6 @@ test("help routing, help-vs-parser flag parity, and full CLI JSON output contrac
         invocations: [["project", "unassign", "--help"], ["project", "help", "unassign"], ["help", "project", "unassign"]],
       },
       {
-        usage: /^Usage:\s+paseo-engineers project set-instructions <slug>/m,
-        invocations: [["project", "set-instructions", "--help"], ["project", "help", "set-instructions"], ["help", "project", "set-instructions"]],
-      },
-      {
         usage: /^Usage:\s+paseo-engineers project set-default\b/m,
         invocations: [["project", "set-default", "--help"], ["project", "help", "set-default"], ["help", "project", "set-default"]],
       },
@@ -2019,7 +1941,6 @@ test("help routing, help-vs-parser flag parity, and full CLI JSON output contrac
       ["project", "list"],
       ["project", "assign"],
       ["project", "unassign"],
-      ["project", "set-instructions"],
       ["project", "set-default"],
     ];
     for (const cmd of commandFlagChecks) {
@@ -2130,24 +2051,9 @@ test("help routing, help-vs-parser flag parity, and full CLI JSON output contrac
       assigned: true,
       default: true,
       exists: true,
-      instructions: "",
       projectSkillsEnabled: false,
     });
     ProjectTeamConfigSchema.parse(JSON.parse(await readFile(teamFile, "utf8")));
-
-    const instRes = invokeCli(
-      ["project", "set-instructions", "schema-dev", "--project", projectDir, "--instructions", "Strict", "--json"],
-      { engineersDir },
-    );
-    assert.equal(instRes.code, 0, instRes.stderr);
-    assert.equal(instRes.stderr, "");
-    assert.deepEqual(JSON.parse(instRes.stdout), {
-      projectPath: projectDir,
-      teamFile,
-      slug: "schema-dev",
-      default: true,
-      instructions: "Strict",
-    });
 
     const projListRes = invokeCli(["project", "list", "--project", projectDir, "--json"], {
       engineersDir,
@@ -2164,7 +2070,6 @@ test("help routing, help-vs-parser flag parity, and full CLI JSON output contrac
           name: "Schema Dev",
           guilds: ["Core"],
           default: true,
-          instructions: "Strict",
           projectSkillsEnabled: false,
         },
       ],
@@ -2215,28 +2120,36 @@ test("help routing, help-vs-parser flag parity, and full CLI JSON output contrac
       assert.equal(res.stdout, "");
       assert.match(res.stderr, /^Error:/);
     }
-  } finally {
-    await env.cleanup();
-  }
+  });
 });
 
 test("subprocess E2E: real git worktree auto-resolution, warning/error stream separation, and exit codes", async () => {
-  const env = await createTempEnv("paseo-engineers-cli-git-e2e-");
-  const { root, engineersDir } = env;
-  const mainRepo = path.join(root, "real-main");
-  const wtDir = path.join(root, "real-wt");
-  const wtSubdir = path.join(wtDir, "nested", "dir");
-  const subEnv = { PASEO_ENGINEERS_DIR: engineersDir };
+  await withIsolatedTempDir("paseo-engineers-cli-git-e2e-", async ({ root, engineersDir }) => {
+    const mainRepo = path.join(root, "real-main");
+    const wtDir = path.join(root, "real-wt");
+    const wtSubdir = path.join(wtDir, "nested", "dir");
+    const memDir = path.join(path.dirname(engineersDir), "memory", "plan");
+    const subEnv = { PASEO_ENGINEERS_DIR: engineersDir };
+    const gitEnv = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
 
-  try {
-    await mkdir(mainRepo, { recursive: true });
-    await execFileAsync("git", ["init", "-b", "main"], { cwd: mainRepo });
+    await Promise.all([
+      mkdir(mainRepo, { recursive: true }),
+      mkdir(memDir, { recursive: true }),
+    ]);
+
+    // Failing --json command via real subprocess is independent of git worktree setup; run in parallel
+    const failedPromise = runSubprocessWithStdin(
+      ["create", "--name", "Bad", "--profile", "p1", "--provider", "codex", "--json"],
+      { env: subEnv, cwd: mainRepo },
+    );
+
+    await execFileAsync("git", ["init", "-b", "main"], { cwd: mainRepo, env: gitEnv });
     await execFileAsync(
       "git",
       ["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-m", "init"],
-      { cwd: mainRepo },
+      { cwd: mainRepo, env: gitEnv },
     );
-    await execFileAsync("git", ["worktree", "add", "-b", "feature/sub", wtDir], { cwd: mainRepo });
+    await execFileAsync("git", ["worktree", "add", "-b", "feature/sub", wtDir], { cwd: mainRepo, env: gitEnv });
     await mkdir(wtSubdir, { recursive: true });
 
     // Unconfigured + reserved slug create via real subprocess: pure JSON on stdout, warnings on stderr, exit 0
@@ -2260,8 +2173,6 @@ test("subprocess E2E: real git worktree auto-resolution, warning/error stream se
     assert.ok(assigned.stderr.includes(mainRepo));
 
     // Rename with existing global knowledge dir: pure JSON stdout, stderr warns with orphaned dir path, exit 0
-    const memDir = path.join(path.dirname(engineersDir), "memory", "plan");
-    await mkdir(memDir, { recursive: true });
     const renamed = await runSubprocessWithStdin(
       ["edit", "plan", "--new-slug", "planner", "--json"],
       { env: subEnv, cwd: mainRepo },
@@ -2272,14 +2183,33 @@ test("subprocess E2E: real git worktree auto-resolution, warning/error stream se
     assert.ok(renamed.stderr.includes(memDir));
 
     // Failing --json command via real subprocess: exit 1, empty stdout, Error: on stderr
-    const failed = await runSubprocessWithStdin(
-      ["create", "--name", "Bad", "--profile", "p1", "--provider", "codex", "--json"],
-      { env: subEnv, cwd: mainRepo },
-    );
+    const failed = await failedPromise;
     assert.equal(failed.code, 1);
     assert.equal(failed.stdout, "");
     assert.match(failed.stderr, /^Error:/);
-  } finally {
-    await env.cleanup();
-  }
+  });
+});
+
+test("CLI accepts valid slug 'constructor' across create, show, edit, and delete without crashing on prototype alias lookup", async () => {
+  await withIsolatedTempDir("paseo-engineers-cli-proto-slug-", async ({ engineersDir }) => {
+    const created = invokeCli(
+      ["create", "--name", "Constructor", "--slug", "constructor", "--provider", "codex", "--json"],
+      { engineersDir },
+    );
+    assert.equal(created.code, 0, created.stderr);
+    assert.equal(JSON.parse(created.stdout).slug, "constructor");
+
+    const shown = invokeCli(["show", "constructor", "--json"], { engineersDir });
+    assert.equal(shown.code, 0, shown.stderr);
+    assert.equal(JSON.parse(shown.stdout).name, "Constructor");
+
+    const edited = invokeCli(["edit", "constructor", "--goal", "Build cleanly.", "--json"], { engineersDir });
+    assert.equal(edited.code, 0, edited.stderr);
+    assert.equal(JSON.parse(edited.stdout).goal, "Build cleanly.");
+
+    const deleted = invokeCli(["delete", "constructor", "--json"], { engineersDir });
+    assert.equal(deleted.code, 0, deleted.stderr);
+    assert.equal(JSON.parse(deleted.stdout).deleted, true);
+  });
+});
 });

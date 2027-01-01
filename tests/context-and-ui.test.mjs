@@ -7,7 +7,6 @@ import {
   contextDriftRpc,
   knowledgeWriteRpc,
   previewRoleContextRpc,
-  sharedSkillSetEnabledRpc,
 } from "../shared/rpc.ts";
 import { ENGINEER_METADATA_KEY } from "../shared/types.ts";
 import {
@@ -32,7 +31,7 @@ import {
   waitFor,
 } from "./helpers/mock-paseo.mjs";
 
-test("append vs ACP/inline injection happens exactly once with Global before Project precedence and pending _shared excluded", async () => {
+test("append vs ACP/inline injection happens exactly once with Global before Project precedence", async () => {
   const env = await createTempEnv("paseo-engineers-ctx-once-");
   const server = createMockPluginServer();
   const cleanup = contribute(server);
@@ -59,8 +58,8 @@ test("append vs ACP/inline injection happens exactly once with Global before Pro
     await writeProjectTeam(env.projectDir, {
       version: 1,
       engineers: {
-        "fe-native": { instructions: "Native rules.", projectMemoryEnabled: true, projectSkillsEnabled: true },
-        "fe-inline": { instructions: "Inline rules.", projectMemoryEnabled: true, projectSkillsEnabled: true },
+        "fe-native": { projectMemoryEnabled: true, projectSkillsEnabled: true },
+        "fe-inline": { projectMemoryEnabled: true, projectSkillsEnabled: true },
       },
     });
 
@@ -73,9 +72,6 @@ test("append vs ACP/inline injection happens exactly once with Global before Pro
       await writeFile(gMem, `GLOBAL_MEM_${slug}\n`, "utf8");
       await writeFile(pMem, `PROJECT_MEM_${slug}\n`, "utf8");
     }
-    const pendingShared = path.join(globalRoot, "skills", "_shared", "pending-ctx", "SKILL.md");
-    await mkdir(path.dirname(pendingShared), { recursive: true });
-    await writeFile(pendingShared, "---\nname: pending-ctx\ndescription: Pending\n---\n", "utf8");
 
     const ws = makeWorkspace({ id: "ws_ctx", projectId: "prj_ctx", projectDisplayName: "CtxProj", projectRootPath: env.projectDir });
     const mock = createMockPaseo({
@@ -115,7 +111,6 @@ test("append vs ACP/inline injection happens exactly once with Global before Pro
     const nativeAppended = openNative.appendSystemPrompt.join("\n\n");
     assert.ok(nativeAppended.indexOf("GLOBAL_MEM_fe-native") < nativeAppended.indexOf("PROJECT_MEM_fe-native"));
     assert.match(nativeAppended, /Precedence:.*Project memory and decisions override Global/);
-    assert.equal(nativeAppended.includes("pending-ctx"), false);
     assert.equal(openNative.tools.length, 6);
 
     // 2. Inline path: startOrMessageEngineer injects once; open.before reason="create" appends ZERO prompts
@@ -130,7 +125,6 @@ test("append vs ACP/inline injection happens exactly once with Global before Pro
     assert.equal((inlineCreate.prompt.match(/\[Engineering Team Context\]/g) ?? []).length, 1);
     assert.match(inlineCreate.prompt, /GLOBAL_MEM_fe-inline/);
     assert.match(inlineCreate.prompt, /PROJECT_MEM_fe-inline/);
-    assert.equal(inlineCreate.prompt.includes("pending-ctx"), false);
 
     const openInline = await server.invokeHook(
       "agent.open.before",
@@ -177,10 +171,10 @@ test("fingerprint parity across all resolvers and contextDriftRpc detects real c
     });
     const mate = makeEngineer({ slug: "qa", name: "QA", guilds: ["QA"] });
     await Promise.all([saveEngineer(eng), saveEngineer(mate)]);
-    const assignment = { instructions: "Initial rule.", projectMemoryEnabled: true, projectSkillsEnabled: true };
+    const assignment = { projectMemoryEnabled: true, projectSkillsEnabled: true };
     await writeProjectTeam(env.projectDir, {
       version: 1,
-      engineers: { fe: assignment, qa: { instructions: "" } },
+      engineers: { fe: assignment, qa: {} },
     });
 
     const profileState = {
@@ -208,7 +202,6 @@ test("fingerprint parity across all resolvers and contextDriftRpc detects real c
     const mock = makeMock();
     const projTarget = { scope: "project", projectPath: env.projectDir, engineerSlug: "fe" };
     const globalTarget = { scope: "global", engineerSlug: "fe" };
-    const sharedTarget = { scope: "shared" };
 
     // 1. Fingerprint parity across preview, resolveEngineerContext, engineers_get_context, and open.before
     const preview = await server.invokeRpc(
@@ -220,8 +213,8 @@ test("fingerprint parity across all resolvers and contextDriftRpc detects real c
       paseo: mock.paseo,
       engineer: eng,
       assigned: [
-        { engineer: eng, projectInstructions: assignment.instructions, isDefault: false, activeInstances: [] },
-        { engineer: mate, projectInstructions: "", isDefault: false, activeInstances: [] },
+        { engineer: eng, isDefault: false, activeInstances: [] },
+        { engineer: mate, isDefault: false, activeInstances: [] },
       ],
       assignment,
       projectPath: env.projectDir,
@@ -284,22 +277,6 @@ test("fingerprint parity across all resolvers and contextDriftRpc detects real c
       { target: globalTarget, file: { kind: "memory" }, expectedRevision: null, text: "disabled global mem\n" },
       { paseo: makeMock().paseo },
     );
-    const skillTool = createEngineerTools().find((t) => t.name === "engineers_skill_manage");
-    const pendingSkill = await skillTool.execute(
-      { action: "create", scope: "shared", id: "pending-drift", text: "---\nname: pending-drift\n---\n" },
-      {
-        paseo: makeMock().paseo,
-        agent: makeHookAgent({
-          id: "agent_fe",
-          workspaceId: "ws_dr",
-          cwd: env.projectDir,
-          metadata: { [ENGINEER_METADATA_KEY]: { engineerSlug: "fe" } },
-        }),
-        notifications: {},
-        signal: new AbortController().signal,
-      },
-    );
-    assert.equal(pendingSkill.structuredContent.enabled, false);
     assert.deepEqual(
       await server.invokeRpc(contextDriftRpc, { workspaceId: "ws_dr", agentId: "agent_fe" }, { paseo: makeMock().paseo }),
       { engineerSlug: "fe", stale: false },
@@ -385,33 +362,24 @@ test("fingerprint parity across all resolvers and contextDriftRpc detects real c
       { engineerSlug: "fe", stale: false },
     );
 
-    // 3c. Enabling a _shared skill -> stale: true, and modifying its supporting file -> stale: true
-    await rebaseline();
-    await server.invokeRpc(
-      sharedSkillSetEnabledRpc,
-      { id: "pending-drift", enabled: true, expectedRevision: pendingSkill.structuredContent.revision },
-      { paseo: makeMock().paseo },
-    );
-    assert.equal((await server.invokeRpc(contextDriftRpc, { workspaceId: "ws_dr", agentId: "agent_fe" }, { paseo: makeMock().paseo })).stale, true);
-
-    await rebaseline();
-    await server.invokeRpc(
-      knowledgeWriteRpc,
-      { target: sharedTarget, file: { kind: "skill", id: "pending-drift", path: "ref.md" }, expectedRevision: null, text: "ref\n" },
-      { paseo: makeMock().paseo },
-    );
-    assert.equal((await server.invokeRpc(contextDriftRpc, { workspaceId: "ws_dr", agentId: "agent_fe" }, { paseo: makeMock().paseo })).stale, true);
-
-    // 3c2. UI-created _shared skill activates immediately -> stale: true
+    // 3c. Creating an enabled project skill -> stale: true, and modifying its supporting file -> stale: true
     await rebaseline();
     await server.invokeRpc(
       knowledgeWriteRpc,
       {
-        target: sharedTarget,
-        file: { kind: "skill", id: "ui-active-drift", path: "SKILL.md" },
+        target: projTarget,
+        file: { kind: "skill", id: "proj-drift", path: "SKILL.md" },
         expectedRevision: null,
-        text: "---\nname: ui-active-drift\n---\n",
+        text: "---\nname: proj-drift\n---\n",
       },
+      { paseo: makeMock().paseo },
+    );
+    assert.equal((await server.invokeRpc(contextDriftRpc, { workspaceId: "ws_dr", agentId: "agent_fe" }, { paseo: makeMock().paseo })).stale, true);
+
+    await rebaseline();
+    await server.invokeRpc(
+      knowledgeWriteRpc,
+      { target: projTarget, file: { kind: "skill", id: "proj-drift", path: "ref.md" }, expectedRevision: null, text: "ref\n" },
       { paseo: makeMock().paseo },
     );
     assert.equal((await server.invokeRpc(contextDriftRpc, { workspaceId: "ws_dr", agentId: "agent_fe" }, { paseo: makeMock().paseo })).stale, true);

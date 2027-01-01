@@ -23,7 +23,9 @@ import {
   makeAgent,
   makeEngineer,
   makeHookAgent,
+  makeToolContext,
   makeWorkspace,
+  waitFor,
 } from "./helpers/mock-paseo.mjs";
 
 function toolsByName() {
@@ -32,15 +34,6 @@ function toolsByName() {
     map.set(tool.name, tool);
   }
   return map;
-}
-
-function makeToolContext(paseo, agentOverrides = {}) {
-  return {
-    paseo,
-    agent: makeHookAgent(agentOverrides),
-    notifications: {},
-    signal: new AbortController().signal,
-  };
 }
 
 function sleep(ms) {
@@ -59,9 +52,9 @@ test("engineers_list, engineers_call, engineers_message, engineers_message_guild
     await writeProjectTeam(env.projectDir, {
       version: 1,
       engineers: {
-        fe: { instructions: "Use tokens." },
-        be: { instructions: "Keep REST clean." },
-        ux2: { instructions: "Design cleanly." },
+        fe: {},
+        be: {},
+        ux2: {},
       },
     });
 
@@ -176,7 +169,7 @@ test("engineers_list, engineers_call, engineers_message, engineers_message_guild
       }),
     );
     assert.match(withMeta.text, /Engineer: Frontend \(@fe\)/);
-    assert.match(withMeta.text, /Use tokens\./);
+    assert.match(withMeta.text, /Build UI/);
     assert.match(withMeta.text, /Project Team/);
 
     // Metadata missing -> falls back to agents.ref(id).refresh()
@@ -219,7 +212,7 @@ test("index.server.ts hooks preserve inlineContextInjected, skip unnecessary tea
     await saveEngineer(makeEngineer({ slug: "fe", name: "Frontend Dev", guilds: ["UX"], goal: "Own UI" }));
     await writeProjectTeam(env.projectDir, {
       version: 1,
-      engineers: { fe: { instructions: "Use theme tokens." } },
+      engineers: { fe: {} },
     });
 
     const ws = makeWorkspace({ id: "ws_h", projectId: "prj_h", projectDisplayName: "HookProj", projectRootPath: env.projectDir });
@@ -524,13 +517,13 @@ test("index.server.ts hooks preserve inlineContextInjected, skip unnecessary tea
 
     // Background lifecycle events emit nothing
     await server.invokeHook("agent.create.after", { agent: makeHookAgent({ background: true, workspaceId: "ws_h" }) }, { paseo: mock.paseo });
-    await sleep(200);
+    await sleep(180);
     assert.equal(events.length, 0);
 
     // Same-workspace burst debounces to 1 event with workspaceId
     await server.invokeHook("agent.create.after", { agent: makeHookAgent({ workspaceId: "ws_h" }) }, { paseo: mock.paseo });
     await server.invokeHook("agent.close.after", { agent: makeHookAgent({ workspaceId: "ws_h" }) }, { paseo: mock.paseo });
-    await sleep(220);
+    await waitFor(() => events.length >= 1);
     assert.equal(events.length, 1);
     assert.equal(events[0].reason, "agent_lifecycle");
     assert.equal(events[0].workspaceId, "ws_h");
@@ -538,7 +531,7 @@ test("index.server.ts hooks preserve inlineContextInjected, skip unnecessary tea
     // Multi-workspace burst debounces to 1 global event (workspaceId undefined)
     await server.invokeHook("agent.create.after", { agent: makeHookAgent({ workspaceId: "ws_h" }) }, { paseo: mock.paseo });
     await server.invokeHook("agent.archive.after", { agent: makeHookAgent({ workspaceId: "ws_other" }) }, { paseo: mock.paseo });
-    await sleep(220);
+    await waitFor(() => events.length >= 2);
     assert.equal(events.length, 2);
     assert.equal(events[1].reason, "agent_lifecycle");
     assert.equal(events[1].workspaceId, undefined);
@@ -591,9 +584,9 @@ test("agent.open.before injects deterministic prompts byte-for-byte across creat
     const baseTeam = {
       version: 1,
       engineers: {
-        fe: { instructions: "Use design tokens." },
-        qa: { instructions: "Run full suite." },
-        be: { instructions: "" },
+        fe: {},
+        qa: {},
+        be: {},
       },
     };
     await writeProjectTeam(env.projectDir, baseTeam);
@@ -733,8 +726,8 @@ test("agent.open.before injects deterministic prompts byte-for-byte across creat
     await writeProjectTeam(env.projectDir, {
       version: 1,
       engineers: {
-        fe: { instructions: "Prefer theme tokens only." },
-        qa: { instructions: "Run full suite." },
+        fe: {},
+        qa: {},
       },
     });
     const afterAssign = await server.invokeHook(
@@ -743,7 +736,6 @@ test("agent.open.before injects deterministic prompts byte-for-byte across creat
       { paseo: mockPopulated.paseo },
     );
     assert.notDeepEqual(afterAssign.appendSystemPrompt, afterGoalEmpty.appendSystemPrompt);
-    assert.match(afterAssign.appendSystemPrompt.slice(1).join("\n\n"), /Prefer theme tokens only\./);
     assert.doesNotMatch(afterAssign.appendSystemPrompt.slice(1).join("\n\n"), /@be/);
 
     // Restore base engineer & team for remaining checks
@@ -965,8 +957,8 @@ test("engineers_get_context includes Success Criteria after Job Description when
     await writeProjectTeam(env.projectDir, {
       version: 1,
       engineers: {
-        qa: { instructions: "Use node:test." },
-        ops: { instructions: "" },
+        qa: {},
+        ops: {},
       },
     });
 
@@ -1150,8 +1142,8 @@ test("messaging tools reject queue in schema, describe steering defaults, and co
     await writeProjectTeam(env.projectDir, {
       version: 1,
       engineers: {
-        fe: { instructions: "" },
-        ux2: { instructions: "" },
+        fe: {},
+        ux2: {},
       },
     });
 
@@ -1288,10 +1280,10 @@ test("startOnly first-user-turn inline role context covers known inline, unknown
     await writeProjectTeam(env.projectDir, {
       version: 1,
       engineers: {
-        be: { instructions: "Rule BE" },
-        unk: { instructions: "Rule UNK" },
-        nat: { instructions: "Rule NAT" },
-        pre: { instructions: "Rule PRE" },
+        be: {},
+        unk: {},
+        nat: {},
+        pre: {},
       },
     });
 
@@ -1349,7 +1341,7 @@ test("startOnly first-user-turn inline role context covers known inline, unknown
     assert.equal(mock.calls.agentsSend.length, 1);
     assert.equal(mock.calls.agentsSend[0].agentId, beRes.agentId);
     assert.equal(mock.calls.agentsSend[0].options.activeTurnBehavior, "steer");
-    assert.match(mock.calls.agentsSend[0].text, /\[Engineering Team Context\][\s\S]*Backend[\s\S]*Rule BE[\s\S]*\[\/Engineering Team Context\]/);
+    assert.match(mock.calls.agentsSend[0].text, /\[Engineering Team Context\][\s\S]*Backend \(@be\)[\s\S]*\[\/Engineering Team Context\]/);
     const beMeta = mock.calls.agentsSetMetadata.findLast((c) => c.agentId === beRes.agentId)?.metadata[ENGINEER_METADATA_KEY];
     assert.equal(beMeta.inlineContextInjected, true);
     assert.equal(beMeta.pendingInlineContext, false);
@@ -1393,7 +1385,7 @@ test("startOnly first-user-turn inline role context covers known inline, unknown
     assert.equal(mock.calls.agentsSend.length, 2);
     assert.equal(mock.calls.agentsSend[1].agentId, unkRes.agentId);
     assert.equal(mock.calls.agentsSend[1].options.activeTurnBehavior, "steer");
-    assert.match(mock.calls.agentsSend[1].text, /Rule UNK/);
+    assert.match(mock.calls.agentsSend[1].text, /Mystery \(@unk\)/);
     const unkDoneMeta = mock.calls.agentsSetMetadata.findLast((c) => c.agentId === unkRes.agentId)?.metadata[ENGINEER_METADATA_KEY];
     assert.equal(unkDoneMeta.inlineContextInjected, true);
     assert.equal(unkDoneMeta.pendingInlineContext, false);
@@ -1414,7 +1406,7 @@ test("startOnly first-user-turn inline role context covers known inline, unknown
       openReq(natRes.agentId, "synth-guessed-acp", natCreate.metadata, true),
       { paseo: mock.paseo },
     );
-    assert.match((natOpen?.appendSystemPrompt ?? []).join("\n"), /Rule NAT/);
+    assert.match((natOpen?.appendSystemPrompt ?? []).join("\n"), /Native \(@nat\)/);
     const natOpenMeta = mock.calls.agentsSetMetadata.findLast((c) => c.agentId === natRes.agentId)?.metadata[ENGINEER_METADATA_KEY];
     assert.equal(natOpenMeta.inlineContextInjected, false);
     assert.equal(natOpenMeta.pendingInlineContext, false);

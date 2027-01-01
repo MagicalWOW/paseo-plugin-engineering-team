@@ -97,10 +97,7 @@ export function aggregateAssignedGuilds(
   })).sort((a, b) => a.name.localeCompare(b.name));
 }
 
-export function buildEngineerRolePrompt(
-  engineer: EngineerConfig,
-  projectInstructions: string,
-): string {
+export function buildEngineerRolePrompt(engineer: EngineerConfig): string {
   const lines: string[] = [
     `## Engineer Role: ${engineer.name} (@${engineer.slug})`,
     "",
@@ -122,7 +119,6 @@ export function buildEngineerRolePrompt(
     ["Success Criteria", engineer.successCriteria],
     ["When to Call", engineer.whenToCall],
     ["What Not to Do", engineer.whatNotToDo],
-    ["Project-Specific Instructions", projectInstructions],
   ];
   for (const [heading, content] of sections) {
     const trimmed = content?.trim();
@@ -205,7 +201,7 @@ export function buildTeamRosterPrompt(
       "- Use `engineers_call` to reach an assigned Engineer by `@slug` or name. By default it messages an already-active tab instead of spawning a duplicate; only set `forceNew: true` if you genuinely need a separate parallel tab.",
       "- Use `engineers_message` to message an active assigned Engineer directly by `@slug`, name, or exact `agentId` (pass `workspaceId` only when explicitly messaging across workspaces).",
       "- Use `engineers_message_guild` to notify every currently active assigned Engineer in a guild listed above.",
-      "- Use `engineers_get_context` to inspect your full Engineer role definition, project instructions, and this project's assigned team roster.",
+      "- Use `engineers_get_context` to inspect your full Engineer role definition and this project's assigned team roster.",
     );
   }
 

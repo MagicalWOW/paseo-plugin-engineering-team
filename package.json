@@ -1,7 +1,7 @@
 {
   "name": "@presswow/paseo-engineers",
   "version": "1.0.5",
-  "description": "Define reusable specialist Engineers with their own models and profiles, assign them to projects with local instructions and persistent memory and skills, and collaborate with them by @mention, guild, or engineers_call across workspaces.",
+  "description": "Define reusable specialist Engineers with their own models or Agent Profiles, assign them to projects with persistent memory and skills, and collaborate with them by @mention, guild, or engineers_call across workspaces.",
   "keywords": [
     "paseo",
     "paseo-plugin",

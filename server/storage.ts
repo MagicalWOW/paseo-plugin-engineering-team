@@ -20,7 +20,7 @@ import {
   serializeProjectTeam,
 } from "./engineer-format.mjs";
 import { parseEngineerMarkdown, serializeEngineerMarkdown } from "./markdown";
-import { assertSafeProjectTeamLocation } from "./project-binding";
+import { assertSafeProjectTeamLocation, isEnoent } from "./project-binding";
 
 export type TeamChangeReason =
   | "engineers"
@@ -49,12 +49,7 @@ export function emitTeamChange(reason: TeamChangeReason, workspaceId?: string): 
 }
 
 // In-memory cache of parsed global engineers, keyed by engineers directory path.
-interface EngineersCacheEntry {
-  dir: string;
-  engineers: EngineerConfig[];
-}
-
-let engineersCache: EngineersCacheEntry | null = null;
+let engineersCache: { dir: string; engineers: EngineerConfig[] } | null = null;
 let engineersLoadInFlight: { dir: string; promise: Promise<EngineerConfig[]> } | null = null;
 
 // Track watcher health per engineers directory so fs.watch failures (e.g. EMFILE) or runtime
@@ -64,9 +59,7 @@ const degradedWatchCountByDir = new Map<string, number>();
 
 function isWatchDegraded(dir: string): boolean {
   const active = activeWatchersByDir.get(dir);
-  if (active && active.size > 0) {
-    return false;
-  }
+  if (active && active.size > 0) return false;
   return (degradedWatchCountByDir.get(dir) ?? 0) > 0;
 }
 
@@ -93,18 +86,13 @@ function markSelfWrite(dir: string, filenames: string[]): void {
   for (const name of filenames) {
     state.filenames.set(name, expiresAt);
   }
-  // Prune expired filename entries to keep the map tiny.
   for (const [key, exp] of state.filenames) {
-    if (exp <= now) {
-      state.filenames.delete(key);
-    }
+    if (exp <= now) state.filenames.delete(key);
   }
 }
 
 function normalizeWatchedFilename(filename: string | Buffer | null): string | null {
-  if (typeof filename === "string") {
-    return filename.length > 0 ? filename : null;
-  }
+  if (typeof filename === "string") return filename.length > 0 ? filename : null;
   if (Buffer.isBuffer(filename)) {
     const decoded = filename.toString("utf8");
     return decoded.length > 0 ? decoded : null;
@@ -119,22 +107,14 @@ function isSuppressedSelfWrite(dir: string, filename: string | Buffer | null): b
   const normalizedFilename = normalizeWatchedFilename(filename);
   if (normalizedFilename) {
     const exp = state.filenames.get(normalizedFilename);
-    if (exp !== undefined && exp > now) {
-      return true;
-    }
-    return false;
+    return exp !== undefined && exp > now;
   }
-  // Some platforms deliver filename === null on fs.watch events.
   return now - state.lastAt < SELF_WRITE_SUPPRESS_MS;
 }
 
 export function invalidateEngineersCache(dir?: string): void {
-  if (!dir || engineersCache?.dir === dir) {
-    engineersCache = null;
-  }
-  if (!dir || engineersLoadInFlight?.dir === dir) {
-    engineersLoadInFlight = null;
-  }
+  if (!dir || engineersCache?.dir === dir) engineersCache = null;
+  if (!dir || engineersLoadInFlight?.dir === dir) engineersLoadInFlight = null;
 }
 
 function cloneEngineer(engineer: EngineerConfig): EngineerConfig {
@@ -143,15 +123,6 @@ function cloneEngineer(engineer: EngineerConfig): EngineerConfig {
     guilds: [...engineer.guilds],
     providerOptions: { ...engineer.providerOptions },
   };
-}
-
-function isEnoent(error: unknown): boolean {
-  return (
-    typeof error === "object" &&
-    error !== null &&
-    "code" in error &&
-    (error as { code?: unknown }).code === "ENOENT"
-  );
 }
 
 async function assertRegularEngineerFileIfExists(filePath: string): Promise<boolean> {
@@ -165,24 +136,35 @@ async function assertRegularEngineerFileIfExists(filePath: string): Promise<bool
     }
     return true;
   } catch (error) {
-    if (isEnoent(error)) {
-      return false;
-    }
+    if (isEnoent(error)) return false;
     throw error;
   }
 }
 
-async function writeFileAtomic(filePath: string, content: string): Promise<void> {
+/** Shared atomic UTF-8 file writer (write temp with `wx`, optional pre-rename verify, rename). */
+export async function writeTextFileAtomic(
+  filePath: string,
+  content: string,
+  options?: {
+    tempPrefix?: string;
+    ensureDir?: boolean;
+    verifyBeforeRename?: () => Promise<void>;
+  },
+): Promise<void> {
   const dir = path.dirname(filePath);
-  await fs.mkdir(dir, { recursive: true });
-  await assertRegularEngineerFileIfExists(filePath);
+  if (options?.ensureDir !== false) {
+    await fs.mkdir(dir, { recursive: true });
+  }
+  const prefix = options?.tempPrefix ?? `.${path.basename(filePath)}.tmp-`;
   const tempPath = path.join(
     dir,
-    `.${path.basename(filePath)}.tmp-${process.pid}-${Date.now()}-${crypto.randomBytes(6).toString("hex")}`,
+    `${prefix}${process.pid}-${Date.now()}-${crypto.randomBytes(6).toString("hex")}`,
   );
   try {
     await fs.writeFile(tempPath, content, { encoding: "utf8", flag: "wx" });
-    await assertRegularEngineerFileIfExists(filePath);
+    if (options?.verifyBeforeRename) {
+      await options.verifyBeforeRename();
+    }
     await fs.rename(tempPath, filePath);
   } catch (error) {
     await fs.unlink(tempPath).catch(() => {});
@@ -190,11 +172,18 @@ async function writeFileAtomic(filePath: string, content: string): Promise<void>
   }
 }
 
+async function writeEngineerFileAtomic(filePath: string, content: string): Promise<void> {
+  await assertRegularEngineerFileIfExists(filePath);
+  await writeTextFileAtomic(filePath, content, {
+    verifyBeforeRename: async () => {
+      await assertRegularEngineerFileIfExists(filePath);
+    },
+  });
+}
+
 export function getEngineersDir(): string {
   const override = process.env.PASEO_ENGINEERS_DIR?.trim();
-  if (override) {
-    return path.resolve(override);
-  }
+  if (override) return path.resolve(override);
   const paseoHome = process.env.PASEO_HOME?.trim() || path.join(os.homedir(), ".paseo");
   return path.join(path.resolve(paseoHome), "paseo-engineers", "engineers");
 }
@@ -212,29 +201,21 @@ async function loadEngineersFromDisk(dir: string): Promise<EngineerConfig[]> {
   try {
     entries = await fs.readdir(dir);
   } catch (error) {
-    if (isEnoent(error)) {
-      return [];
-    }
+    if (isEnoent(error)) return [];
     throw error;
   }
 
   // Skip non-slug .md files (e.g. README.md, hidden files) so stray docs are ignored cleanly.
   const markdownFiles = entries
-    .filter((entry) => {
-      if (!entry.endsWith(".md") || entry.startsWith(".")) return false;
-      const stem = entry.slice(0, -3);
-      return ENGINEER_SLUG_REGEX.test(stem);
-    })
+    .filter((entry) => entry.endsWith(".md") && !entry.startsWith(".") && ENGINEER_SLUG_REGEX.test(entry.slice(0, -3)))
     .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 
   const results = await Promise.all(
     markdownFiles.map(async (filename): Promise<EngineerConfig | null> => {
       const filePath = path.join(dir, filename);
-      const fallbackSlug = filename.slice(0, -3);
       try {
         await assertRegularEngineerFileIfExists(filePath);
-        const content = await fs.readFile(filePath, "utf8");
-        return parseEngineerMarkdown(content, fallbackSlug);
+        return parseEngineerMarkdown(await fs.readFile(filePath, "utf8"), filename.slice(0, -3));
       } catch (error) {
         console.error(`[paseo-engineers] Failed to parse engineer file "${filePath}":`, error);
         return null;
@@ -247,21 +228,18 @@ async function loadEngineersFromDisk(dir: string): Promise<EngineerConfig[]> {
 
 export async function listEngineers(): Promise<EngineerConfig[]> {
   const dir = getEngineersDir();
-  const bypassCache = isWatchDegraded(dir);
-  if (!bypassCache && engineersCache && engineersCache.dir === dir) {
+  if (!isWatchDegraded(dir) && engineersCache?.dir === dir) {
     return engineersCache.engineers.map(cloneEngineer);
   }
 
-  if (engineersLoadInFlight && engineersLoadInFlight.dir === dir) {
-    const loaded = await engineersLoadInFlight.promise;
-    return loaded.map(cloneEngineer);
+  if (engineersLoadInFlight?.dir === dir) {
+    return (await engineersLoadInFlight.promise).map(cloneEngineer);
   }
 
   const loadPromise = loadEngineersFromDisk(dir);
   engineersLoadInFlight = { dir, promise: loadPromise };
   try {
     const loaded = await loadPromise;
-    // Only populate cache when the watcher is not degraded and this load was not invalidated mid-flight.
     if (!isWatchDegraded(dir) && engineersLoadInFlight?.promise === loadPromise) {
       engineersCache = { dir, engineers: loaded };
     }
@@ -275,28 +253,20 @@ export async function listEngineers(): Promise<EngineerConfig[]> {
 
 export async function getEngineer(slug: string): Promise<EngineerConfig | null> {
   const normalized = slug.trim().toLowerCase();
-  if (!ENGINEER_SLUG_REGEX.test(normalized)) {
-    return null;
-  }
+  if (!ENGINEER_SLUG_REGEX.test(normalized)) return null;
 
   const dir = getEngineersDir();
-  if (!isWatchDegraded(dir) && engineersCache && engineersCache.dir === dir) {
+  if (!isWatchDegraded(dir) && engineersCache?.dir === dir) {
     const hit = engineersCache.engineers.find((item) => item.slug === normalized);
     return hit ? cloneEngineer(hit) : null;
   }
 
   const filePath = getEngineerFilePath(normalized);
   try {
-    const exists = await assertRegularEngineerFileIfExists(filePath);
-    if (!exists) {
-      return null;
-    }
-    const content = await fs.readFile(filePath, "utf8");
-    return parseEngineerMarkdown(content, normalized);
+    if (!(await assertRegularEngineerFileIfExists(filePath))) return null;
+    return parseEngineerMarkdown(await fs.readFile(filePath, "utf8"), normalized);
   } catch (error) {
-    if (isEnoent(error)) {
-      return null;
-    }
+    if (isEnoent(error)) return null;
     throw error;
   }
 }
@@ -305,10 +275,9 @@ export async function saveEngineer(
   engineer: EngineerConfig,
   previousSlug?: string,
 ): Promise<{ engineer: EngineerConfig; filePath: string }> {
-  const normalizedSlug = slugify(engineer.slug);
   const validated = EngineerConfigSchema.parse({
     ...engineer,
-    slug: normalizedSlug,
+    slug: slugify(engineer.slug),
     name: engineer.name.trim(),
     guilds: normalizeGuilds(engineer.guilds),
   });
@@ -325,29 +294,22 @@ export async function saveEngineer(
       await fs.access(targetPath);
       throw new Error(`An Engineer with slug "${validated.slug}" already exists.`);
     } catch (error) {
-      if (!isEnoent(error)) {
-        throw error;
-      }
+      if (!isEnoent(error)) throw error;
     }
   }
 
   const affectedFiles = [`${validated.slug}.md`];
-  if (isRename && normalizedPrev && ENGINEER_SLUG_REGEX.test(normalizedPrev)) {
-    affectedFiles.push(`${normalizedPrev}.md`);
-  }
+  const validPrev = isRename && normalizedPrev && ENGINEER_SLUG_REGEX.test(normalizedPrev) ? normalizedPrev : null;
+  if (validPrev) affectedFiles.push(`${validPrev}.md`);
 
-  const serialized = serializeEngineerMarkdown(validated);
   markSelfWrite(dir, affectedFiles);
-  await writeFileAtomic(targetPath, serialized);
+  await writeEngineerFileAtomic(targetPath, serializeEngineerMarkdown(validated));
 
-  if (isRename && normalizedPrev && ENGINEER_SLUG_REGEX.test(normalizedPrev)) {
-    const oldPath = getEngineerFilePath(normalizedPrev);
+  if (validPrev) {
+    const oldPath = getEngineerFilePath(validPrev);
     await fs.unlink(oldPath).catch((error) => {
       if (!isEnoent(error)) {
-        console.error(
-          `[paseo-engineers] Failed to remove renamed engineer file "${oldPath}":`,
-          error,
-        );
+        console.error(`[paseo-engineers] Failed to remove renamed engineer file "${oldPath}":`, error);
       }
     });
   }
@@ -368,8 +330,7 @@ export async function deleteEngineer(slug: string): Promise<{ deleted: boolean; 
   const filename = `${normalized}.md`;
   markSelfWrite(dir, [filename]);
   try {
-    const exists = await assertRegularEngineerFileIfExists(filePath);
-    if (!exists) {
+    if (!(await assertRegularEngineerFileIfExists(filePath))) {
       return { deleted: false, slug: normalized };
     }
     await fs.unlink(filePath);
@@ -378,52 +339,33 @@ export async function deleteEngineer(slug: string): Promise<{ deleted: boolean; 
     emitTeamChange("engineers");
     return { deleted: true, slug: normalized };
   } catch (error) {
-    if (isEnoent(error)) {
-      return { deleted: false, slug: normalized };
-    }
+    if (isEnoent(error)) return { deleted: false, slug: normalized };
     throw error;
   }
-}
-
-export function getProjectTeamPath(projectPath: string): string {
-  return path.join(projectPath, ".paseo", "engineers.json");
 }
 
 async function tryReadProjectTeamFile(
   filePath: string,
   options?: { throwOnIoError?: boolean },
-): Promise<{ config: ProjectTeamConfig; exists: boolean; parseError?: string } | null> {
+): Promise<ProjectTeamResult | null> {
   let raw: string;
   try {
     raw = await fs.readFile(filePath, "utf8");
   } catch (error) {
-    if (isEnoent(error)) {
-      return null;
-    }
-    if (options?.throwOnIoError) {
-      throw error;
-    }
+    if (isEnoent(error)) return null;
+    if (options?.throwOnIoError) throw error;
     const message = error instanceof Error ? error.message : String(error);
     console.error(`[paseo-engineers] Failed to read project team config "${filePath}":`, error);
-    return {
-      config: ProjectTeamConfigSchema.parse({}),
-      exists: true,
-      parseError: message,
-    };
+    return { config: ProjectTeamConfigSchema.parse({}), configPath: filePath, exists: true, parseError: message };
   }
 
   try {
-    const parsed = parseProjectTeam(raw);
-    const config = ProjectTeamConfigSchema.parse(parsed);
-    return { config, exists: true };
+    const config = ProjectTeamConfigSchema.parse(parseProjectTeam(raw));
+    return { config, configPath: filePath, exists: true };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     console.error(`[paseo-engineers] Failed to parse project team config "${filePath}":`, error);
-    return {
-      config: ProjectTeamConfigSchema.parse({}),
-      exists: true,
-      parseError: message,
-    };
+    return { config: ProjectTeamConfigSchema.parse({}), configPath: filePath, exists: true, parseError: message };
   }
 }
 
@@ -434,31 +376,15 @@ export async function readProjectTeam(
 ): Promise<ProjectTeamResult> {
   const { configPath: primaryPath } = await assertSafeProjectTeamLocation(projectPath);
   const primaryResult = await tryReadProjectTeamFile(primaryPath, options);
-  if (primaryResult) {
-    return {
-      config: primaryResult.config,
-      configPath: primaryPath,
-      exists: primaryResult.exists,
-      ...(primaryResult.parseError ? { parseError: primaryResult.parseError } : {}),
-    };
-  }
+  if (primaryResult) return primaryResult;
 
   if (
     fallbackProjectRootPath &&
     path.resolve(fallbackProjectRootPath) !== path.resolve(projectPath)
   ) {
-    const { configPath: fallbackPath } = await assertSafeProjectTeamLocation(
-      fallbackProjectRootPath,
-    );
+    const { configPath: fallbackPath } = await assertSafeProjectTeamLocation(fallbackProjectRootPath);
     const fallbackResult = await tryReadProjectTeamFile(fallbackPath, options);
-    if (fallbackResult) {
-      return {
-        config: fallbackResult.config,
-        configPath: fallbackPath,
-        exists: fallbackResult.exists,
-        ...(fallbackResult.parseError ? { parseError: fallbackResult.parseError } : {}),
-      };
-    }
+    if (fallbackResult) return fallbackResult;
   }
 
   return {
@@ -475,12 +401,9 @@ export async function writeProjectTeam(
 ): Promise<{ config: ProjectTeamConfig; configPath: string }> {
   const { configPath } = await assertSafeProjectTeamLocation(projectPath);
 
-  // Refuse to silently overwrite a malformed or unreadable existing .paseo/engineers.json
-  // unless explicitly recovered with { force: true }.
   if (!options?.force) {
     try {
-      const existingRaw = await fs.readFile(configPath, "utf8");
-      parseProjectTeam(existingRaw);
+      parseProjectTeam(await fs.readFile(configPath, "utf8"));
     } catch (error) {
       if (!isEnoent(error)) {
         const reason = error instanceof Error ? error.message : String(error);
@@ -492,8 +415,7 @@ export async function writeProjectTeam(
   }
 
   const validated = ProjectTeamConfigSchema.parse(normalizeProjectTeamConfig(config));
-  const serialized = serializeProjectTeam(validated);
-  await writeFileAtomic(configPath, serialized);
+  await writeEngineerFileAtomic(configPath, serializeProjectTeam(validated));
   emitTeamChange("project");
   return { config: validated, configPath };
 }
@@ -519,9 +441,7 @@ export function startWatchingEngineersDir(options?: {
     const set = activeWatchersByDir.get(dir);
     if (!set) return;
     set.delete(target);
-    if (set.size === 0) {
-      activeWatchersByDir.delete(dir);
-    }
+    if (set.size === 0) activeWatchersByDir.delete(dir);
   };
 
   const markDegraded = () => {
@@ -535,17 +455,10 @@ export function startWatchingEngineersDir(options?: {
     fsSync.mkdirSync(dir, { recursive: true });
     watcher = watchImpl(dir, { persistent: false }, (_eventType, filename) => {
       const normalizedFilename = normalizeWatchedFilename(filename);
-      if (normalizedFilename && normalizedFilename.startsWith(".") && normalizedFilename.includes(".tmp-")) {
-        return;
-      }
-      if (isSuppressedSelfWrite(dir, normalizedFilename)) {
-        return;
-      }
-      // Immediately drop the cached engineers list on external filesystem changes.
+      if (normalizedFilename?.startsWith(".") && normalizedFilename.includes(".tmp-")) return;
+      if (isSuppressedSelfWrite(dir, normalizedFilename)) return;
       invalidateEngineersCache(dir);
-      if (debounceTimer) {
-        clearTimeout(debounceTimer);
-      }
+      if (debounceTimer) clearTimeout(debounceTimer);
       debounceTimer = setTimeout(() => {
         debounceTimer = null;
         emitTeamChange("engineers");
@@ -563,9 +476,7 @@ export function startWatchingEngineersDir(options?: {
     watcher.on("error", (error) => {
       console.error(`[paseo-engineers] Engineers directory watcher error for "${dir}":`, error);
       unregisterActiveWatcher(attachedWatcher);
-      if (watcher === attachedWatcher) {
-        watcher = null;
-      }
+      if (watcher === attachedWatcher) watcher = null;
       try {
         attachedWatcher.close();
       } catch {
@@ -597,11 +508,8 @@ export function startWatchingEngineersDir(options?: {
     if (markedDegraded) {
       markedDegraded = false;
       const nextCount = (degradedWatchCountByDir.get(dir) ?? 1) - 1;
-      if (nextCount <= 0) {
-        degradedWatchCountByDir.delete(dir);
-      } else {
-        degradedWatchCountByDir.set(dir, nextCount);
-      }
+      if (nextCount <= 0) degradedWatchCountByDir.delete(dir);
+      else degradedWatchCountByDir.set(dir, nextCount);
     }
   };
 }

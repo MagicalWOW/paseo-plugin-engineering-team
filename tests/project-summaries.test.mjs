@@ -33,7 +33,7 @@ test("listProjectSummaries and project_engineers.list_summaries return empty arr
   }
 });
 
-test("project_engineers.list_summaries handles ok/invalid/unavailable states, isolates errors, preserves order, and never leaks instructions", async () => {
+test("project_engineers.list_summaries handles ok/invalid/unavailable states, isolates errors, and preserves order", async () => {
   const env = await createTempEnv("paseo-engineers-summaries-all-");
   const server = createMockPluginServer();
   const cleanup = contribute(server);
@@ -60,20 +60,25 @@ test("project_engineers.list_summaries handles ok/invalid/unavailable states, is
       mkdir(path.join(badSchemaDir, ".paseo"), { recursive: true }),
     ]);
 
-    await writeProjectTeam(okDefaultDir, {
-      version: 1,
-      engineers: {
-        alpha: { instructions: "SECRET_INSTRUCTIONS_DO_NOT_LEAK_1", default: true },
-        beta: { instructions: "Beta private notes" },
-      },
-    });
+    await mkdir(path.join(okDefaultDir, ".paseo"), { recursive: true });
+    await writeFile(
+      path.join(okDefaultDir, ".paseo", "engineers.json"),
+      JSON.stringify({
+        version: 1,
+        engineers: {
+          alpha: { default: true, instructions: "Legacy instruction ignored by summary scan" },
+          beta: { instructions: "Also ignored" },
+        },
+      }),
+      "utf8",
+    );
     await writeFile(path.join(badJsonDir, ".paseo", "engineers.json"), "{ not valid json", "utf8");
     await symlink(externalDir, path.join(symlinkDotPaseoDir, ".paseo"));
     await writeFile(fileRootPath, "plain file", "utf8");
     await writeProjectTeam(okNoDefaultDir, {
       version: 1,
       engineers: {
-        gamma: { instructions: "SECRET_INSTRUCTIONS_DO_NOT_LEAK_2" },
+        gamma: {},
       },
     });
     await writeFile(
@@ -212,11 +217,6 @@ test("project_engineers.list_summaries handles ok/invalid/unavailable states, is
       ProjectTeamSummarySchema.parse(summary);
       assert.deepEqual(Object.keys(summary).sort(), SUMMARY_KEYS);
     }
-
-    const serialized = JSON.stringify(parsedOutput);
-    assert.equal(serialized.includes("SECRET_INSTRUCTIONS_DO_NOT_LEAK_1"), false);
-    assert.equal(serialized.includes("SECRET_INSTRUCTIONS_DO_NOT_LEAK_2"), false);
-    assert.equal(serialized.includes("instructions"), false);
   } finally {
     cleanup();
     await env.cleanup();
@@ -234,7 +234,7 @@ test("readProjectTeam throwOnIoError and listProjectSummaries classify EACCES as
     await mkdir(path.join(dirFileProj, ".paseo", "engineers.json"), { recursive: true });
     await writeProjectTeam(okDir, {
       version: 1,
-      engineers: { alpha: { instructions: "ok", default: true } },
+      engineers: { alpha: { default: true } },
     });
 
     const projects = [
@@ -264,7 +264,7 @@ test("readProjectTeam throwOnIoError and listProjectSummaries classify EACCES as
       await mkdir(unreadableDir, { recursive: true });
       await writeProjectTeam(unreadableDir, {
         version: 1,
-        engineers: { beta: { instructions: "hidden" } },
+        engineers: { beta: {} },
       });
       unreadableFile = path.join(unreadableDir, ".paseo", "engineers.json");
       await chmod(unreadableFile, 0o000);

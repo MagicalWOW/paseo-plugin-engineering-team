@@ -4,21 +4,16 @@ import {
   Modal,
   ProviderIcon,
   ScrollView,
+  SettingsCard,
   SettingsSection,
-  TextInput,
   useToast,
 } from "@getpaseo/plugin/client/ui";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import {
-  ActivityIndicator,
-  Pressable,
-  StyleSheet,
-  Text,
-  View,
-} from "react-native";
+import { Pressable, StyleSheet, Text, View } from "react-native";
 import {
   buildDuplicateEngineer,
   type EngineerConfig,
+  isGlobalMemoryEnabled,
   type KnowledgeTarget,
   normalizeGuilds,
   slugify,
@@ -34,23 +29,31 @@ import {
   useProjectsList,
 } from "./host-data";
 import { useTeamTranslation } from "./i18n";
-import { KnowledgeManager } from "./knowledge-manager";
+import { KnowledgeManagerDialog } from "./knowledge-manager";
 import {
   ProjectAssignmentEditor,
   ProjectAssignmentsList,
 } from "./project-assignments";
 import { shouldUseWideTeamDialog } from "./team-dialog";
-import { GuildTagBadge, TeamErrorBanner, TeamLoadingBox } from "./team-ui";
+import {
+  GuildTagBadge,
+  PillBadge,
+  SearchToolbar,
+  SegmentedTabs,
+  TeamButton,
+  TeamEmptyCard,
+  TeamErrorBanner,
+  TeamIconButton,
+  TeamLoadingBox,
+} from "./team-ui";
 
 type TeamScreenTab = "engineers" | "projects" | "knowledge";
 
-const SHARED_KNOWLEDGE_TARGET: KnowledgeTarget = { scope: "shared" };
 const EMPTY_ENGINEERS: readonly EngineerConfig[] = [];
 
 function resolveTabParam(tab: string | undefined): TeamScreenTab | null {
-  if (tab === "projects") return "projects";
-  if (tab === "engineers") return "engineers";
-  if (tab === "knowledge" || tab === "skills" || tab === "dreaming") {
+  if (tab === "projects" || tab === "engineers") return tab;
+  if (tab === "knowledge" || tab === "memory" || tab === "dreaming") {
     return "knowledge";
   }
   return null;
@@ -61,8 +64,9 @@ export function TeamScreen({ theme, host, layout, params }: PluginScreenProps) {
   const toast = useToast();
   const deleteMutation = useDeleteEngineer();
 
-  const initialTab: TeamScreenTab = resolveTabParam(params.tab) ?? "engineers";
-  const [activeTab, setActiveTab] = useState<TeamScreenTab>(initialTab);
+  const [activeTab, setActiveTab] = useState<TeamScreenTab>(
+    () => resolveTabParam(params.tab) ?? "engineers",
+  );
   const [selectedProjectPath, setSelectedProjectPath] = useState<string | null>(() => {
     const trimmed = params.projectPath?.trim() ?? "";
     return params.tab === "projects" && trimmed.length > 0 ? trimmed : null;
@@ -75,6 +79,7 @@ export function TeamScreen({ theme, host, layout, params }: PluginScreenProps) {
   const [duplicateDraft, setDuplicateDraft] = useState<EngineerConfig | null>(null);
   const [menuEngineerSlug, setMenuEngineerSlug] = useState<string | null>(null);
   const [deleteCandidateSlug, setDeleteCandidateSlug] = useState<string | null>(null);
+  const [knowledgeEngineerSlug, setKnowledgeEngineerSlug] = useState<string | null>(null);
 
   useEffect(() => {
     const trimmedProjectPath = params.projectPath?.trim() ?? "";
@@ -85,6 +90,7 @@ export function TeamScreen({ theme, host, layout, params }: PluginScreenProps) {
     }
     if (resolvedTab === "projects") {
       setActiveTab("projects");
+      setKnowledgeEngineerSlug(null);
       if (trimmedProjectPath) {
         setEditorOpen(false);
         setMenuEngineerSlug(null);
@@ -94,74 +100,100 @@ export function TeamScreen({ theme, host, layout, params }: PluginScreenProps) {
     } else if (resolvedTab) {
       setActiveTab(resolvedTab);
       setSelectedProjectPath(null);
+      if (resolvedTab !== "knowledge") {
+        setKnowledgeEngineerSlug(null);
+      }
     }
   }, [params.tab, params.projectPath, params.requestId]);
 
   const engineersQuery = useEngineersList();
-  const profilesQuery = useAgentProfiles(true, host.id);
-  const projectsQuery = useProjectsList(true, host.id);
-
   const engineers = engineersQuery.data?.engineers ?? EMPTY_ENGINEERS;
+
+  const hasProfileMode = useMemo(
+    () => engineers.some((e) => e.modelConfigMode === "profile"),
+    [engineers],
+  );
+  const profilesQuery = useAgentProfiles(hasProfileMode, host.id);
+  const projectsQuery = useProjectsList(
+    editorOpen || activeTab === "knowledge",
+    host.id,
+  );
   const defaultCwd = projectsQuery.data?.[0]?.path;
 
-  const menuEngineer = useMemo(
-    () =>
-      menuEngineerSlug
-        ? (engineers.find((eng) => eng.slug === menuEngineerSlug) ?? null)
-        : null,
-    [engineers, menuEngineerSlug],
+  const engineerBySlug = useMemo(
+    () => new Map(engineers.map((eng) => [eng.slug, eng])),
+    [engineers],
   );
-  const deleteCandidate = useMemo(
+  const menuEngineer = menuEngineerSlug
+    ? (engineerBySlug.get(menuEngineerSlug) ?? null)
+    : null;
+  const deleteCandidate = deleteCandidateSlug
+    ? (engineerBySlug.get(deleteCandidateSlug) ?? null)
+    : null;
+  const knowledgeEngineer = knowledgeEngineerSlug
+    ? (engineerBySlug.get(knowledgeEngineerSlug) ?? null)
+    : null;
+  const globalKnowledgeTarget = useMemo<KnowledgeTarget | null>(
     () =>
-      deleteCandidateSlug
-        ? (engineers.find((eng) => eng.slug === deleteCandidateSlug) ?? null)
+      knowledgeEngineer
+        ? { scope: "global", engineerSlug: knowledgeEngineer.slug }
         : null,
-    [deleteCandidateSlug, engineers],
+    [knowledgeEngineer],
   );
 
-  const allGuilds = useMemo(() => {
-    const raw: string[] = [];
-    for (const eng of engineers) {
-      raw.push(...eng.guilds);
-    }
-    return normalizeGuilds(raw).sort((a, b) => a.localeCompare(b));
-  }, [engineers]);
+  const allGuilds = useMemo(
+    () =>
+      normalizeGuilds(engineers.flatMap((eng) => eng.guilds)).sort((a, b) =>
+        a.localeCompare(b),
+      ),
+    [engineers],
+  );
 
   useEffect(() => {
     if (selectedGuild === null) return;
     const selectedKey = slugify(selectedGuild);
-    const stillExists = allGuilds.some((guild) => slugify(guild) === selectedKey);
-    if (!stillExists) {
+    if (!allGuilds.some((guild) => slugify(guild) === selectedKey)) {
       setSelectedGuild(null);
     }
   }, [allGuilds, selectedGuild]);
 
   const allSlugs = useMemo(() => engineers.map((eng) => eng.slug), [engineers]);
 
+  const searchIndex = useMemo(
+    () =>
+      engineers.map((eng) => ({
+        engineer: eng,
+        guildSlugs: new Set(eng.guilds.map(slugify)),
+        haystack: [
+          eng.name,
+          eng.slug,
+          eng.goal,
+          eng.jobDescription,
+          eng.successCriteria,
+          eng.whenToCall,
+          eng.whatNotToDo,
+          ...eng.guilds,
+        ]
+          .join(" ")
+          .toLowerCase(),
+      })),
+    [engineers],
+  );
+
   const filteredEngineers = useMemo(() => {
     const needle = searchQuery.trim().toLowerCase();
     const targetGuildSlug = selectedGuild !== null ? slugify(selectedGuild) : null;
-    return engineers.filter((eng) => {
-      if (targetGuildSlug !== null) {
-        const inGuild = eng.guilds.some((g) => slugify(g) === targetGuildSlug);
-        if (!inGuild) return false;
+    if (!needle && targetGuildSlug === null) return engineers;
+    const matches: EngineerConfig[] = [];
+    for (const entry of searchIndex) {
+      if (targetGuildSlug !== null && !entry.guildSlugs.has(targetGuildSlug)) {
+        continue;
       }
-      if (!needle) return true;
-      const haystack = [
-        eng.name,
-        eng.slug,
-        eng.goal,
-        eng.jobDescription,
-        eng.successCriteria,
-        eng.whenToCall,
-        eng.whatNotToDo,
-        ...eng.guilds,
-      ]
-        .join(" ")
-        .toLowerCase();
-      return haystack.includes(needle);
-    });
-  }, [engineers, searchQuery, selectedGuild]);
+      if (needle && !entry.haystack.includes(needle)) continue;
+      matches.push(entry.engineer);
+    }
+    return matches;
+  }, [engineers, searchIndex, searchQuery, selectedGuild]);
 
   const handleProjectNavigationBlockedChange = useCallback((blocked: boolean) => {
     projectNavigationBlocked.current = blocked;
@@ -172,26 +204,22 @@ export function TeamScreen({ theme, host, layout, params }: PluginScreenProps) {
     setSelectedProjectPath(null);
   }, []);
 
-  function openCreateModal() {
-    setMenuEngineerSlug(null);
-    setEditingEngineer(null);
-    setDuplicateDraft(null);
-    setEditorOpen(true);
+  function handleSelectTab(nextTab: TeamScreenTab) {
+    setActiveTab(nextTab);
+    if (nextTab !== "knowledge") setKnowledgeEngineerSlug(null);
   }
 
-  function openEditModal(engineer: EngineerConfig) {
+  function openEditor(
+    engineer: EngineerConfig | null,
+    draft: EngineerConfig | null,
+  ) {
     setMenuEngineerSlug(null);
     setEditingEngineer(engineer);
-    setDuplicateDraft(null);
+    setDuplicateDraft(draft);
     setEditorOpen(true);
   }
 
-  function openDuplicateModal(engineer: EngineerConfig) {
-    setMenuEngineerSlug(null);
-    setEditingEngineer(null);
-    setDuplicateDraft(buildDuplicateEngineer(engineer, allSlugs));
-    setEditorOpen(true);
-  }
+  const openCreateModal = () => openEditor(null, null);
 
   async function confirmDeleteEngineer() {
     if (!deleteCandidate) return;
@@ -208,7 +236,13 @@ export function TeamScreen({ theme, host, layout, params }: PluginScreenProps) {
 
   const hasWideOverlayOpen =
     shouldUseWideTeamDialog(layout.compact, layout.platform) &&
-    editorOpen;
+    (editorOpen || knowledgeEngineer !== null);
+
+  const tabs = [
+    { id: "engineers", label: t("common.engineersCount", { count: engineers.length }), icon: "Users" },
+    { id: "projects", label: t("common.projects"), icon: "FolderKanban" },
+    { id: "knowledge", label: t("teamScreen.tabMemoryDreaming"), icon: "Sparkles" },
+  ] as const;
 
   return (
     <View style={[styles.screen, { backgroundColor: theme.colors.surface0 }]}>
@@ -225,449 +259,349 @@ export function TeamScreen({ theme, host, layout, params }: PluginScreenProps) {
             layout.compact ? styles.scrollContentCompact : styles.scrollContentWide,
           ]}
         >
-        <View
-          style={[
-            styles.topBar,
-            layout.compact ? styles.topBarCompact : styles.topBarWide,
-          ]}
-        >
           <View
             style={[
-              styles.segmentedControl,
-              layout.compact ? styles.alignStretch : styles.alignStart,
-              {
-                backgroundColor: theme.colors.surface1,
-                borderColor: theme.colors.border,
-              },
+              styles.topBar,
+              layout.compact ? styles.topBarCompact : styles.topBarWide,
             ]}
           >
-            {(
-              [
-                {
-                  id: "engineers",
-                  label: t("common.engineersCount", { count: engineers.length }),
-                  icon: "Users",
-                },
-                { id: "projects", label: t("common.projects"), icon: "FolderKanban" },
-                { id: "knowledge", label: t("teamScreen.tabSkillsDreaming"), icon: "Sparkles" },
-              ] as const
-            ).map((tab) => {
-              const selected = activeTab === tab.id;
-              return (
-                <Pressable
-                  key={tab.id}
-                  accessibilityRole="button"
-                  onPress={() => setActiveTab(tab.id)}
-                  style={[
-                    styles.segmentTab,
-                    layout.compact ? styles.flexOne : null,
-                    {
-                      backgroundColor: selected
-                        ? theme.colors.surface2
-                        : "transparent",
-                    },
-                  ]}
-                >
-                  <Icon
-                    name={tab.icon}
-                    size={15}
-                    color={
-                      selected ? theme.colors.foreground : theme.colors.foregroundMuted
-                    }
-                  />
-                  <Text
-                    style={[
-                      styles.segmentTabLabel,
-                      selected ? styles.fontSemiBold : styles.fontMedium,
-                      {
-                        color: selected
-                          ? theme.colors.foreground
-                          : theme.colors.foregroundMuted,
-                      },
-                    ]}
-                  >
-                    {tab.label}
-                  </Text>
-                </Pressable>
-              );
-            })}
+            <SegmentedTabs
+              tabs={tabs}
+              activeId={activeTab}
+              onSelect={handleSelectTab}
+              theme={theme}
+              compact={layout.compact}
+            />
+
+            {activeTab === "engineers" ? (
+              <View style={styles.topActions}>
+                <TeamIconButton
+                  icon="RefreshCw"
+                  onPress={() => void engineersQuery.refetch()}
+                  theme={theme}
+                  accessibilityLabel={t("teamScreen.refreshEngineers")}
+                  size={15}
+                />
+                <TeamButton
+                  theme={theme}
+                  variant="primary"
+                  icon="UserPlus"
+                  label={t("common.newEngineer")}
+                  onPress={openCreateModal}
+                  style={layout.compact ? styles.flexOne : undefined}
+                />
+              </View>
+            ) : null}
           </View>
 
           {activeTab === "engineers" ? (
-            <View style={styles.topActions}>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={t("teamScreen.refreshEngineers")}
-                onPress={() => void engineersQuery.refetch()}
-                style={[
-                  styles.refreshButton,
-                  {
-                    backgroundColor: theme.colors.surface1,
-                    borderColor: theme.colors.border,
-                  },
-                ]}
-              >
-                <Icon name="RefreshCw" size={15} color={theme.colors.foregroundMuted} />
-              </Pressable>
-              <Pressable
-                accessibilityRole="button"
-                onPress={openCreateModal}
-                style={[
-                  styles.newEngineerButton,
-                  layout.compact ? styles.flexOne : null,
-                  { backgroundColor: theme.colors.accent },
-                ]}
-              >
-                <Icon name="UserPlus" size={15} color={theme.colors.accentForeground} />
-                <Text
-                  style={[
-                    styles.newEngineerText,
-                    { color: theme.colors.accentForeground },
-                  ]}
-                >
-                  {t("common.newEngineer")}
-                </Text>
-              </Pressable>
-            </View>
-          ) : null}
-        </View>
+            <View style={styles.engineersSection}>
+              {engineers.length > 0 ? (
+                <View style={styles.filtersBlock}>
+                  <SearchToolbar
+                    value={searchQuery}
+                    onChangeText={setSearchQuery}
+                    placeholder={t("teamScreen.searchPlaceholder")}
+                    theme={theme}
+                  />
 
-        {activeTab === "engineers" ? (
-          <View style={styles.engineersSection}>
-            {engineers.length > 0 ? (
-              <View style={styles.filtersBlock}>
-                <TextInput
-                  value={searchQuery}
-                  onChangeText={setSearchQuery}
-                  placeholder={t("teamScreen.searchPlaceholder")}
-                  placeholderTextColor={theme.colors.foregroundMuted}
-                  style={[
-                    styles.searchInput,
-                    {
-                      backgroundColor: theme.colors.surface1,
-                      borderColor: theme.colors.border,
-                      color: theme.colors.foreground,
-                    },
-                  ]}
-                />
-
-                {allGuilds.length > 0 ? (
-                  <View style={styles.guildFiltersWrap}>
-                    <Pressable
-                      accessibilityRole="button"
-                      onPress={() => setSelectedGuild(null)}
-                      style={[
-                        styles.allFilterPill,
-                        {
-                          backgroundColor:
-                            selectedGuild === null
-                              ? theme.colors.accent
-                              : theme.colors.surface1,
-                          borderColor:
-                            selectedGuild === null
-                              ? theme.colors.accent
-                              : theme.colors.border,
-                        },
-                      ]}
-                    >
-                      <Text
-                        style={[
-                          styles.filterPillTextBold,
-                          {
-                            color:
-                              selectedGuild === null
-                                ? theme.colors.accentForeground
-                                : theme.colors.foreground,
-                          },
-                        ]}
-                      >
-                        {t("common.all")}
-                      </Text>
-                    </Pressable>
-
-                    {allGuilds.map((guild) => {
-                      const active = selectedGuild === guild;
-                      return (
-                        <Pressable
-                          key={guild}
-                          accessibilityRole="button"
-                          onPress={() => setSelectedGuild(active ? null : guild)}
-                          style={[
-                            styles.guildFilterPill,
-                            {
-                              backgroundColor: active
-                                ? theme.colors.accent
-                                : theme.colors.surface1,
-                              borderColor: active
-                                ? theme.colors.accent
-                                : theme.colors.border,
-                            },
-                          ]}
-                        >
-                          <Icon
-                            name="Tag"
-                            size={11}
-                            color={
-                              active
-                                ? theme.colors.accentForeground
-                                : theme.colors.foregroundMuted
+                  {allGuilds.length > 0 ? (
+                    <View style={styles.guildFiltersWrap}>
+                      {[null, ...allGuilds].map((guild) => {
+                        const active = selectedGuild === guild;
+                        const fg = active
+                          ? theme.colors.accentForeground
+                          : theme.colors.foreground;
+                        return (
+                          <Pressable
+                            key={guild ?? "__all__"}
+                            accessibilityRole="button"
+                            onPress={() =>
+                              setSelectedGuild(guild === null || active ? null : guild)
                             }
-                          />
-                          <Text
                             style={[
-                              styles.filterPillText,
+                              styles.filterPill,
                               {
-                                color: active
-                                  ? theme.colors.accentForeground
-                                  : theme.colors.foreground,
+                                backgroundColor: active
+                                  ? theme.colors.accent
+                                  : theme.colors.surface1,
+                                borderColor: active
+                                  ? theme.colors.accent
+                                  : theme.colors.border,
                               },
                             ]}
                           >
-                            {guild}
-                          </Text>
-                        </Pressable>
-                      );
-                    })}
-                  </View>
-                ) : null}
-              </View>
-            ) : null}
-
-            {engineersQuery.isLoading ? (
-              <TeamLoadingBox theme={theme} label={t("teamScreen.loadingEngineers")} />
-            ) : engineersQuery.error ? (
-              <TeamErrorBanner
-                theme={theme}
-                title={t("teamScreen.loadError")}
-                message={getErrorMessage(engineersQuery.error)}
-              />
-            ) : engineers.length === 0 ? (
-              <View
-                style={[
-                  styles.emptyStateCard,
-                  {
-                    backgroundColor: theme.colors.surface1,
-                    borderColor: theme.colors.border,
-                  },
-                ]}
-              >
-                <View
-                  style={[
-                    styles.emptyIconCircle,
-                    { backgroundColor: theme.colors.surface2 },
-                  ]}
-                >
-                  <Icon name="Users" size={24} color={theme.colors.accent} />
+                            {guild !== null ? (
+                              <Icon
+                                name="Tag"
+                                size={11}
+                                color={active ? fg : theme.colors.foregroundMuted}
+                              />
+                            ) : null}
+                            <Text
+                              style={[
+                                guild === null
+                                  ? styles.filterPillTextBold
+                                  : styles.filterPillText,
+                                { color: fg },
+                              ]}
+                            >
+                              {guild ?? t("common.all")}
+                            </Text>
+                          </Pressable>
+                        );
+                      })}
+                    </View>
+                  ) : null}
                 </View>
-                <Text style={[styles.emptyStateTitle, { color: theme.colors.foreground }]}>
-                  {t("teamScreen.emptyTitle")}
-                </Text>
-                <Text
-                  style={[styles.emptyStateHint, { color: theme.colors.foregroundMuted }]}
-                >
-                  {t("teamScreen.emptyHint")}
-                </Text>
-                <Pressable
-                  accessibilityRole="button"
-                  onPress={openCreateModal}
-                  style={[
-                    styles.emptyCtaButton,
-                    { backgroundColor: theme.colors.accent },
-                  ]}
-                >
-                  <Icon
-                    name="UserPlus"
-                    size={16}
-                    color={theme.colors.accentForeground}
-                  />
-                  <Text
-                    style={[
-                      styles.emptyCtaText,
-                      { color: theme.colors.accentForeground },
-                    ]}
-                  >
-                    {t("teamScreen.emptyCta")}
-                  </Text>
-                </Pressable>
-              </View>
-            ) : filteredEngineers.length === 0 ? (
-              <View
-                style={[
-                  styles.noMatchesCard,
-                  {
-                    backgroundColor: theme.colors.surface1,
-                    borderColor: theme.colors.border,
-                  },
-                ]}
-              >
-                <Text style={[styles.noMatchesTitle, { color: theme.colors.foreground }]}>
-                  {t("teamScreen.noMatches")}
-                </Text>
-                <Pressable
-                  accessibilityRole="button"
-                  onPress={() => {
+              ) : null}
+
+              {engineersQuery.isLoading ? (
+                <TeamLoadingBox theme={theme} label={t("teamScreen.loadingEngineers")} />
+              ) : engineersQuery.error ? (
+                <TeamErrorBanner
+                  theme={theme}
+                  title={t("teamScreen.loadError")}
+                  message={getErrorMessage(engineersQuery.error)}
+                />
+              ) : engineers.length === 0 ? (
+                <TeamEmptyCard
+                  theme={theme}
+                  icon="Users"
+                  iconCircle
+                  title={t("teamScreen.emptyTitle")}
+                  hint={t("teamScreen.emptyHint")}
+                  actionLabel={t("teamScreen.emptyCta")}
+                  actionIcon="UserPlus"
+                  actionVariant="primary"
+                  onAction={openCreateModal}
+                />
+              ) : filteredEngineers.length === 0 ? (
+                <TeamEmptyCard
+                  theme={theme}
+                  title={t("teamScreen.noMatches")}
+                  actionLabel={t("teamScreen.clearFilters")}
+                  onAction={() => {
                     setSearchQuery("");
                     setSelectedGuild(null);
                   }}
-                  style={[
-                    styles.clearFiltersButton,
-                    { backgroundColor: theme.colors.surface2 },
-                  ]}
-                >
-                  <Text style={[styles.clearFiltersText, { color: theme.colors.foreground }]}>
-                    {t("teamScreen.clearFilters")}
-                  </Text>
-                </Pressable>
-              </View>
-            ) : (
-              <View style={styles.cardsGrid}>
-                {filteredEngineers.map((engineer) => {
-                  const modelSummary = resolveEngineerModelSummary(
-                    engineer,
-                    profilesQuery.data,
-                    t,
-                  );
-
-                  return (
-                    <View
-                      key={engineer.slug}
-                      style={
-                        layout.compact ? styles.cardSlotCompact : styles.cardSlotWide
-                      }
-                    >
-                      <Pressable
-                        accessibilityRole="button"
-                        onPress={() => openEditModal(engineer)}
-                        style={[
-                          styles.engineerCard,
-                          {
-                            backgroundColor: theme.colors.surface1,
-                            borderColor: theme.colors.border,
-                          },
-                        ]}
+                />
+              ) : (
+                <View style={styles.cardsGrid}>
+                  {filteredEngineers.map((engineer) => {
+                    const modelSummary = resolveEngineerModelSummary(
+                      engineer,
+                      profilesQuery.data,
+                      t,
+                    );
+                    return (
+                      <View
+                        key={engineer.slug}
+                        style={
+                          layout.compact ? styles.cardSlotCompact : styles.cardSlotWide
+                        }
                       >
-                        <View style={styles.cardHeader}>
-                          <View style={styles.cardTitleCol}>
+                        <Pressable
+                          accessibilityRole="button"
+                          onPress={() => openEditor(engineer, null)}
+                          style={[
+                            styles.engineerCard,
+                            {
+                              backgroundColor: theme.colors.surface1,
+                              borderColor: theme.colors.border,
+                            },
+                          ]}
+                        >
+                          <View style={styles.cardHeader}>
+                            <View style={styles.cardTitleCol}>
+                              <Text
+                                numberOfLines={1}
+                                style={[styles.cardName, { color: theme.colors.foreground }]}
+                              >
+                                {engineer.name}
+                              </Text>
+                              <Text
+                                numberOfLines={1}
+                                style={[styles.cardSlug, { color: theme.colors.accent }]}
+                              >
+                                @{engineer.slug}
+                              </Text>
+                            </View>
+                            <Pressable
+                              accessibilityRole="button"
+                              accessibilityLabel={t("teamScreen.moreActionsFor", {
+                                name: engineer.name,
+                              })}
+                              onPress={(event) => {
+                                event.stopPropagation?.();
+                                setMenuEngineerSlug(engineer.slug);
+                              }}
+                              style={styles.cardMoreButton}
+                            >
+                              <Icon
+                                name="MoreVertical"
+                                size={14}
+                                color={theme.colors.foregroundMuted}
+                              />
+                            </Pressable>
+                          </View>
+
+                          {engineer.guilds.length > 0 ? (
+                            <View style={styles.cardGuildsWrap}>
+                              {engineer.guilds.map((guild) => (
+                                <GuildTagBadge key={guild} theme={theme} label={guild} />
+                              ))}
+                            </View>
+                          ) : null}
+
+                          {engineer.goal ? (
+                            <Text
+                              numberOfLines={3}
+                              style={[styles.cardGoal, { color: theme.colors.foregroundMuted }]}
+                            >
+                              {engineer.goal}
+                            </Text>
+                          ) : null}
+
+                          <View
+                            style={[styles.cardFooter, { borderTopColor: theme.colors.border }]}
+                          >
+                            {modelSummary.provider ? (
+                              <ProviderIcon
+                                provider={modelSummary.provider}
+                                size={14}
+                                color={theme.colors.foreground}
+                              />
+                            ) : (
+                              <Icon
+                                name="Settings"
+                                size={13}
+                                color={theme.colors.foregroundMuted}
+                              />
+                            )}
                             <Text
                               numberOfLines={1}
                               style={[
-                                styles.cardName,
+                                styles.cardModelText,
+                                { color: theme.colors.foregroundMuted },
+                              ]}
+                            >
+                              {modelSummary.label}
+                            </Text>
+                          </View>
+                        </Pressable>
+                      </View>
+                    );
+                  })}
+                </View>
+              )}
+            </View>
+          ) : activeTab === "projects" ? (
+            <ProjectAssignmentsList
+              theme={theme}
+              host={host}
+              layout={layout}
+              onSelectProject={setSelectedProjectPath}
+            />
+          ) : (
+            <View style={styles.knowledgeTabSection}>
+              <SettingsSection title={t("teamScreen.engineerGlobalMemory")}>
+                {engineersQuery.isLoading ? (
+                  <TeamLoadingBox theme={theme} label={t("teamScreen.loadingEngineers")} />
+                ) : engineersQuery.error ? (
+                  <TeamErrorBanner
+                    theme={theme}
+                    title={t("teamScreen.loadError")}
+                    message={getErrorMessage(engineersQuery.error)}
+                  />
+                ) : engineers.length === 0 ? (
+                  <TeamEmptyCard
+                    theme={theme}
+                    title={t("teamScreen.noEngineersForMemory")}
+                    actionLabel={t("teamScreen.emptyCta")}
+                    actionIcon="UserPlus"
+                    actionVariant="primary"
+                    onAction={openCreateModal}
+                  />
+                ) : (
+                  <SettingsCard>
+                    {engineers.map((engineer, index) => (
+                      <Pressable
+                        key={engineer.slug}
+                        accessibilityRole="button"
+                        accessibilityLabel={t("teamScreen.manageGlobalMemoryFor", {
+                          name: engineer.name,
+                        })}
+                        onPress={() => setKnowledgeEngineerSlug(engineer.slug)}
+                        style={({ pressed }) => [
+                          styles.memoryEngineerRow,
+                          index > 0
+                            ? [styles.rowBorderTop, { borderTopColor: theme.colors.border }]
+                            : null,
+                          pressed ? { backgroundColor: theme.colors.surface2 } : null,
+                        ]}
+                      >
+                        <View style={styles.memoryEngineerInfo}>
+                          <View style={styles.memoryEngineerTitleLine}>
+                            <Text
+                              numberOfLines={1}
+                              style={[
+                                styles.memoryEngineerName,
                                 { color: theme.colors.foreground },
                               ]}
                             >
                               {engineer.name}
                             </Text>
-                            <Text
-                              numberOfLines={1}
-                              style={[styles.cardSlug, { color: theme.colors.accent }]}
-                            >
-                              @{engineer.slug}
-                            </Text>
+                            {!isGlobalMemoryEnabled(engineer) ? (
+                              <PillBadge
+                                theme={theme}
+                                label={t("teamScreen.globalMemoryOff")}
+                                borderColor={theme.colors.border}
+                              />
+                            ) : null}
                           </View>
-
-                          <Pressable
-                            accessibilityRole="button"
-                            accessibilityLabel={t("teamScreen.moreActionsFor", {
-                              name: engineer.name,
-                            })}
-                            onPress={(event) => {
-                              event.stopPropagation?.();
-                              setMenuEngineerSlug(engineer.slug);
-                            }}
-                            style={styles.cardMoreButton}
-                          >
-                            <Icon
-                              name="MoreVertical"
-                              size={14}
-                              color={theme.colors.foregroundMuted}
-                            />
-                          </Pressable>
-                        </View>
-
-                        {engineer.guilds.length > 0 ? (
-                          <View style={styles.cardGuildsWrap}>
-                            {engineer.guilds.map((guild) => (
-                              <GuildTagBadge key={guild} theme={theme} label={guild} />
-                            ))}
-                          </View>
-                        ) : null}
-
-                        {engineer.goal ? (
-                          <Text
-                            numberOfLines={3}
-                            style={[
-                              styles.cardGoal,
-                              { color: theme.colors.foregroundMuted },
-                            ]}
-                          >
-                            {engineer.goal}
-                          </Text>
-                        ) : null}
-
-                        <View
-                          style={[
-                            styles.cardFooter,
-                            { borderTopColor: theme.colors.border },
-                          ]}
-                        >
-                          {modelSummary.provider ? (
-                            <ProviderIcon
-                              provider={modelSummary.provider}
-                              size={14}
-                              color={theme.colors.foreground}
-                            />
-                          ) : (
-                            <Icon
-                              name="Settings"
-                              size={13}
-                              color={theme.colors.foregroundMuted}
-                            />
-                          )}
                           <Text
                             numberOfLines={1}
                             style={[
-                              styles.cardModelText,
+                              styles.memoryEngineerSlug,
                               { color: theme.colors.foregroundMuted },
                             ]}
                           >
-                            {modelSummary.label}
+                            @{engineer.slug}
                           </Text>
                         </View>
-                      </Pressable>
-                    </View>
-                  );
-                })}
-              </View>
-            )}
-          </View>
-        ) : activeTab === "projects" ? (
-          <ProjectAssignmentsList
-            theme={theme}
-            host={host}
-            layout={layout}
-            onSelectProject={setSelectedProjectPath}
-          />
-        ) : (
-          <View style={styles.knowledgeTabSection}>
-            <DreamSettingsCard
-              hostId={host.id}
-              theme={theme}
-              compact={layout.compact}
-              defaultCwd={defaultCwd}
-              active={activeTab === "knowledge"}
-            />
 
-            <SettingsSection title={t("teamScreen.teamGlobalSkills")}>
-              <KnowledgeManager
+                        <View style={styles.memoryEngineerAction}>
+                          <Icon name="BookOpen" size={14} color={theme.colors.foregroundMuted} />
+                          <Text
+                            style={[
+                              styles.memoryEngineerActionText,
+                              { color: theme.colors.foreground },
+                            ]}
+                          >
+                            {t("common.manageKnowledge")}
+                          </Text>
+                          <Icon
+                            name="ChevronRight"
+                            size={15}
+                            color={theme.colors.foregroundMuted}
+                          />
+                        </View>
+                      </Pressable>
+                    ))}
+                  </SettingsCard>
+                )}
+              </SettingsSection>
+
+              <DreamSettingsCard
                 hostId={host.id}
-                target={SHARED_KNOWLEDGE_TARGET}
                 theme={theme}
                 compact={layout.compact}
+                defaultCwd={defaultCwd}
                 active={activeTab === "knowledge"}
               />
-            </SettingsSection>
-          </View>
-        )}
+            </View>
+          )}
         </ScrollView>
       </View>
 
@@ -676,9 +610,7 @@ export function TeamScreen({ theme, host, layout, params }: PluginScreenProps) {
         icon={<Icon name="Users" size={18} color={theme.colors.foreground} />}
         open={menuEngineer !== null}
         onOpenChange={(nextOpen) => {
-          if (!nextOpen) {
-            setMenuEngineerSlug(null);
-          }
+          if (!nextOpen) setMenuEngineerSlug(null);
         }}
       >
         <Modal.Content
@@ -694,28 +626,28 @@ export function TeamScreen({ theme, host, layout, params }: PluginScreenProps) {
               >
                 @{menuEngineer.slug}
               </Text>
-
               {(
                 [
                   {
                     key: "edit",
                     icon: "Pencil",
                     label: t("teamScreen.editEngineer"),
-                    danger: false,
-                    onPress: () => openEditModal(menuEngineer),
+                    variant: "surface",
+                    onPress: () => openEditor(menuEngineer, null),
                   },
                   {
                     key: "duplicate",
                     icon: "Copy",
                     label: t("common.duplicate"),
-                    danger: false,
-                    onPress: () => openDuplicateModal(menuEngineer),
+                    variant: "surface",
+                    onPress: () =>
+                      openEditor(null, buildDuplicateEngineer(menuEngineer, allSlugs)),
                   },
                   {
                     key: "delete",
                     icon: "Trash2",
                     label: t("common.delete"),
-                    danger: true,
+                    variant: "danger",
                     onPress: () => {
                       const targetSlug = menuEngineer.slug;
                       setMenuEngineerSlug(null);
@@ -723,30 +655,18 @@ export function TeamScreen({ theme, host, layout, params }: PluginScreenProps) {
                     },
                   },
                 ] as const
-              ).map((action) => {
-                const color = action.danger
-                  ? theme.colors.statusDanger
-                  : theme.colors.foreground;
-                return (
-                  <Pressable
-                    key={action.key}
-                    accessibilityRole="button"
-                    onPress={action.onPress}
-                    style={[
-                      styles.actionModalRow,
-                      {
-                        backgroundColor: theme.colors.surface1,
-                        borderColor: theme.colors.border,
-                      },
-                    ]}
-                  >
-                    <Icon name={action.icon} size={15} color={color} />
-                    <Text style={[styles.actionModalRowText, { color }]}>
-                      {action.label}
-                    </Text>
-                  </Pressable>
-                );
-              })}
+              ).map((action) => (
+                <TeamButton
+                  key={action.key}
+                  theme={theme}
+                  variant={action.variant}
+                  icon={action.icon}
+                  label={action.label}
+                  fullWidth
+                  style={styles.actionModalButton}
+                  onPress={action.onPress}
+                />
+              ))}
             </View>
           ) : null}
         </Modal.Content>
@@ -761,9 +681,7 @@ export function TeamScreen({ theme, host, layout, params }: PluginScreenProps) {
         icon={<Icon name="Trash2" size={18} color={theme.colors.statusDanger} />}
         open={deleteCandidate !== null}
         onOpenChange={(nextOpen) => {
-          if (!nextOpen && !deleteMutation.isPending) {
-            setDeleteCandidateSlug(null);
-          }
+          if (!nextOpen && !deleteMutation.isPending) setDeleteCandidateSlug(null);
         }}
       >
         <Modal.Content
@@ -778,48 +696,22 @@ export function TeamScreen({ theme, host, layout, params }: PluginScreenProps) {
               slug: deleteCandidate?.slug ?? "",
             })}
           </Text>
-
           <View style={styles.deleteModalActions}>
-            <Pressable
-              accessibilityRole="button"
+            <TeamButton
+              theme={theme}
+              variant="secondary"
+              label={t("common.cancel")}
               disabled={deleteMutation.isPending}
               onPress={() => setDeleteCandidateSlug(null)}
-              style={[
-                styles.cancelButton,
-                { backgroundColor: theme.colors.surface2 },
-              ]}
-            >
-              <Text style={[styles.modalButtonText, { color: theme.colors.foreground }]}>
-                {t("common.cancel")}
-              </Text>
-            </Pressable>
-
-            <Pressable
-              accessibilityRole="button"
-              disabled={deleteMutation.isPending}
+            />
+            <TeamButton
+              theme={theme}
+              variant="danger"
+              icon="Trash2"
+              label={t("common.delete")}
+              loading={deleteMutation.isPending}
               onPress={() => void confirmDeleteEngineer()}
-              style={[
-                styles.deleteButton,
-                {
-                  backgroundColor: theme.colors.statusDanger,
-                  opacity: deleteMutation.isPending ? 0.7 : 1,
-                },
-              ]}
-            >
-              {deleteMutation.isPending ? (
-                <ActivityIndicator size="small" color={theme.colors.accentForeground} />
-              ) : (
-                <Icon name="Trash2" size={14} color={theme.colors.accentForeground} />
-              )}
-              <Text
-                style={[
-                  styles.modalButtonText,
-                  { color: theme.colors.accentForeground },
-                ]}
-              >
-                {t("common.delete")}
-              </Text>
-            </Pressable>
+            />
           </View>
         </Modal.Content>
       </Modal>
@@ -851,130 +743,59 @@ export function TeamScreen({ theme, host, layout, params }: PluginScreenProps) {
         platform={layout.platform}
         defaultCwd={defaultCwd}
       />
+
+      {knowledgeEngineer && globalKnowledgeTarget ? (
+        <KnowledgeManagerDialog
+          open
+          onRequestClose={() => setKnowledgeEngineerSlug(null)}
+          hostId={host.id}
+          target={globalKnowledgeTarget}
+          title={t("engineerEditor.knowledgeDialogTitle", { name: knowledgeEngineer.name })}
+          subtitle={t("engineerEditor.knowledgeDialogSubtitle", {
+            slug: knowledgeEngineer.slug,
+          })}
+          theme={theme}
+          compact={layout.compact}
+          platform={layout.platform}
+        />
+      ) : null}
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  screen: {
-    flex: 1,
-  },
+  screen: { flex: 1 },
   hidden: { display: "none" },
-  scrollWrapper: {
-    flex: 1,
-  },
-  scrollView: {
-    flex: 1,
-  },
-  scrollContent: {
-    gap: 18,
-    maxWidth: 1120,
-    width: "100%",
-    alignSelf: "center",
-  },
-  scrollContentCompact: {
-    padding: 14,
-  },
-  scrollContentWide: {
-    padding: 24,
-  },
-  flexOne: {
-    flex: 1,
-  },
-  alignStretch: {
-    alignSelf: "stretch",
-  },
-  alignStart: {
-    alignSelf: "flex-start",
-  },
-  fontSemiBold: {
-    fontWeight: "600",
-  },
-  fontMedium: {
-    fontWeight: "500",
-  },
-  topBar: {
+  scrollWrapper: { flex: 1 },
+  scrollView: { flex: 1 },
+  scrollContent: { gap: 18, maxWidth: 1120, width: "100%", alignSelf: "center" },
+  scrollContentCompact: { padding: 14 },
+  scrollContentWide: { padding: 24 },
+  flexOne: { flex: 1 },
+  topBar: { justifyContent: "space-between", gap: 12 },
+  topBarCompact: { flexDirection: "column", alignItems: "stretch" },
+  topBarWide: { flexDirection: "row", alignItems: "center" },
+  topActions: { flexDirection: "row", alignItems: "center", gap: 8 },
+  engineersSection: { gap: 16 },
+  knowledgeTabSection: { gap: 20 },
+  memoryEngineerRow: {
+    flexDirection: "row",
+    alignItems: "center",
     justifyContent: "space-between",
     gap: 12,
-  },
-  topBarCompact: {
-    flexDirection: "column",
-    alignItems: "stretch",
-  },
-  topBarWide: {
-    flexDirection: "row",
-    alignItems: "center",
-  },
-  segmentedControl: {
-    flexDirection: "row",
-    flexWrap: "wrap",
-    borderWidth: 1,
-    borderRadius: 10,
-    padding: 3,
-  },
-  segmentTab: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: 6,
     paddingHorizontal: 14,
-    paddingVertical: 8,
-    borderRadius: 7,
+    paddingVertical: 12,
   },
-  segmentTabLabel: {
-    fontSize: 13,
-  },
-  topActions: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
-  },
-  refreshButton: {
-    borderWidth: 1,
-    borderRadius: 8,
-    padding: 9,
-  },
-  newEngineerButton: {
-    borderRadius: 8,
-    paddingHorizontal: 14,
-    paddingVertical: 9,
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: 6,
-  },
-  newEngineerText: {
-    fontSize: 13,
-    fontWeight: "600",
-  },
-  engineersSection: {
-    gap: 16,
-  },
-  knowledgeTabSection: {
-    gap: 20,
-  },
-  filtersBlock: {
-    gap: 10,
-  },
-  searchInput: {
-    borderWidth: 1,
-    borderRadius: 8,
-    paddingHorizontal: 12,
-    paddingVertical: 9,
-    fontSize: 14,
-  },
-  guildFiltersWrap: {
-    flexDirection: "row",
-    flexWrap: "wrap",
-    gap: 6,
-  },
-  allFilterPill: {
-    borderWidth: 1,
-    borderRadius: 999,
-    paddingHorizontal: 12,
-    paddingVertical: 5,
-  },
-  guildFilterPill: {
+  rowBorderTop: { borderTopWidth: 1 },
+  memoryEngineerInfo: { flex: 1, minWidth: 0, gap: 2 },
+  memoryEngineerTitleLine: { flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 8 },
+  memoryEngineerName: { fontSize: 14, fontWeight: "600" },
+  memoryEngineerSlug: { fontSize: 12 },
+  memoryEngineerAction: { flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 0 },
+  memoryEngineerActionText: { fontSize: 12, fontWeight: "500" },
+  filtersBlock: { gap: 10 },
+  guildFiltersWrap: { flexDirection: "row", flexWrap: "wrap", gap: 6 },
+  filterPill: {
     flexDirection: "row",
     alignItems: "center",
     gap: 5,
@@ -983,189 +804,28 @@ const styles = StyleSheet.create({
     paddingHorizontal: 11,
     paddingVertical: 5,
   },
-  filterPillTextBold: {
-    fontSize: 12,
-    fontWeight: "600",
-  },
-  filterPillText: {
-    fontSize: 12,
-    fontWeight: "500",
-  },
-  emptyStateCard: {
-    borderWidth: 1,
-    borderRadius: 14,
-    padding: 32,
-    alignItems: "center",
-    gap: 12,
-  },
-  emptyIconCircle: {
-    width: 48,
-    height: 48,
-    borderRadius: 24,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  emptyStateTitle: {
-    fontSize: 16,
-    fontWeight: "600",
-  },
-  emptyStateHint: {
-    fontSize: 13,
-    textAlign: "center",
-    maxWidth: 440,
-  },
-  emptyCtaButton: {
-    borderRadius: 8,
-    paddingHorizontal: 16,
-    paddingVertical: 10,
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
-    marginTop: 4,
-  },
-  emptyCtaText: {
-    fontSize: 14,
-    fontWeight: "600",
-  },
-  noMatchesCard: {
-    borderWidth: 1,
-    borderRadius: 12,
-    padding: 24,
-    alignItems: "center",
-    gap: 10,
-  },
-  noMatchesTitle: {
-    fontSize: 14,
-    fontWeight: "600",
-  },
-  clearFiltersButton: {
-    borderRadius: 8,
-    paddingHorizontal: 12,
-    paddingVertical: 7,
-  },
-  clearFiltersText: {
-    fontSize: 13,
-  },
-  cardsGrid: {
-    flexDirection: "row",
-    flexWrap: "wrap",
-    gap: 12,
-  },
-  cardSlotCompact: {
-    width: "100%",
-  },
-  cardSlotWide: {
-    flexGrow: 1,
-    flexShrink: 1,
-    flexBasis: 360,
-    minWidth: 280,
-  },
-  engineerCard: {
-    borderWidth: 1,
-    borderRadius: 12,
-    padding: 14,
-    gap: 10,
-  },
-  cardHeader: {
-    flexDirection: "row",
-    alignItems: "flex-start",
-    justifyContent: "space-between",
-    gap: 10,
-  },
-  cardTitleCol: {
-    flex: 1,
-    gap: 2,
-  },
-  cardName: {
-    fontSize: 15,
-    fontWeight: "600",
-  },
-  cardSlug: {
-    fontSize: 12,
-    fontWeight: "500",
-  },
-  cardMoreButton: {
-    alignItems: "center",
-    justifyContent: "center",
-    borderRadius: 6,
-    paddingHorizontal: 6,
-    paddingVertical: 6,
-  },
-  cardGuildsWrap: {
-    flexDirection: "row",
-    flexWrap: "wrap",
-    gap: 6,
-  },
-  cardGoal: {
-    fontSize: 13,
-    lineHeight: 18,
-  },
-  cardFooter: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 6,
-    paddingTop: 4,
-    borderTopWidth: 1,
-  },
-  cardModelText: {
-    flex: 1,
-    fontSize: 12,
-  },
-  modalContentCompact: {
-    padding: 16,
-  },
-  modalContentWide: {
-    padding: 24,
-  },
-  actionModalContent: {
-    gap: 12,
-  },
-  actionModalList: {
-    gap: 10,
-  },
-  actionModalHandle: {
-    fontSize: 12,
-  },
-  actionModalRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 10,
-    borderWidth: 1,
-    borderRadius: 10,
-    paddingHorizontal: 14,
-    paddingVertical: 12,
-  },
-  actionModalRowText: {
-    fontSize: 14,
-    fontWeight: "500",
-  },
-  deleteModalContent: {
-    gap: 16,
-  },
-  deleteModalBody: {
-    fontSize: 14,
-    lineHeight: 20,
-  },
-  deleteModalActions: {
-    flexDirection: "row",
-    justifyContent: "flex-end",
-    gap: 10,
-  },
-  cancelButton: {
-    borderRadius: 8,
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-  },
-  deleteButton: {
-    borderRadius: 8,
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 6,
-  },
-  modalButtonText: {
-    fontSize: 13,
-    fontWeight: "600",
-  },
+  filterPillTextBold: { fontSize: 12, fontWeight: "600" },
+  filterPillText: { fontSize: 12, fontWeight: "500" },
+  cardsGrid: { flexDirection: "row", flexWrap: "wrap", gap: 12 },
+  cardSlotCompact: { width: "100%" },
+  cardSlotWide: { flexGrow: 1, flexShrink: 1, flexBasis: 360, minWidth: 280 },
+  engineerCard: { borderWidth: 1, borderRadius: 12, padding: 14, gap: 10 },
+  cardHeader: { flexDirection: "row", alignItems: "flex-start", justifyContent: "space-between", gap: 10 },
+  cardTitleCol: { flex: 1, gap: 2 },
+  cardName: { fontSize: 15, fontWeight: "600" },
+  cardSlug: { fontSize: 12, fontWeight: "500" },
+  cardMoreButton: { alignItems: "center", justifyContent: "center", borderRadius: 6, padding: 6 },
+  cardGuildsWrap: { flexDirection: "row", flexWrap: "wrap", gap: 6 },
+  cardGoal: { fontSize: 13, lineHeight: 18 },
+  cardFooter: { flexDirection: "row", alignItems: "center", gap: 6, paddingTop: 4, borderTopWidth: 1 },
+  cardModelText: { flex: 1, fontSize: 12 },
+  modalContentCompact: { padding: 16 },
+  modalContentWide: { padding: 24 },
+  actionModalContent: { gap: 12 },
+  actionModalList: { gap: 10 },
+  actionModalHandle: { fontSize: 12 },
+  actionModalButton: { justifyContent: "flex-start", paddingVertical: 11 },
+  deleteModalContent: { gap: 16 },
+  deleteModalBody: { fontSize: 14, lineHeight: 20 },
+  deleteModalActions: { flexDirection: "row", justifyContent: "flex-end", gap: 10 },
 });

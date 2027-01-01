@@ -1,11 +1,17 @@
-import { readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 
 const require = createRequire(import.meta.url);
-const ts = require("typescript");
+let cachedTs = null;
+function getTs() {
+  return (cachedTs ??= require("typescript"));
+}
 
 export const PLUGIN_ROOT = path.resolve(import.meta.dirname, "../..");
+const TRANSPILE_CACHE_DIR = path.join(PLUGIN_ROOT, "node_modules", ".cache", "react-harness");
+const TRANSPILE_CACHE_VERSION = "v1:cjs-react-jsx-es2022";
 export const FRAGMENT = Symbol("Fragment");
 const HOST_TAG = Symbol("HostTag");
 
@@ -19,11 +25,78 @@ export function isHostTag(value) {
 
 export function findNodes(tree, predicate, out = []) {
   if (!tree || typeof tree !== "object") return out;
+  if (Array.isArray(tree)) {
+    for (const item of tree) findNodes(item, predicate, out);
+    return out;
+  }
   if (predicate(tree)) out.push(tree);
   if (Array.isArray(tree.children)) {
     for (const child of tree.children) findNodes(child, predicate, out);
   }
   return out;
+}
+
+export function textOf(node) {
+  if (node === null || node === undefined) return "";
+  if (typeof node === "string" || typeof node === "number") return String(node);
+  if (Array.isArray(node)) return node.map(textOf).join("");
+  if (typeof node === "object" && Array.isArray(node.children)) {
+    return node.children.map(textOf).join("");
+  }
+  return "";
+}
+
+export function createTestTheme() {
+  return {
+    colors: {
+      surface0: "#111111",
+      surface1: "#1a1a1a",
+      surface2: "#242424",
+      border: "#333333",
+      foreground: "#f5f5f5",
+      foregroundMuted: "#9ca3af",
+      accent: "#3b82f6",
+      accentForeground: "#ffffff",
+      statusWarning: "#f59e0b",
+      statusDanger: "#ef4444",
+      statusSuccess: "#22c55e",
+    },
+  };
+}
+
+export function createBaseReactNativeStub() {
+  const Modal = hostTag("Modal");
+  Modal.Content = hostTag("Modal.Content");
+  return {
+    reactNative: {
+      ActivityIndicator: hostTag("ActivityIndicator"),
+      Platform: { OS: "web", select: (obj) => obj.web ?? obj.default ?? obj.ios },
+      Pressable: hostTag("Pressable"),
+      StyleSheet: {
+        create: (obj) => obj,
+        absoluteFillObject: {},
+      },
+      Switch: hostTag("Switch"),
+      Text: hostTag("Text"),
+      View: hostTag("View"),
+    },
+    ui: {
+      ComposerPill: hostTag("ComposerPill"),
+      Icon: hostTag("Icon"),
+      Markdown: hostTag("Markdown"),
+      Modal,
+      ProjectIcon: hostTag("ProjectIcon"),
+      ScrollView: hostTag("ScrollView"),
+      SettingsAction: hostTag("SettingsAction"),
+      SettingsCard: hostTag("SettingsCard"),
+      SettingsRow: hostTag("SettingsRow"),
+      SettingsSection: hostTag("SettingsSection"),
+      SettingsSelect: hostTag("SettingsSelect"),
+      SettingsSwitch: hostTag("SettingsSwitch"),
+      SidebarRow: hostTag("SidebarRow"),
+      TextInput: hostTag("TextInput"),
+    },
+  };
 }
 
 function depsEqual(prev, next) {
@@ -35,21 +108,50 @@ function depsEqual(prev, next) {
 }
 
 const compiledModuleCache = new Map();
+let cacheDirReady = false;
+
+function getTranspiledCode(absPath) {
+  const source = readFileSync(absPath, "utf8");
+  const hash = createHash("sha1")
+    .update(TRANSPILE_CACHE_VERSION)
+    .update("\0")
+    .update(source)
+    .digest("hex");
+  const cachePath = path.join(TRANSPILE_CACHE_DIR, `${hash}.cjs`);
+  try {
+    return readFileSync(cachePath, "utf8");
+  } catch {
+    // Cache miss — transpile below.
+  }
+  const ts = getTs();
+  const { outputText } = ts.transpileModule(source, {
+    compilerOptions: {
+      module: ts.ModuleKind.CommonJS,
+      jsx: ts.JsxEmit.ReactJSX,
+      target: ts.ScriptTarget.ES2022,
+      esModuleInterop: true,
+    },
+  });
+  try {
+    if (!cacheDirReady) {
+      mkdirSync(TRANSPILE_CACHE_DIR, { recursive: true });
+      cacheDirReady = true;
+    }
+    const tmpPath = `${cachePath}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
+    writeFileSync(tmpPath, outputText, "utf8");
+    renameSync(tmpPath, cachePath);
+  } catch {
+    // Ignore read-only or concurrent cache write errors.
+  }
+  return outputText;
+}
 
 export function transpileAndLoad(relPath, stubs) {
-  let factory = compiledModuleCache.get(relPath);
+  const absPath = path.join(PLUGIN_ROOT, relPath);
+  let factory = compiledModuleCache.get(absPath);
   if (!factory) {
-    const source = readFileSync(path.join(PLUGIN_ROOT, relPath), "utf8");
-    const { outputText } = ts.transpileModule(source, {
-      compilerOptions: {
-        module: ts.ModuleKind.CommonJS,
-        jsx: ts.JsxEmit.ReactJSX,
-        target: ts.ScriptTarget.ES2022,
-        esModuleInterop: true,
-      },
-    });
-    factory = new Function("require", "exports", "module", outputText);
-    compiledModuleCache.set(relPath, factory);
+    factory = new Function("require", "exports", "module", getTranspiledCode(absPath));
+    compiledModuleCache.set(absPath, factory);
   }
   const mod = { exports: {} };
   factory(
@@ -61,6 +163,32 @@ export function transpileAndLoad(relPath, stubs) {
     mod,
   );
   return mod.exports;
+}
+
+export function loadTeamUi(react, jsxRuntime, i18nStub) {
+  const { reactNative, ui } = createBaseReactNativeStub();
+  return transpileAndLoad("client/team-ui.tsx", {
+    react,
+    "react/jsx-runtime": jsxRuntime,
+    "react-native": reactNative,
+    "@getpaseo/plugin/client/ui": { Icon: ui.Icon, TextInput: ui.TextInput },
+    "./i18n": i18nStub,
+  });
+}
+
+export function loadTeamDialog(react, jsxRuntime, i18nStub) {
+  const { reactNative, ui } = createBaseReactNativeStub();
+  return transpileAndLoad("client/team-dialog.tsx", {
+    react,
+    "react/jsx-runtime": jsxRuntime,
+    "react-native": reactNative,
+    "@getpaseo/plugin/client/ui": {
+      Icon: ui.Icon,
+      Modal: ui.Modal,
+      ScrollView: ui.ScrollView,
+    },
+    "./i18n": i18nStub,
+  });
 }
 
 export function createReactHarness() {

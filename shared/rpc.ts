@@ -10,7 +10,6 @@ import {
   KnowledgeFileSchema,
   KnowledgeItemSchema,
   KnowledgeTargetSchema,
-  MemoryTargetSchema,
   ModelConfigModeSchema,
   ProjectTeamConfigSchema,
   ProjectTeamResultSchema,
@@ -19,9 +18,34 @@ import {
   WorkspaceEngineerEntrySchema,
 } from "./types";
 
+const EmptyInputSchema = z.object({});
+const NonEmptyString = z.string().min(1);
+const RoutingSourceSchema = z.enum(["mention", "slash", "tool", "ui"]);
+const KnowledgeScopeSchema = z.enum(["project", "global"]);
+
+const RoutingInputFields = {
+  workspaceId: NonEmptyString,
+  fromAgentId: z.string().optional(),
+  fromLabel: z.string().optional(),
+  source: RoutingSourceSchema.optional(),
+};
+
+const AgentTargetFields = { workspaceId: NonEmptyString, agentId: NonEmptyString };
+const TargetInputSchema = z.object({ target: KnowledgeTargetSchema });
+const KnowledgeFileInputFields = { target: KnowledgeTargetSchema, file: KnowledgeFileSchema };
+const KnowledgeMutationResultSchema = z.object({
+  revision: z.string().nullable(),
+  journalId: z.string().nullable(),
+});
+const JournalEntryRefSchema = z.object({ target: KnowledgeTargetSchema, id: NonEmptyString });
+const DreamSettingsOutputSchema = z.object({
+  config: DreamConfigSchema,
+  revision: z.string().nullable(),
+});
+
 export const listEngineersRpc = defineRpc({
   name: "engineers.list",
-  input: z.object({}),
+  input: EmptyInputSchema,
   output: z.object({
     engineers: z.array(EngineerConfigSchema),
     storageDir: z.string(),
@@ -74,7 +98,7 @@ export const saveProjectTeamRpc = defineRpc({
 
 export const listProjectSummariesRpc = defineRpc({
   name: "project_engineers.list_summaries",
-  input: z.object({}),
+  input: EmptyInputSchema,
   output: z.object({
     summaries: z.array(ProjectTeamSummarySchema),
   }),
@@ -118,14 +142,11 @@ export const listWorkspaceTeamRpc = defineRpc({
 export const startOrMessageEngineerRpc = defineRpc({
   name: "workspace_engineers.start_or_message",
   input: z.object({
-    workspaceId: z.string().min(1),
+    ...RoutingInputFields,
     engineerSlug: z.string().min(1),
     message: z.string().optional(),
-    fromAgentId: z.string().optional(),
-    fromLabel: z.string().optional(),
     forceNew: z.boolean().optional(),
     startOnly: z.boolean().optional(),
-    source: z.enum(["mention", "slash", "tool", "ui"]).optional(),
   }),
   output: z.object({
     action: z.enum(["started", "messaged", "existing"]),
@@ -139,12 +160,9 @@ export const startOrMessageEngineerRpc = defineRpc({
 export const messageGuildRpc = defineRpc({
   name: "workspace_engineers.message_guild",
   input: z.object({
-    workspaceId: z.string().min(1),
+    ...RoutingInputFields,
     guild: z.string().min(1),
     message: z.string().min(1),
-    fromAgentId: z.string().optional(),
-    fromLabel: z.string().optional(),
-    source: z.enum(["mention", "slash", "tool", "ui"]).optional(),
   }),
   output: z.object({
     guild: z.string(),
@@ -156,13 +174,10 @@ export const messageGuildRpc = defineRpc({
 export const dispatchTargetRpc = defineRpc({
   name: "workspace_engineers.dispatch_target",
   input: z.object({
-    workspaceId: z.string().min(1),
+    ...RoutingInputFields,
     target: z.string().min(1),
     message: z.string().optional(),
-    fromAgentId: z.string().optional(),
-    fromLabel: z.string().optional(),
     forceNew: z.boolean().optional(),
-    source: z.enum(["mention", "slash", "tool", "ui"]).optional(),
   }),
   output: z.object({
     deliveries: z.array(RoutingDeliverySchema),
@@ -173,7 +188,7 @@ export const dispatchTargetRpc = defineRpc({
 
 export const teamChangedSubscription = defineSubscription({
   name: "engineers.changed",
-  input: z.object({}),
+  input: EmptyInputSchema,
   event: z.object({
     reason: z.enum([
       "engineers",
@@ -191,9 +206,7 @@ export const teamChangedSubscription = defineSubscription({
 
 export const knowledgeListRpc = defineRpc({
   name: "engineers.knowledge_list",
-  input: z.object({
-    target: KnowledgeTargetSchema,
-  }),
+  input: TargetInputSchema,
   output: z.object({
     items: z.array(KnowledgeItemSchema),
     memoryEnabled: z.boolean(),
@@ -204,55 +217,30 @@ export const knowledgeListRpc = defineRpc({
 
 export const knowledgeReadRpc = defineRpc({
   name: "engineers.knowledge_read",
-  input: z.object({
-    target: KnowledgeTargetSchema,
-    file: KnowledgeFileSchema,
-  }),
+  input: z.object(KnowledgeFileInputFields),
   output: z.object({
     text: z.string().nullable(),
     revision: z.string().nullable(),
-    enabled: z.boolean().optional(),
   }),
 });
 
 export const knowledgeWriteRpc = defineRpc({
   name: "engineers.knowledge_write",
   input: z.object({
-    target: KnowledgeTargetSchema,
-    file: KnowledgeFileSchema,
+    ...KnowledgeFileInputFields,
     expectedRevision: z.string().nullable(),
     text: z.string(),
   }),
-  output: z.object({
-    revision: z.string().nullable(),
-    journalId: z.string().nullable(),
-  }),
+  output: KnowledgeMutationResultSchema,
 });
 
 export const knowledgeDeleteRpc = defineRpc({
   name: "engineers.knowledge_delete",
   input: z.object({
-    target: KnowledgeTargetSchema,
-    file: KnowledgeFileSchema,
+    ...KnowledgeFileInputFields,
     expectedRevision: z.string().nullable(),
   }),
-  output: z.object({
-    revision: z.string().nullable(),
-    journalId: z.string().nullable(),
-  }),
-});
-
-export const sharedSkillSetEnabledRpc = defineRpc({
-  name: "engineers.shared_skill_set_enabled",
-  input: z.object({
-    id: z.string().min(1),
-    enabled: z.boolean(),
-    expectedRevision: z.string(),
-  }),
-  output: z.object({
-    revision: z.string().nullable(),
-    journalId: z.string().nullable(),
-  }),
+  output: KnowledgeMutationResultSchema,
 });
 
 export const journalListRpc = defineRpc({
@@ -269,10 +257,7 @@ export const journalListRpc = defineRpc({
 
 export const journalGetRpc = defineRpc({
   name: "engineers.journal_get",
-  input: z.object({
-    target: KnowledgeTargetSchema,
-    id: z.string().min(1),
-  }),
+  input: JournalEntryRefSchema,
   output: z.object({
     entry: JournalEntrySchema,
     changes: z.array(JournalChangeSchema),
@@ -281,10 +266,7 @@ export const journalGetRpc = defineRpc({
 
 export const journalUndoRpc = defineRpc({
   name: "engineers.journal_undo",
-  input: z.object({
-    target: KnowledgeTargetSchema,
-    id: z.string().min(1),
-  }),
+  input: JournalEntryRefSchema,
   output: z.object({
     journalId: z.string().nullable(),
   }),
@@ -292,11 +274,8 @@ export const journalUndoRpc = defineRpc({
 
 export const dreamSettingsGetRpc = defineRpc({
   name: "engineers.dream_settings_get",
-  input: z.object({}),
-  output: z.object({
-    config: DreamConfigSchema,
-    revision: z.string().nullable(),
-  }),
+  input: EmptyInputSchema,
+  output: DreamSettingsOutputSchema,
 });
 
 export const dreamSettingsSaveRpc = defineRpc({
@@ -305,22 +284,16 @@ export const dreamSettingsSaveRpc = defineRpc({
     config: DreamConfigSchema,
     expectedRevision: z.string().nullable(),
   }),
-  output: z.object({
-    config: DreamConfigSchema,
-    revision: z.string().nullable(),
-  }),
+  output: DreamSettingsOutputSchema,
 });
 
 export const dreamStartRpc = defineRpc({
   name: "engineers.dream_start",
   input: z.union([
+    TargetInputSchema,
     z.object({
-      target: MemoryTargetSchema,
-    }),
-    z.object({
-      workspaceId: z.string().min(1),
-      agentId: z.string().min(1),
-      scope: z.enum(["project", "global"]),
+      ...AgentTargetFields,
+      scope: KnowledgeScopeSchema,
     }),
   ]),
   output: z.object({
@@ -331,9 +304,8 @@ export const dreamStartRpc = defineRpc({
 export const learnRpc = defineRpc({
   name: "engineers.learn",
   input: z.object({
-    workspaceId: z.string().min(1),
-    agentId: z.string().min(1),
-    scope: z.enum(["project", "global", "shared"]),
+    ...AgentTargetFields,
+    scope: KnowledgeScopeSchema,
     instructions: z.string(),
   }),
   output: z.object({
@@ -343,10 +315,7 @@ export const learnRpc = defineRpc({
 
 export const contextDriftRpc = defineRpc({
   name: "engineers.context_drift",
-  input: z.object({
-    workspaceId: z.string().min(1),
-    agentId: z.string().min(1),
-  }),
+  input: z.object(AgentTargetFields),
   output: z.object({
     engineerSlug: z.string().nullable(),
     stale: z.boolean(),

@@ -14,7 +14,6 @@ import {
   knowledgeReadRpc,
   knowledgeWriteRpc,
   saveProjectTeamRpc,
-  sharedSkillSetEnabledRpc,
 } from "../shared/rpc.ts";
 import {
   ENGINEER_METADATA_KEY,
@@ -27,18 +26,15 @@ import {
 import { resolveEngineerContext } from "../server/context-resolver.ts";
 import {
   clearAllTurnBaselines,
-  deleteKnowledgeFileUi,
   recoverPendingJournalBatches,
-  setSharedSkillEnabledUi,
 } from "../server/journal.ts";
 import {
   canonicalTargetKey,
+  createCachedJsonStore,
   getKnowledgeFilePath,
   hashTargetKey,
   measureActiveFile,
-  readSharedSkillsState,
   resolveKnowledgeTarget,
-  sha256Text,
   truncateActiveFileForPrompt,
   validateEngineerSlugStrict,
   validateSkillId,
@@ -54,17 +50,9 @@ import {
   makeAgent,
   makeEngineer,
   makeHookAgent,
+  makeToolContext,
   makeWorkspace,
 } from "./helpers/mock-paseo.mjs";
-
-function makeToolContext(paseo, agentOverrides = {}) {
-  return {
-    paseo,
-    agent: makeHookAgent(agentOverrides),
-    notifications: {},
-    signal: new AbortController().signal,
-  };
-}
 
 function makeLines(count, eol = "\n", trailingNewline = true, lineContent = (i) => `line ${i}`) {
   const body = Array.from({ length: count }, (_, idx) => lineContent(idx + 1)).join(eol);
@@ -131,7 +119,7 @@ test("active file budget enforces 200 vs 201 lines and 24,000 vs 24,001 UTF-8 by
   try {
     const eng = makeEngineer({ slug: "fe", name: "FE", globalMemoryEnabled: true, globalSkillsEnabled: false });
     await saveEngineer(eng);
-    const assignment = { instructions: "", projectMemoryEnabled: true, projectSkillsEnabled: false };
+    const assignment = { projectMemoryEnabled: true, projectSkillsEnabled: false };
     await writeProjectTeam(env.projectDir, { version: 1, engineers: { fe: assignment } });
 
     const globalRoot = path.dirname(env.engineersDir);
@@ -225,13 +213,11 @@ test("ambiguous defaults target project and fail with DISABLED without spilling 
     await saveEngineer(eng);
 
     const assignA = {
-      instructions: "",
       projectMemoryEnabled: false,
       muteGlobalMemory: true,
       projectSkillsEnabled: false,
     };
     const assignB = {
-      instructions: "",
       projectMemoryEnabled: false,
       muteGlobalMemory: false,
       projectSkillsEnabled: false,
@@ -279,7 +265,7 @@ test("ambiguous defaults target project and fail with DISABLED without spilling 
       /DISABLED/,
     );
 
-    // Default omitted-scope engineers_skill_manage fails DISABLED and writes nothing to global or shared
+    // Default omitted-scope engineers_skill_manage fails DISABLED and writes nothing to global scope
     const skillTool = createEngineerTools().find((t) => t.name === "engineers_skill_manage");
     for (const actionInput of [
       { action: "list" },
@@ -299,7 +285,6 @@ test("ambiguous defaults target project and fail with DISABLED without spilling 
       assert.match(res.text, /DISABLED/);
     }
     assert.equal(existsSync(path.join(globalRoot, "skills", "fe", "should-not-spill")), false);
-    assert.equal(existsSync(path.join(globalRoot, "skills", "_shared", "should-not-spill")), false);
 
     // In projectA (muteGlobalMemory: true): global memory suppressed, global skills STILL injected
     const ctxA = await resolveEngineerContext({
@@ -367,7 +352,6 @@ test("off is truly off: disables injection, hooks, journaling, and dreaming whil
       version: 1,
       engineers: {
         fe: {
-          instructions: "",
           projectMemoryEnabled: false,
           projectSkillsEnabled: false,
         },
@@ -496,7 +480,7 @@ test("worktree checkout stays separate from assignment fallback, and traversal/s
     await writeProjectTeam(mainRoot, {
       version: 1,
       engineers: {
-        fe: { instructions: "From main repo.", projectMemoryEnabled: true, projectSkillsEnabled: true },
+        fe: { projectMemoryEnabled: true, projectSkillsEnabled: true },
       },
     });
 
@@ -672,7 +656,7 @@ test("omitted flags default to ON across helpers, knowledge resolution, context 
     assert.equal("globalMemoryEnabled" in eng, false);
     assert.equal("globalSkillsEnabled" in eng, false);
     await saveEngineer(eng);
-    await writeProjectTeam(env.projectDir, { version: 1, engineers: { fe: { instructions: "" } } });
+    await writeProjectTeam(env.projectDir, { version: 1, engineers: { fe: {} } });
 
     const ws = makeWorkspace({ id: "ws_on", projectId: "prj_on", projectRootPath: env.projectDir });
     const agent = makeAgent({ id: "a_on", workspaceId: "ws_on", engineerSlug: "fe", engineerName: "FE" });
@@ -702,7 +686,7 @@ test("omitted flags default to ON across helpers, knowledge resolution, context 
       paseo: mock.paseo,
       engineer: eng,
       assigned: [],
-      assignment: { instructions: "" },
+      assignment: {},
       projectPath: env.projectDir,
       projectName: "OnProj",
       isAssignedEngineer: true,
@@ -746,7 +730,7 @@ test("omitted flags default to ON across helpers, knowledge resolution, context 
         projectPath: env.projectDir,
         config: {
           version: 1,
-          engineers: { fe: { instructions: "", projectMemoryEnabled: false, projectSkillsEnabled: false } },
+          engineers: { fe: { projectMemoryEnabled: false, projectSkillsEnabled: false } },
         },
       },
       { paseo: mock.paseo },
@@ -771,7 +755,7 @@ test("omitted flags default to ON across helpers, knowledge resolution, context 
   }
 });
 
-test("turn attribution, concurrent turn overlap -> 'disk', no double journaling on UI writes, and multipart _shared undo", async () => {
+test("turn attribution, concurrent turn overlap -> 'disk', no double journaling on UI writes, and multipart skill undo", async () => {
   const env = await createTempEnv("paseo-engineers-journal-");
   const server = createMockPluginServer();
   const cleanup = contribute(server);
@@ -780,7 +764,7 @@ test("turn attribution, concurrent turn overlap -> 'disk', no double journaling 
     await saveEngineer(makeEngineer({ slug: "fe", name: "FE" }));
     await writeProjectTeam(env.projectDir, {
       version: 1,
-      engineers: { fe: { instructions: "", projectMemoryEnabled: true, projectSkillsEnabled: true } },
+      engineers: { fe: { projectMemoryEnabled: true, projectSkillsEnabled: true } },
     });
 
     const projTarget = { scope: "project", projectPath: env.projectDir, engineerSlug: "fe" };
@@ -845,25 +829,23 @@ test("turn attribution, concurrent turn overlap -> 'disk', no double journaling 
       { source: "agent", agentId: "agent_a" },
     ]);
 
-    // 6. Multipart _shared skill batch undo all-or-none including activation state
-    const sharedTarget = { scope: "shared" };
+    // 6. Multipart global skill batch undo all-or-none
+    const globalTarget = { scope: "global", engineerSlug: "fe" };
     const createdRoot = await server.invokeRpc(
       knowledgeWriteRpc,
       {
-        target: sharedTarget,
+        target: globalTarget,
         file: { kind: "skill", id: "combo-skill", path: "SKILL.md" },
         expectedRevision: null,
         text: "---\nname: combo-skill\ndescription: Combo\n---\n# Combo\n",
       },
       { paseo: mock.paseo },
     );
-    // UI-created _shared skill is active immediately
-    assert.equal((await readSharedSkillsState()).enabled["combo-skill"], true);
 
     await server.invokeRpc(
       knowledgeWriteRpc,
       {
-        target: sharedTarget,
+        target: globalTarget,
         file: { kind: "skill", id: "combo-skill", path: "scripts/run.sh" },
         expectedRevision: null,
         text: "#!/bin/sh\necho ok\n",
@@ -872,79 +854,54 @@ test("turn attribution, concurrent turn overlap -> 'disk', no double journaling 
     );
     const afterAux = await server.invokeRpc(
       knowledgeReadRpc,
-      { target: sharedTarget, file: { kind: "skill", id: "combo-skill", path: "SKILL.md" } },
+      { target: globalTarget, file: { kind: "skill", id: "combo-skill", path: "SKILL.md" } },
       { paseo: mock.paseo },
     );
     assert.notEqual(createdRoot.revision, afterAux.revision);
 
-    // Stale expectedRevision rejected with CONFLICT
-    await assert.rejects(
-      () =>
-        server.invokeRpc(
-          sharedSkillSetEnabledRpc,
-          { id: "combo-skill", enabled: false, expectedRevision: createdRoot.revision },
-          { paseo: mock.paseo },
-        ),
-      /CONFLICT/,
-    );
-    const disabledRes = await server.invokeRpc(
-      sharedSkillSetEnabledRpc,
-      { id: "combo-skill", enabled: false, expectedRevision: afterAux.revision },
-      { paseo: mock.paseo },
-    );
-    assert.equal((await readSharedSkillsState()).enabled["combo-skill"], false);
-    const enabledRes = await server.invokeRpc(
-      sharedSkillSetEnabledRpc,
-      { id: "combo-skill", enabled: true, expectedRevision: disabledRes.revision },
-      { paseo: mock.paseo },
-    );
-    assert.equal((await readSharedSkillsState()).enabled["combo-skill"], true);
-
-    // Delete entire skill -> single multipart journal entry with both files + beforeEnabled: true
+    // Delete entire skill -> single multipart journal entry with both files
     const delRes = await server.invokeRpc(
       knowledgeDeleteRpc,
       {
-        target: sharedTarget,
+        target: globalTarget,
         file: { kind: "skill", id: "combo-skill", path: "SKILL.md" },
-        expectedRevision: enabledRes.revision,
+        expectedRevision: afterAux.revision,
       },
       { paseo: mock.paseo },
     );
-    assert.equal((await readSharedSkillsState()).enabled["combo-skill"], undefined);
     const delDetail = await server.invokeRpc(
       journalGetRpc,
-      { target: sharedTarget, id: delRes.journalId },
+      { target: globalTarget, id: delRes.journalId },
       { paseo: mock.paseo },
     );
     assert.equal(delDetail.changes.length, 2);
     assert.equal(delDetail.entry.canUndo, true);
 
     // If an extra file appears in the deleted skill dir, undo is blocked all-or-none
-    const extraPath = path.join(path.dirname(env.engineersDir), "skills", "_shared", "combo-skill", "extra.txt");
+    const extraPath = path.join(path.dirname(env.engineersDir), "skills", "fe", "combo-skill", "extra.txt");
     await mkdir(path.dirname(extraPath), { recursive: true });
     await writeFile(extraPath, "conflict", "utf8");
     await assert.rejects(
-      () => server.invokeRpc(journalUndoRpc, { target: sharedTarget, id: delRes.journalId }, { paseo: mock.paseo }),
+      () => server.invokeRpc(journalUndoRpc, { target: globalTarget, id: delRes.journalId }, { paseo: mock.paseo }),
       /CONFLICT/,
     );
-    // Remove conflicting extra file -> undo restores SKILL.md, scripts/run.sh, AND enabled: true
+    // Remove conflicting extra file -> undo restores SKILL.md and scripts/run.sh
     const { unlink } = await import("node:fs/promises");
     await unlink(extraPath);
 
-    await server.invokeRpc(journalUndoRpc, { target: sharedTarget, id: delRes.journalId }, { paseo: mock.paseo });
+    await server.invokeRpc(journalUndoRpc, { target: globalTarget, id: delRes.journalId }, { paseo: mock.paseo });
     const restoredRoot = await server.invokeRpc(
       knowledgeReadRpc,
-      { target: sharedTarget, file: { kind: "skill", id: "combo-skill", path: "SKILL.md" } },
+      { target: globalTarget, file: { kind: "skill", id: "combo-skill", path: "SKILL.md" } },
       { paseo: mock.paseo },
     );
     const restoredAux = await server.invokeRpc(
       knowledgeReadRpc,
-      { target: sharedTarget, file: { kind: "skill", id: "combo-skill", path: "scripts/run.sh" } },
+      { target: globalTarget, file: { kind: "skill", id: "combo-skill", path: "scripts/run.sh" } },
       { paseo: mock.paseo },
     );
     assert.match(restoredRoot.text ?? "", /# Combo/);
     assert.match(restoredAux.text ?? "", /echo ok/);
-    assert.equal((await readSharedSkillsState()).enabled["combo-skill"], true);
   } finally {
     clearAllTurnBaselines();
     cleanup();
@@ -961,7 +918,7 @@ test("regression: undoing skill SKILL.md creation is blocked with CONFLICT when 
     await saveEngineer(makeEngineer({ slug: "fe", name: "FE" }));
     await writeProjectTeam(env.projectDir, {
       version: 1,
-      engineers: { fe: { instructions: "", projectSkillsEnabled: true } },
+      engineers: { fe: { projectSkillsEnabled: true } },
     });
 
     const projTarget = { scope: "project", projectPath: env.projectDir, engineerSlug: "fe" };
@@ -1017,7 +974,7 @@ test("regression: undoing supporting-file deletion is blocked with CONFLICT afte
     await saveEngineer(makeEngineer({ slug: "fe", name: "FE" }));
     await writeProjectTeam(env.projectDir, {
       version: 1,
-      engineers: { fe: { instructions: "", projectSkillsEnabled: true } },
+      engineers: { fe: { projectSkillsEnabled: true } },
     });
 
     const projTarget = { scope: "project", projectPath: env.projectDir, engineerSlug: "fe" };
@@ -1099,7 +1056,7 @@ test("regression: activeTurns cleans up when target is disabled/muted mid-turn o
     await saveEngineer(makeEngineer({ slug: "fe", name: "FE", globalMemoryEnabled: true }));
     await writeProjectTeam(env.projectDir, {
       version: 1,
-      engineers: { fe: { instructions: "", projectMemoryEnabled: true, muteGlobalMemory: false } },
+      engineers: { fe: { projectMemoryEnabled: true, muteGlobalMemory: false } },
     });
 
     const projTarget = { scope: "project", projectPath: env.projectDir, engineerSlug: "fe" };
@@ -1134,7 +1091,7 @@ test("regression: activeTurns cleans up when target is disabled/muted mid-turn o
       saveProjectTeamRpc,
       {
         projectPath: env.projectDir,
-        config: { version: 1, engineers: { fe: { instructions: "", projectMemoryEnabled: false, muteGlobalMemory: false } } },
+        config: { version: 1, engineers: { fe: { projectMemoryEnabled: false, muteGlobalMemory: false } } },
       },
       { paseo: mock.paseo },
     );
@@ -1143,7 +1100,7 @@ test("regression: activeTurns cleans up when target is disabled/muted mid-turn o
       saveProjectTeamRpc,
       {
         projectPath: env.projectDir,
-        config: { version: 1, engineers: { fe: { instructions: "", projectMemoryEnabled: true, muteGlobalMemory: false } } },
+        config: { version: 1, engineers: { fe: { projectMemoryEnabled: true, muteGlobalMemory: false } } },
       },
       { paseo: mock.paseo },
     );
@@ -1162,7 +1119,7 @@ test("regression: activeTurns cleans up when target is disabled/muted mid-turn o
       saveProjectTeamRpc,
       {
         projectPath: env.projectDir,
-        config: { version: 1, engineers: { fe: { instructions: "", projectMemoryEnabled: true, muteGlobalMemory: true } } },
+        config: { version: 1, engineers: { fe: { projectMemoryEnabled: true, muteGlobalMemory: true } } },
       },
       { paseo: mock.paseo },
     );
@@ -1171,7 +1128,7 @@ test("regression: activeTurns cleans up when target is disabled/muted mid-turn o
       saveProjectTeamRpc,
       {
         projectPath: env.projectDir,
-        config: { version: 1, engineers: { fe: { instructions: "", projectMemoryEnabled: true, muteGlobalMemory: false } } },
+        config: { version: 1, engineers: { fe: { projectMemoryEnabled: true, muteGlobalMemory: false } } },
       },
       { paseo: mock.paseo },
     );
@@ -1214,7 +1171,7 @@ test("regression: activeTurns cleans up when target is disabled/muted mid-turn o
   }
 });
 
-test("recoverPendingJournalBatches recovers allBefore, partial, already-journaled, divergent, and _shared activation batches", async () => {
+test("recoverPendingJournalBatches recovers allBefore, partial, already-journaled, and divergent batches", async () => {
   const env = await createTempEnv("paseo-engineers-crash-recovery-");
   const server = createMockPluginServer();
   const cleanup = contribute(server);
@@ -1223,7 +1180,7 @@ test("recoverPendingJournalBatches recovers allBefore, partial, already-journale
     await saveEngineer(makeEngineer({ slug: "fe", name: "FE" }));
     await writeProjectTeam(env.projectDir, {
       version: 1,
-      engineers: { fe: { instructions: "", projectMemoryEnabled: true } },
+      engineers: { fe: { projectMemoryEnabled: true } },
     });
 
     const pendingDir = path.join(env.dataDir, "pending");
@@ -1346,64 +1303,126 @@ test("recoverPendingJournalBatches recovers allBefore, partial, already-journale
     assert.equal(await readFile(memPath, "utf8"), "user-divergent\n");
     assert.ok(errors.some((line) => line.includes("divergent disk content")));
 
-    // (e) _shared activation toggle pending batch recovery
-    const globalRoot = path.dirname(env.engineersDir);
-    const sharedTarget = { scope: "shared" };
-    const sharedKey = canonicalTargetKey(sharedTarget);
-    const sharedPendingPath = path.join(pendingDir, `${hashTargetKey(sharedKey)}.json`);
-    const sharedSkillText = "---\nname: rec-skill\n---\n# Rec\n";
-    const sharedSkillPath = getKnowledgeFilePath(globalRoot, sharedTarget, {
-      kind: "skill",
-      id: "rec-skill",
-      path: "SKILL.md",
-    });
-    await mkdir(path.dirname(sharedSkillPath), { recursive: true });
-    await writeFile(sharedSkillPath, sharedSkillText, "utf8");
-
-    // Simulate file written + shared-skills.json already flipped? No, test file-applied/activation-pending
-    // Wait: matchesBefore is false when text changed OR enabled changed. Put matching text + flipped enabled.
-    await setSharedSkillEnabledUi({
-      id: "rec-skill",
-      enabled: true,
-      expectedRevision: (await server.invokeRpc(knowledgeReadRpc, { target: sharedTarget, file: { kind: "skill", id: "rec-skill", path: "SKILL.md" } }, { paseo: mock.paseo })).revision,
-    });
-    const sharedEntryId = "000000000000004-000001-dddd4444";
-    await writeFile(
-      sharedPendingPath,
-      JSON.stringify({
-        version: 1,
-        batchId: "b_shared",
-        targetKey: sharedKey,
-        rootDir: globalRoot,
-        target: sharedTarget,
-        entryId: sharedEntryId,
-        at: 4,
-        source: "ui",
-        agentId: null,
-        recordJournal: true,
-        changes: [
-          {
-            file: { kind: "skill", id: "rec-skill", path: "SKILL.md" },
-            before: sharedSkillText,
-            after: sharedSkillText,
-            beforeEnabled: false,
-            afterEnabled: true,
-          },
-        ],
-      }),
-      "utf8",
-    );
-    await recoverPendingJournalBatches();
-    assert.equal(existsSync(sharedPendingPath), false);
-    assert.equal((await readSharedSkillsState()).enabled["rec-skill"], true);
-    const sharedJournal = await server.invokeRpc(journalListRpc, { target: sharedTarget }, { paseo: mock.paseo });
-    assert.ok(sharedJournal.entries.some((e) => e.id === sharedEntryId));
-    assert.equal(sha256Text(sharedSkillText).length, 64);
-
-    // Silence unused import warning cleanly
-    assert.equal(typeof deleteKnowledgeFileUi, "function");
+    // (e) obsolete pre-upgrade pending batch with removed "shared" scope is unlinked cleanly with no error log
+    const obsoletePendingPath = path.join(pendingDir, "obsolete-shared.json");
+    const obsoleteErrors = [];
+    const origErr2 = console.error;
+    console.error = (...args) => obsoleteErrors.push(args.join(" "));
+    try {
+      await writeFile(
+        obsoletePendingPath,
+        JSON.stringify({
+          version: 1,
+          batchId: "b_old_shared",
+          targetKey: "shared",
+          rootDir: env.dataDir,
+          target: { scope: "shared" },
+          entryId: "000000000000004-000001-dddd4444",
+          at: 4,
+          source: "ui",
+          agentId: null,
+          recordJournal: true,
+          changes: [{ file: { kind: "skill", id: "demo", path: "SKILL.md" }, before: null, after: "old\n" }],
+        }),
+        "utf8",
+      );
+      await recoverPendingJournalBatches();
+    } finally {
+      console.error = origErr2;
+    }
+    assert.equal(existsSync(obsoletePendingPath), false);
+    assert.deepEqual(obsoleteErrors, []);
   } finally {
     cleanup();
+    await env.cleanup();
+  }
+});
+
+test("unassigned global engineer with slug 'constructor' is not treated as project-assigned via Object.prototype lookup", async () => {
+  const env = await createTempEnv("paseo-engineers-proto-assign-");
+  try {
+    await saveEngineer(makeEngineer({ slug: "constructor", name: "Constructor" }));
+    await writeProjectTeam(env.projectDir, { version: 1, engineers: {} });
+
+    const ws = makeWorkspace({ id: "ws_proto", projectId: "prj_proto", projectRootPath: env.projectDir });
+    const mock = createMockPaseo({
+      projects: [{ projectId: "prj_proto", projectDisplayName: "Proto", projectRootPath: env.projectDir }],
+      workspaces: [ws],
+    });
+
+    const resolved = await resolveKnowledgeTarget(mock.paseo, {
+      scope: "project",
+      projectPath: env.projectDir,
+      engineerSlug: "constructor",
+    });
+    assert.equal(resolved.assigned, false);
+    assert.equal(resolved.memoryEnabled, false);
+    assert.equal(resolved.skillsEnabled, false);
+
+    const skillTool = createEngineerTools().find((t) => t.name === "engineers_skill_manage");
+    const res = await skillTool.execute(
+      { action: "list" },
+      makeToolContext(mock.paseo, {
+        id: "a_proto",
+        workspaceId: "ws_proto",
+        cwd: env.projectDir,
+        metadata: { [ENGINEER_METADATA_KEY]: { engineerSlug: "constructor" } },
+      }),
+    );
+    assert.equal(res.isError, true);
+    assert.match(res.text, /UNASSIGNED/);
+  } finally {
+    await env.cleanup();
+  }
+});
+
+test("createCachedJsonStore avoids stale cache poisoning on concurrent write and skips caching on non-ENOENT stat errors", async () => {
+  const env = await createTempEnv("paseo-engineers-json-store-");
+  try {
+    const filePath = path.join(env.dataDir, "store.json");
+    await writeFile(filePath, JSON.stringify({ value: "v1" }), "utf8");
+
+    let parseHook = null;
+    const store = createCachedJsonStore(
+      () => filePath,
+      () => ({ value: "empty" }),
+      (raw) => {
+        if (parseHook) parseHook();
+        return raw;
+      },
+    );
+
+    // Simulate a concurrent atomic write happening while read() is mid-flight after its pre-read stat.
+    let concurrentWriteDone = null;
+    parseHook = () => {
+      parseHook = null;
+      concurrentWriteDone = store.write({ value: "v2" });
+    };
+    const staleRead = await store.read();
+    await concurrentWriteDone;
+    assert.equal(staleRead.value, "v1");
+
+    // Next read MUST observe "v2" (the concurrent write), not a poisoned "v1" cache entry.
+    const freshRead = await store.read();
+    assert.equal(freshRead.value, "v2");
+
+    // Non-ENOENT stat error (ENOTDIR: treating a regular file as a parent dir) must not cache stale errors.
+    let badPath = path.join(filePath, "child.json");
+    const errStore = createCachedJsonStore(
+      () => badPath,
+      () => ({ value: "empty" }),
+      (raw) => raw,
+    );
+    const origErr = console.error;
+    console.error = () => {};
+    try {
+      assert.deepEqual(await errStore.read(), { value: "empty" });
+      badPath = filePath;
+      assert.deepEqual(await errStore.read(), { value: "v2" });
+    } finally {
+      console.error = origErr;
+    }
+  } finally {
     await env.cleanup();
   }
 });

@@ -60,17 +60,46 @@ export function normalizeGuilds(guilds) {
 }
 
 const FORBIDDEN_OPTION_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+const STRING_FM_KEYS = new Set([
+  "slug",
+  "name",
+  "agentProfileId",
+  "provider",
+  "model",
+  "modeId",
+  "thinkingOptionId",
+]);
+const BOOLEAN_FM_KEYS = ["globalMemoryEnabled", "globalSkillsEnabled"];
+const BOOLEAN_FM_KEY_SET = new Set(BOOLEAN_FM_KEYS);
+const SERIALIZED_MODEL_FIELDS = ["agentProfileId", "provider", "model", "modeId", "thinkingOptionId"];
+const PROJECT_ASSIGNMENT_BOOL_KEYS = [
+  "projectMemoryEnabled",
+  "muteGlobalMemory",
+  "projectSkillsEnabled",
+];
+const BODY_SECTIONS = [
+  ["goal", "Goal", "goal"],
+  ["jobDescription", "Job Description", "job description"],
+  ["successCriteria", "Success Criteria", "success criteria"],
+  ["whenToCall", "When to Call", "when to call"],
+  ["whatNotToDo", "What Not to Do", "what not to do"],
+];
+const SECTION_HEADING_MAP = new Map(
+  BODY_SECTIONS.map(([prop, , lower]) => [lower, prop]),
+);
+
+function isPlainObject(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
 
 /** Validate a providerOptions record and return a normalized shallow copy with sorted keys. */
 export function validateProviderOptions(input) {
-  if (input === null || typeof input !== "object" || Array.isArray(input)) {
+  if (!isPlainObject(input)) {
     throw new Error("providerOptions must be a plain object.");
   }
   const out = {};
   for (const key of Object.keys(input).sort(compareCodeUnits)) {
-    if (!key) {
-      throw new Error("providerOptions keys cannot be empty.");
-    }
+    if (!key) throw new Error("providerOptions keys cannot be empty.");
     if (FORBIDDEN_OPTION_KEYS.has(key)) {
       throw new Error(`Forbidden providerOptions key "${key}".`);
     }
@@ -90,31 +119,27 @@ export function validateProviderOptions(input) {
   return out;
 }
 
-function isPlainObject(value) {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-
 function formatYamlScalar(value) {
   const str = String(value ?? "");
   if (str.length === 0) return '""';
-  if (str !== str.trim()) return JSON.stringify(str);
-  if (str === "---" || str === "...") return JSON.stringify(str);
-  const lower = str.toLowerCase();
-  if (YAML_RESERVED_SCALARS.has(lower)) return JSON.stringify(str);
-  if (YAML_NUMBER_REGEX.test(str) || YAML_RADIX_NUMBER_REGEX.test(str)) {
-    return JSON.stringify(str);
-  }
-  if (!SAFE_UNQUOTED_SCALAR_REGEX.test(str)) {
+  if (
+    str !== str.trim() ||
+    str === "---" ||
+    str === "..." ||
+    YAML_RESERVED_SCALARS.has(str.toLowerCase()) ||
+    YAML_NUMBER_REGEX.test(str) ||
+    YAML_RADIX_NUMBER_REGEX.test(str) ||
+    !SAFE_UNQUOTED_SCALAR_REGEX.test(str)
+  ) {
     return JSON.stringify(str);
   }
   return str;
 }
 
 function formatYamlKey(key) {
-  if (SIMPLE_YAML_KEY_REGEX.test(key) && !YAML_RESERVED_SCALARS.has(key.toLowerCase())) {
-    return key;
-  }
-  return JSON.stringify(key);
+  return SIMPLE_YAML_KEY_REGEX.test(key) && !YAML_RESERVED_SCALARS.has(key.toLowerCase())
+    ? key
+    : JSON.stringify(key);
 }
 
 function formatProviderOptionValue(value) {
@@ -129,40 +154,34 @@ function formatProviderOptionValue(value) {
   return formatYamlScalar(value);
 }
 
-function stripUnquotedComment(raw) {
+function scanUnquoted(raw, onChar) {
   let inSingle = false;
   let inDouble = false;
   for (let i = 0; i < raw.length; i += 1) {
     const ch = raw[i];
     if (inSingle) {
       if (ch === "'") {
-        if (raw[i + 1] === "'") {
-          i += 1;
-        } else {
-          inSingle = false;
-        }
+        if (raw[i + 1] === "'") i += 1;
+        else inSingle = false;
       }
       continue;
     }
     if (inDouble) {
-      if (ch === "\\") {
-        i += 1;
-      } else if (ch === '"') {
-        inDouble = false;
-      }
+      if (ch === "\\") i += 1;
+      else if (ch === '"') inDouble = false;
       continue;
     }
-    if (ch === "'") {
-      inSingle = true;
-    } else if (ch === '"') {
-      inDouble = true;
-    } else if (ch === "#") {
-      if (i === 0 || /\s/.test(raw[i - 1])) {
-        return raw.slice(0, i).trimEnd();
-      }
-    }
+    if (ch === "'") inSingle = true;
+    else if (ch === '"') inDouble = true;
+    else if (onChar(ch, i) === true) return i;
   }
-  return raw.trimEnd();
+  return inSingle || inDouble ? -2 : -1;
+}
+
+function stripUnquotedComment(raw) {
+  if (!raw.includes("#")) return raw.trimEnd();
+  const idx = scanUnquoted(raw, (ch, i) => ch === "#" && (i === 0 || /\s/.test(raw[i - 1])));
+  return (idx >= 0 ? raw.slice(0, idx) : raw).trimEnd();
 }
 
 function parseDoubleQuotedScalar(trimmed) {
@@ -267,108 +286,32 @@ export function parseProviderOptionScalar(raw) {
 }
 
 function findKeyValueSeparator(line) {
-  let inSingle = false;
-  let inDouble = false;
-  for (let i = 0; i < line.length; i += 1) {
-    const ch = line[i];
-    if (inSingle) {
-      if (ch === "'") {
-        if (line[i + 1] === "'") {
-          i += 1;
-        } else {
-          inSingle = false;
-        }
-      }
-      continue;
-    }
-    if (inDouble) {
-      if (ch === "\\") {
-        i += 1;
-      } else if (ch === '"') {
-        inDouble = false;
-      }
-      continue;
-    }
-    if (ch === "'") {
-      inSingle = true;
-    } else if (ch === '"') {
-      inDouble = true;
-    } else if (ch === ":") {
-      const next = line[i + 1];
-      if (next === undefined || /\s/.test(next)) {
-        return i;
-      }
-    }
-  }
-  return -1;
+  if (!line.includes(":")) return -1;
+  const idx = scanUnquoted(
+    line,
+    (ch, i) => ch === ":" && (i + 1 === line.length || /\s/.test(line[i + 1])),
+  );
+  return idx >= 0 ? idx : -1;
 }
 
 function splitTopLevelCommas(content) {
   const parts = [];
-  let current = "";
-  let inSingle = false;
-  let inDouble = false;
+  let start = 0;
   let depth = 0;
-
-  for (let i = 0; i < content.length; i += 1) {
-    const ch = content[i];
-    if (inSingle) {
-      current += ch;
-      if (ch === "'") {
-        if (content[i + 1] === "'") {
-          current += content[i + 1];
-          i += 1;
-        } else {
-          inSingle = false;
-        }
-      }
-      continue;
-    }
-    if (inDouble) {
-      current += ch;
-      if (ch === "\\") {
-        if (i + 1 < content.length) {
-          current += content[i + 1];
-          i += 1;
-        }
-      } else if (ch === '"') {
-        inDouble = false;
-      }
-      continue;
-    }
-    if (ch === "'") {
-      inSingle = true;
-      current += ch;
-    } else if (ch === '"') {
-      inDouble = true;
-      current += ch;
-    } else if (ch === "[" || ch === "{") {
-      depth += 1;
-      current += ch;
-    } else if (ch === "]" || ch === "}") {
-      if (depth === 0) {
-        throw new Error(`Unmatched closing "${ch}" in YAML flow collection.`);
-      }
+  const status = scanUnquoted(content, (ch, i) => {
+    if (ch === "[" || ch === "{") depth += 1;
+    else if (ch === "]" || ch === "}") {
+      if (depth === 0) throw new Error(`Unmatched closing "${ch}" in YAML flow collection.`);
       depth -= 1;
-      current += ch;
     } else if (ch === "," && depth === 0) {
-      parts.push(current);
-      current = "";
-    } else {
-      current += ch;
+      parts.push(content.slice(start, i));
+      start = i + 1;
     }
-  }
-
-  if (inSingle || inDouble) {
-    throw new Error("Unterminated quoted string in YAML flow collection.");
-  }
-  if (depth !== 0) {
-    throw new Error("Unterminated nested bracket or brace in YAML flow collection.");
-  }
-
-  if (current.trim().length > 0) {
-    parts.push(current);
-  }
+  });
+  if (status === -2) throw new Error("Unterminated quoted string in YAML flow collection.");
+  if (depth !== 0) throw new Error("Unterminated nested bracket or brace in YAML flow collection.");
+  const tail = content.slice(start);
+  if (tail.trim().length > 0) parts.push(tail);
   return parts;
 }
 
@@ -446,9 +389,8 @@ function parseInlineProviderOptions(raw) {
   return validateProviderOptions(out);
 }
 
-function parseFrontmatterBlock(yamlText) {
+function parseFrontmatterBlock(lines) {
   const data = {};
-  const lines = yamlText.split("\n");
 
   let index = 0;
   while (index < lines.length) {
@@ -549,45 +491,20 @@ function parseFrontmatterBlock(yamlText) {
       continue;
     }
 
-    const { value: scalar } = parseYamlStringScalar(rawValue);
-    switch (key) {
-      case "slug":
-        data.slug = scalar;
-        break;
-      case "name":
-        data.name = scalar;
-        break;
-      case "modelConfigMode":
+    if (BOOLEAN_FM_KEY_SET.has(key)) {
+      data[key] = parseYamlBooleanScalar(rawValue, key);
+    } else {
+      const { value: scalar } = parseYamlStringScalar(rawValue);
+      if (key === "modelConfigMode") {
         if (scalar && scalar !== "profile" && scalar !== "custom") {
           throw new Error(
             `Invalid modelConfigMode "${scalar}" in YAML frontmatter (expected "profile" or "custom").`,
           );
         }
         data.modelConfigMode = scalar;
-        break;
-      case "agentProfileId":
-        data.agentProfileId = scalar;
-        break;
-      case "provider":
-        data.provider = scalar;
-        break;
-      case "model":
-        data.model = scalar;
-        break;
-      case "modeId":
-        data.modeId = scalar;
-        break;
-      case "thinkingOptionId":
-        data.thinkingOptionId = scalar;
-        break;
-      case "globalMemoryEnabled":
-        data.globalMemoryEnabled = parseYamlBooleanScalar(rawValue, "globalMemoryEnabled");
-        break;
-      case "globalSkillsEnabled":
-        data.globalSkillsEnabled = parseYamlBooleanScalar(rawValue, "globalSkillsEnabled");
-        break;
-      default:
-        break;
+      } else if (STRING_FM_KEYS.has(key)) {
+        data[key] = scalar;
+      }
     }
     index += 1;
   }
@@ -596,21 +513,7 @@ function parseFrontmatterBlock(yamlText) {
 }
 
 function matchSectionHeading(heading) {
-  const normalized = heading.trim().toLowerCase().replace(/\s+/g, " ");
-  switch (normalized) {
-    case "goal":
-      return "goal";
-    case "job description":
-      return "jobDescription";
-    case "success criteria":
-      return "successCriteria";
-    case "when to call":
-      return "whenToCall";
-    case "what not to do":
-      return "whatNotToDo";
-    default:
-      return null;
-  }
+  return SECTION_HEADING_MAP.get(heading.trim().toLowerCase().replace(/\s+/g, " ")) ?? null;
 }
 
 // Matches an ATX `##` heading with optional leading backslash escapes and optional CommonMark closing `#`s.
@@ -618,7 +521,7 @@ const SECTION_HEADING_LINE_REGEX = /^(\\*)##[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$/;
 const FENCE_OPEN_REGEX = /^[ ]{0,3}(`{3,}|~{3,})(.*)$/;
 const FENCE_CLOSE_REGEX = /^[ ]{0,3}(`{3,}|~{3,})[ \t]*$/;
 
-function updateFenceState(line, activeFence) {
+function nextFenceState(line, activeFence) {
   if (activeFence) {
     const closeMatch = line.match(FENCE_CLOSE_REGEX);
     if (
@@ -626,101 +529,67 @@ function updateFenceState(line, activeFence) {
       closeMatch[1][0] === activeFence.char &&
       closeMatch[1].length >= activeFence.len
     ) {
-      return { insideFence: true, nextFence: null };
+      return null;
     }
-    return { insideFence: true, nextFence: activeFence };
+    return activeFence;
   }
-
   const openMatch = line.match(FENCE_OPEN_REGEX);
-  if (openMatch) {
-    const marker = openMatch[1];
-    const info = openMatch[2] ?? "";
-    // Per CommonMark, backtick fence info strings cannot contain backticks.
-    if (marker[0] === "~" || !info.includes("`")) {
-      return {
-        insideFence: true,
-        nextFence: { char: marker[0], len: marker.length },
-      };
-    }
+  if (openMatch && (openMatch[1][0] === "~" || !(openMatch[2] ?? "").includes("`"))) {
+    return { char: openMatch[1][0], len: openMatch[1].length };
   }
-
-  return { insideFence: false, nextFence: null };
+  return null;
 }
 
 function normalizeBodySection(value) {
-  return String(value ?? "").replace(/\r\n?/g, "\n").trim();
+  const str = String(value ?? "");
+  return (str.includes("\r") ? str.replace(/\r\n?/g, "\n") : str).trim();
 }
 
 function escapeSectionBody(content) {
-  if (!content) return "";
+  if (!content || !content.includes("##")) return content;
   let activeFence = null;
   return content
     .split("\n")
     .map((line) => {
-      const { insideFence, nextFence } = updateFenceState(line, activeFence);
+      const nextFence = nextFenceState(line, activeFence);
+      const insideFence = activeFence !== null || nextFence !== null;
       activeFence = nextFence;
-      if (insideFence) {
-        return line;
-      }
+      if (insideFence) return line;
       const match = line.match(SECTION_HEADING_LINE_REGEX);
-      if (match && matchSectionHeading(match[2] ?? "")) {
-        return `\\${line}`;
-      }
-      return line;
+      return match && matchSectionHeading(match[2] ?? "") ? `\\${line}` : line;
     })
     .join("\n");
 }
 
-function parseBodySections(body) {
-  const sections = {
-    goal: [],
-    jobDescription: [],
-    successCriteria: [],
-    whenToCall: [],
-    whatNotToDo: [],
-  };
-
+function parseBodySections(lines) {
+  const sections = Object.fromEntries(BODY_SECTIONS.map(([prop]) => [prop, []]));
   let currentSection = null;
   let activeFence = null;
 
-  for (const line of body.split("\n")) {
-    const { insideFence, nextFence } = updateFenceState(line, activeFence);
+  for (const line of lines) {
+    const nextFence = nextFenceState(line, activeFence);
+    const insideFence = activeFence !== null || nextFence !== null;
     activeFence = nextFence;
 
-    if (insideFence) {
-      if (currentSection) {
-        sections[currentSection].push(line);
-      }
-      continue;
-    }
-
-    const headingMatch = line.match(SECTION_HEADING_LINE_REGEX);
-    if (headingMatch) {
-      const matchedSection = matchSectionHeading(headingMatch[2] ?? "");
+    if (!insideFence) {
+      const headingMatch = line.match(SECTION_HEADING_LINE_REGEX);
+      const matchedSection = headingMatch ? matchSectionHeading(headingMatch[2] ?? "") : null;
       if (matchedSection) {
         if ((headingMatch[1] ?? "").length === 0) {
           currentSection = matchedSection;
-          continue;
-        }
-        if (currentSection) {
+        } else if (currentSection) {
           sections[currentSection].push(line.slice(1));
         }
         continue;
       }
     }
 
-    if (currentSection) {
-      sections[currentSection].push(line);
-    }
+    if (currentSection) sections[currentSection].push(line);
   }
 
-  return {
-    goal: sections.goal.join("\n").trim(),
-    jobDescription: sections.jobDescription.join("\n").trim(),
-    successCriteria: sections.successCriteria.join("\n").trim(),
-    whenToCall: sections.whenToCall.join("\n").trim(),
-    whatNotToDo: sections.whatNotToDo.join("\n").trim(),
-  };
+  return Object.fromEntries(
+    BODY_SECTIONS.map(([prop]) => [prop, sections[prop].join("\n").trim()]),
+  );
 }
 
 /** Parse a global Engineer Markdown document into a normalized EngineerConfig object. */
@@ -729,7 +598,8 @@ export function parseEngineerMarkdown(text, fallbackSlug) {
     throw new Error("Engineer markdown content must be a string.");
   }
 
-  const normalizedText = text.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
+  let normalizedText = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
+  if (normalizedText.includes("\r")) normalizedText = normalizedText.replace(/\r\n?/g, "\n");
   const lines = normalizedText.split("\n");
 
   if (!/^---[ \t]*$/.test(lines[0] ?? "")) {
@@ -747,11 +617,8 @@ export function parseEngineerMarkdown(text, fallbackSlug) {
     throw new Error("Invalid Engineer markdown: unterminated YAML frontmatter (missing closing '---').");
   }
 
-  const yamlBlock = lines.slice(1, endIndex).join("\n");
-  const body = lines.slice(endIndex + 1).join("\n");
-
-  const frontmatter = parseFrontmatterBlock(yamlBlock);
-  const sections = parseBodySections(body);
+  const frontmatter = parseFrontmatterBlock(lines.slice(1, endIndex));
+  const sections = parseBodySections(lines.slice(endIndex + 1));
 
   let resolvedSlug = "";
   if (frontmatter.slug !== undefined && frontmatter.slug.trim() !== "") {
@@ -822,79 +689,49 @@ export function serializeEngineerMarkdown(value) {
   if (mode !== "profile" && mode !== "custom") {
     throw new Error(`Invalid modelConfigMode "${String(mode)}".`);
   }
-  if (
-    value.globalMemoryEnabled !== undefined &&
-    typeof value.globalMemoryEnabled !== "boolean"
-  ) {
-    throw new Error('Invalid "globalMemoryEnabled" flag (expected a boolean).');
-  }
-  if (
-    value.globalSkillsEnabled !== undefined &&
-    typeof value.globalSkillsEnabled !== "boolean"
-  ) {
-    throw new Error('Invalid "globalSkillsEnabled" flag (expected a boolean).');
+  for (const flag of BOOLEAN_FM_KEYS) {
+    if (value[flag] !== undefined && typeof value[flag] !== "boolean") {
+      throw new Error(`Invalid "${flag}" flag (expected a boolean).`);
+    }
   }
 
   const guilds = normalizeGuilds(value.guilds ?? []);
   const providerOptions = validateProviderOptions(value.providerOptions ?? {});
 
-  const lines = [
-    "---",
-    `slug: ${formatYamlScalar(slug)}`,
-    `name: ${formatYamlScalar(name)}`,
-  ];
+  const lines = ["---", `slug: ${formatYamlScalar(slug)}`, `name: ${formatYamlScalar(name)}`];
 
   if (guilds.length === 0) {
     lines.push("guilds: []");
   } else {
-    lines.push("guilds:");
-    for (const guild of guilds) {
-      lines.push(`  - ${formatYamlScalar(guild)}`);
-    }
+    lines.push("guilds:", ...guilds.map((g) => `  - ${formatYamlScalar(g)}`));
   }
 
   lines.push(`modelConfigMode: ${formatYamlScalar(mode)}`);
-  lines.push(`agentProfileId: ${formatYamlScalar(value.agentProfileId ?? "")}`);
-  lines.push(`provider: ${formatYamlScalar(value.provider ?? "")}`);
-  lines.push(`model: ${formatYamlScalar(value.model ?? "")}`);
-  lines.push(`modeId: ${formatYamlScalar(value.modeId ?? "")}`);
-  lines.push(`thinkingOptionId: ${formatYamlScalar(value.thinkingOptionId ?? "")}`);
+  for (const field of SERIALIZED_MODEL_FIELDS) {
+    lines.push(`${field}: ${formatYamlScalar(value[field] ?? "")}`);
+  }
 
   const optionEntries = Object.entries(providerOptions).sort(([a], [b]) => compareCodeUnits(a, b));
   if (optionEntries.length === 0) {
     lines.push("providerOptions: {}");
   } else {
-    lines.push("providerOptions:");
-    for (const [key, optVal] of optionEntries) {
-      lines.push(`  ${formatYamlKey(key)}: ${formatProviderOptionValue(optVal)}`);
-    }
+    lines.push(
+      "providerOptions:",
+      ...optionEntries.map(([key, optVal]) => `  ${formatYamlKey(key)}: ${formatProviderOptionValue(optVal)}`),
+    );
   }
 
-  if (value.globalMemoryEnabled !== undefined) {
-    lines.push(`globalMemoryEnabled: ${value.globalMemoryEnabled ? "true" : "false"}`);
-  }
-  if (value.globalSkillsEnabled !== undefined) {
-    lines.push(`globalSkillsEnabled: ${value.globalSkillsEnabled ? "true" : "false"}`);
+  for (const flag of BOOLEAN_FM_KEYS) {
+    if (value[flag] !== undefined) lines.push(`${flag}: ${value[flag] ? "true" : "false"}`);
   }
 
   lines.push("---");
 
-  const successCriteria = normalizeBodySection(value.successCriteria);
-  const sectionBlocks = [
-    ["Goal", normalizeBodySection(value.goal)],
-    ["Job Description", normalizeBodySection(value.jobDescription)],
-    ...(successCriteria.length > 0 ? [["Success Criteria", successCriteria]] : []),
-    ["When to Call", normalizeBodySection(value.whenToCall)],
-    ["What Not to Do", normalizeBodySection(value.whatNotToDo)],
-  ];
-
-  for (const [heading, content] of sectionBlocks) {
-    lines.push("");
-    lines.push(`## ${heading}`);
-    if (content.length > 0) {
-      lines.push("");
-      lines.push(escapeSectionBody(content));
-    }
+  for (const [prop, heading] of BODY_SECTIONS) {
+    const content = normalizeBodySection(value[prop]);
+    if (prop === "successCriteria" && content.length === 0) continue;
+    lines.push("", `## ${heading}`);
+    if (content.length > 0) lines.push("", escapeSectionBody(content));
   }
 
   return `${lines.join("\n")}\n`;
@@ -926,47 +763,16 @@ export function normalizeProjectTeamConfig(value) {
     if (!isPlainObject(entry)) {
       throw new Error(`Invalid assignment entry for engineer "${slug}" (expected an object).`);
     }
-    if (entry.instructions !== undefined && typeof entry.instructions !== "string") {
-      throw new Error(`Invalid "instructions" for engineer "${slug}" (expected a string).`);
+    for (const flag of ["default", ...PROJECT_ASSIGNMENT_BOOL_KEYS]) {
+      if (entry[flag] !== undefined && typeof entry[flag] !== "boolean") {
+        throw new Error(`Invalid "${flag}" flag for engineer "${slug}" (expected a boolean).`);
+      }
     }
-    if (entry.default !== undefined && typeof entry.default !== "boolean") {
-      throw new Error(`Invalid "default" flag for engineer "${slug}" (expected a boolean).`);
-    }
-    if (
-      entry.projectMemoryEnabled !== undefined &&
-      typeof entry.projectMemoryEnabled !== "boolean"
-    ) {
-      throw new Error(
-        `Invalid "projectMemoryEnabled" flag for engineer "${slug}" (expected a boolean).`,
-      );
-    }
-    if (entry.muteGlobalMemory !== undefined && typeof entry.muteGlobalMemory !== "boolean") {
-      throw new Error(
-        `Invalid "muteGlobalMemory" flag for engineer "${slug}" (expected a boolean).`,
-      );
-    }
-    if (
-      entry.projectSkillsEnabled !== undefined &&
-      typeof entry.projectSkillsEnabled !== "boolean"
-    ) {
-      throw new Error(
-        `Invalid "projectSkillsEnabled" flag for engineer "${slug}" (expected a boolean).`,
-      );
-    }
-    const instructions = entry.instructions ?? "";
     const isDefault = entry.default === true && !sawDefault;
-    if (isDefault) {
-      sawDefault = true;
-    }
-    const normalizedEntry = isDefault ? { instructions, default: true } : { instructions };
-    if (entry.projectMemoryEnabled !== undefined) {
-      normalizedEntry.projectMemoryEnabled = entry.projectMemoryEnabled;
-    }
-    if (entry.muteGlobalMemory !== undefined) {
-      normalizedEntry.muteGlobalMemory = entry.muteGlobalMemory;
-    }
-    if (entry.projectSkillsEnabled !== undefined) {
-      normalizedEntry.projectSkillsEnabled = entry.projectSkillsEnabled;
+    if (isDefault) sawDefault = true;
+    const normalizedEntry = isDefault ? { default: true } : {};
+    for (const flag of PROJECT_ASSIGNMENT_BOOL_KEYS) {
+      if (entry[flag] !== undefined) normalizedEntry[flag] = entry[flag];
     }
     normalizedEngineers[slug] = normalizedEntry;
   }

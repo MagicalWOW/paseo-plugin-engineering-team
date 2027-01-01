@@ -1,23 +1,16 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import {
-  Icon,
   SettingsCard,
   SettingsSection,
   SettingsSelect,
   useToast,
 } from "@getpaseo/plugin/client/ui";
 import { useEffect, useMemo, useRef, useState } from "react";
-import {
-  ActivityIndicator,
-  Pressable,
-  StyleSheet,
-  Text,
-  View,
-} from "react-native";
+import { StyleSheet, Text, View } from "react-native";
 import type { DreamConfig } from "../shared/types";
 import {
+  buildSelectOptions,
   EMPTY_SELECT_VALUE,
-  ensureOptionPresent,
   formatAgentProfileOptionLabel,
   useAgentProfiles,
   useAvailableProviders,
@@ -30,7 +23,7 @@ import {
   useDreamSettings,
   useSaveDreamSettings,
 } from "./knowledge-data";
-import { TeamLoadingBox } from "./team-ui";
+import { TeamButton, TeamErrorBanner, TeamLoadingBox } from "./team-ui";
 
 type DraftDreamConfig =
   | { mode: "inherit" }
@@ -39,28 +32,23 @@ type DraftDreamConfig =
 
 function dreamConfigsEqual(a: DraftDreamConfig, b: DraftDreamConfig): boolean {
   if (a.mode !== b.mode) return false;
-  if (a.mode === "inherit" && b.mode === "inherit") return true;
   if (a.mode === "profile" && b.mode === "profile") {
     return a.profileId.trim() === b.profileId.trim();
   }
   if (a.mode === "custom" && b.mode === "custom") {
-    return (
-      a.provider.trim() === b.provider.trim() &&
-      a.model.trim() === b.model.trim()
-    );
+    return a.provider.trim() === b.provider.trim() && a.model.trim() === b.model.trim();
   }
-  return false;
+  return true;
 }
 
 function toDraft(config: DreamConfig | undefined): DraftDreamConfig {
-  if (!config || config.mode === "inherit") {
-    return { mode: "inherit" };
-  }
-  if (config.mode === "profile") {
-    return { mode: "profile", profileId: config.profileId };
-  }
-  return { mode: "custom", provider: config.provider, model: config.model };
+  if (!config || config.mode === "inherit") return { mode: "inherit" };
+  return config.mode === "profile"
+    ? { mode: "profile", profileId: config.profileId }
+    : { mode: "custom", provider: config.provider, model: config.model };
 }
+
+const fromSelectValue = (value: string) => (value === EMPTY_SELECT_VALUE ? "" : value);
 
 export interface DreamSettingsCardProps {
   hostId: string;
@@ -82,9 +70,7 @@ export function DreamSettingsCard({
   const settingsQuery = useDreamSettings(hostId, active);
   const saveMutation = useSaveDreamSettings();
 
-  const dreamModeOptions = useMemo<
-    readonly { label: string; value: DreamConfig["mode"] }[]
-  >(
+  const dreamModeOptions = useMemo<readonly { label: string; value: DreamConfig["mode"] }[]>(
     () => [
       { label: t("dreamSettings.modeInherit"), value: "inherit" },
       { label: t("common.paseoAgentProfile"), value: "profile" },
@@ -92,10 +78,12 @@ export function DreamSettingsCard({
     ],
     [t],
   );
-
-  const [draft, setDraft] = useState<DraftDreamConfig>(() =>
-    toDraft(settingsQuery.data?.config),
+  const formatSaved = useMemo(
+    () => (value: string) => t("common.savedSuffix", { value }),
+    [t],
   );
+
+  const [draft, setDraft] = useState<DraftDreamConfig>(() => toDraft(settingsQuery.data?.config));
   const [loadedRevision, setLoadedRevision] = useState<string | null>(
     () => settingsQuery.data?.revision ?? null,
   );
@@ -107,11 +95,7 @@ export function DreamSettingsCard({
   const draftRef = useRef<DraftDreamConfig>(draft);
   draftRef.current = draft;
 
-  function syncDraft(
-    config: DreamConfig | undefined,
-    revision: string | null,
-    clearError = true,
-  ) {
+  function syncDraft(config: DreamConfig | undefined, revision: string | null, clearError = true) {
     const next = toDraft(config);
     syncedConfigRef.current = next;
     draftRef.current = next;
@@ -121,36 +105,32 @@ export function DreamSettingsCard({
     setIsConflict(false);
   }
 
-  // Reset cleanly on host switch and apply dirty-aware sync on server refetches.
+  function updateDraft(next: DraftDreamConfig) {
+    setSaveError(null);
+    setIsConflict(false);
+    setDraft(next);
+  }
+
   useEffect(() => {
-    const hostChanged = syncedHostRef.current !== hostId;
-    if (hostChanged) {
+    if (syncedHostRef.current !== hostId) {
       syncedHostRef.current = hostId;
       syncDraft(settingsQuery.data?.config, settingsQuery.data?.revision ?? null);
       return;
     }
     if (!settingsQuery.data) return;
     const incoming = toDraft(settingsQuery.data.config);
-    const hasUnsavedEdits = !dreamConfigsEqual(
-      draftRef.current,
-      syncedConfigRef.current,
-    );
+    const hasUnsavedEdits = !dreamConfigsEqual(draftRef.current, syncedConfigRef.current);
     if (!hasUnsavedEdits || dreamConfigsEqual(draftRef.current, incoming)) {
       syncDraft(settingsQuery.data.config, settingsQuery.data.revision, false);
     }
   }, [hostId, settingsQuery.data]);
 
-  const profilesQuery = useAgentProfiles(
-    active && draft.mode === "profile",
-    hostId,
-  );
-  const providersQuery = useAvailableProviders(
-    active && draft.mode === "custom",
-    hostId,
-  );
   const currentProfileId = draft.mode === "profile" ? draft.profileId : "";
   const customProvider = draft.mode === "custom" ? draft.provider : "";
   const customModel = draft.mode === "custom" ? draft.model : "";
+
+  const profilesQuery = useAgentProfiles(active && draft.mode === "profile", hostId);
+  const providersQuery = useAvailableProviders(active && draft.mode === "custom", hostId);
   const modelsQuery = useProviderModels(
     customProvider,
     defaultCwd,
@@ -158,85 +138,45 @@ export function DreamSettingsCard({
     hostId,
   );
 
-  const profileOptions = useMemo(() => {
-    const list = [
-      {
-        label: profilesQuery.isLoading
-          ? t("common.loadingProfiles")
-          : t("common.selectProfile"),
-        value: EMPTY_SELECT_VALUE,
-      },
-      ...(profilesQuery.data ?? []).map((profile) => ({
-        label: formatAgentProfileOptionLabel(profile),
-        value: profile.id,
-      })),
-    ];
-    return ensureOptionPresent(list, currentProfileId, (value) =>
-      t("common.savedSuffix", { value }),
-    );
-  }, [currentProfileId, profilesQuery.data, profilesQuery.isLoading, t]);
+  const profileOptions = useMemo(
+    () =>
+      buildSelectOptions(
+        (profilesQuery.data ?? []).map((p) => ({ label: formatAgentProfileOptionLabel(p), value: p.id })),
+        currentProfileId,
+        t(profilesQuery.isLoading ? "common.loadingProfiles" : "common.selectProfile"),
+        formatSaved,
+      ),
+    [currentProfileId, profilesQuery.data, profilesQuery.isLoading, t, formatSaved],
+  );
+  const providerOptions = useMemo(
+    () =>
+      buildSelectOptions(
+        (providersQuery.data ?? []).map((p) => ({ label: p, value: p })),
+        customProvider,
+        t(providersQuery.isLoading ? "common.loadingProviders" : "common.selectProvider"),
+        formatSaved,
+      ),
+    [customProvider, providersQuery.data, providersQuery.isLoading, t, formatSaved],
+  );
+  const modelOptions = useMemo(
+    () =>
+      buildSelectOptions(
+        (modelsQuery.data ?? []).map((m) => ({ label: m.label, value: m.id })),
+        customModel,
+        t(modelsQuery.isLoading ? "common.loadingModels" : "common.providerDefault"),
+        formatSaved,
+      ),
+    [customModel, modelsQuery.data, modelsQuery.isLoading, t, formatSaved],
+  );
 
-  const providerOptions = useMemo(() => {
-    const list = [
-      {
-        label: providersQuery.isLoading
-          ? t("common.loadingProviders")
-          : t("common.selectProvider"),
-        value: EMPTY_SELECT_VALUE,
-      },
-      ...(providersQuery.data ?? []).map((provider) => ({
-        label: provider,
-        value: provider,
-      })),
-    ];
-    return ensureOptionPresent(list, customProvider, (value) =>
-      t("common.savedSuffix", { value }),
-    );
-  }, [customProvider, providersQuery.data, providersQuery.isLoading, t]);
-
-  const modelOptions = useMemo(() => {
-    const list = [
-      {
-        label: modelsQuery.isLoading
-          ? t("common.loadingModels")
-          : t("common.providerDefault"),
-        value: EMPTY_SELECT_VALUE,
-      },
-      ...(modelsQuery.data ?? []).map((model) => ({
-        label: model.label,
-        value: model.id,
-      })),
-    ];
-    return ensureOptionPresent(list, customModel, (value) =>
-      t("common.savedSuffix", { value }),
-    );
-  }, [customModel, modelsQuery.data, modelsQuery.isLoading, t]);
-
-  const savedDraft = toDraft(settingsQuery.data?.config);
-  const isDirty = !settingsQuery.isLoading && !dreamConfigsEqual(draft, savedDraft);
+  const isDirty =
+    !settingsQuery.isLoading && !dreamConfigsEqual(draft, toDraft(settingsQuery.data?.config));
   const busy = saveMutation.isPending;
 
   function handleModeChange(nextMode: DreamConfig["mode"]) {
-    setSaveError(null);
-    setIsConflict(false);
-    if (nextMode === "inherit") {
-      setDraft({ mode: "inherit" });
-    } else if (nextMode === "profile") {
-      setDraft({
-        mode: "profile",
-        profileId: draft.mode === "profile" ? draft.profileId : "",
-      });
-    } else {
-      setDraft({
-        mode: "custom",
-        provider: draft.mode === "custom" ? draft.provider : "",
-        model: draft.mode === "custom" ? draft.model : "",
-      });
-    }
-  }
-
-  function handleReset() {
-    syncDraft(settingsQuery.data?.config, settingsQuery.data?.revision ?? null);
+    if (nextMode === "inherit") updateDraft({ mode: "inherit" });
+    else if (nextMode === "profile") updateDraft({ mode: "profile", profileId: currentProfileId });
+    else updateDraft({ mode: "custom", provider: customProvider, model: customModel });
   }
 
   async function handleReload() {
@@ -244,8 +184,7 @@ export function DreamSettingsCard({
     setSaveError(null);
     setIsConflict(false);
     const result = await settingsQuery.refetch();
-    if (syncedHostRef.current !== capturedHost) return;
-    if (result.data) {
+    if (syncedHostRef.current === capturedHost && result.data) {
       syncDraft(result.data.config, result.data.revision, false);
     }
   }
@@ -300,31 +239,17 @@ export function DreamSettingsCard({
     <SettingsSection title={t("dreamSettings.sectionTitle")}>
       <SettingsCard>
         {settingsQuery.isLoading ? (
-          <View style={styles.loadingRow}>
+          <View style={styles.padded}>
             <TeamLoadingBox theme={theme} label={t("dreamSettings.loading")} inline />
           </View>
         ) : settingsQuery.error ? (
-          <View style={styles.bannerWrap}>
-            <Text style={[styles.errorText, { color: theme.colors.statusDanger }]}>
-              {t("dreamSettings.loadError", {
-                error: getErrorMessage(settingsQuery.error),
-              })}
-            </Text>
-            <Pressable
-              accessibilityRole="button"
-              onPress={() => void settingsQuery.refetch()}
-              style={[
-                styles.secondaryBtn,
-                {
-                  backgroundColor: theme.colors.surface2,
-                  borderColor: theme.colors.border,
-                },
-              ]}
-            >
-              <Text style={[styles.btnText, { color: theme.colors.foreground }]}>
-                {t("common.retry")}
-              </Text>
-            </Pressable>
+          <View style={styles.padded}>
+            <TeamErrorBanner
+              theme={theme}
+              message={t("dreamSettings.loadError", { error: getErrorMessage(settingsQuery.error) })}
+              actionLabel={t("common.retry")}
+              onAction={() => void settingsQuery.refetch()}
+            />
           </View>
         ) : (
           <>
@@ -340,46 +265,25 @@ export function DreamSettingsCard({
             {draft.mode === "profile" ? (
               <SettingsSelect
                 label={t("common.paseoAgentProfile")}
-                hint={
-                  profilesQuery.data && profilesQuery.data.length === 0
-                    ? t("dreamSettings.noProfilesHint")
-                    : undefined
-                }
+                hint={profilesQuery.data?.length === 0 ? t("dreamSettings.noProfilesHint") : undefined}
                 value={draft.profileId || EMPTY_SELECT_VALUE}
                 options={profileOptions}
                 disabled={busy}
-                onValueChange={(nextId) => {
-                  setSaveError(null);
-                  setIsConflict(false);
-                  setDraft({
-                    mode: "profile",
-                    profileId: nextId === EMPTY_SELECT_VALUE ? "" : nextId,
-                  });
-                }}
+                onValueChange={(nextId) =>
+                  updateDraft({ mode: "profile", profileId: fromSelectValue(nextId) })
+                }
               />
             ) : draft.mode === "custom" ? (
               <>
                 <SettingsSelect
                   label={t("common.provider")}
-                  hint={
-                    providersQuery.data && providersQuery.data.length === 0
-                      ? t("common.noProvidersHint")
-                      : undefined
-                  }
+                  hint={providersQuery.data?.length === 0 ? t("common.noProvidersHint") : undefined}
                   value={draft.provider || EMPTY_SELECT_VALUE}
                   options={providerOptions}
                   disabled={busy}
-                  onValueChange={(nextProvider) => {
-                    setSaveError(null);
-                    setIsConflict(false);
-                    const provider =
-                      nextProvider === EMPTY_SELECT_VALUE ? "" : nextProvider;
-                    setDraft({
-                      mode: "custom",
-                      provider,
-                      model: "",
-                    });
-                  }}
+                  onValueChange={(nextProvider) =>
+                    updateDraft({ mode: "custom", provider: fromSelectValue(nextProvider), model: "" })
+                  }
                 />
                 {draft.provider ? (
                   <SettingsSelect
@@ -387,59 +291,27 @@ export function DreamSettingsCard({
                     value={draft.model || EMPTY_SELECT_VALUE}
                     options={modelOptions}
                     disabled={busy}
-                    onValueChange={(nextModel) => {
-                      setSaveError(null);
-                      setIsConflict(false);
-                      setDraft({
+                    onValueChange={(nextModel) =>
+                      updateDraft({
                         mode: "custom",
                         provider: draft.provider,
-                        model: nextModel === EMPTY_SELECT_VALUE ? "" : nextModel,
-                      });
-                    }}
+                        model: fromSelectValue(nextModel),
+                      })
+                    }
                   />
                 ) : null}
               </>
             ) : null}
 
             {saveError ? (
-              <View
-                style={[
-                  styles.errorBanner,
-                  {
-                    backgroundColor: theme.colors.surface2,
-                    borderColor: theme.colors.statusDanger,
-                  },
-                ]}
-              >
-                <Icon
-                  name="AlertTriangle"
-                  size={14}
-                  color={theme.colors.statusDanger}
+              <View style={styles.bannerWrap}>
+                <TeamErrorBanner
+                  theme={theme}
+                  icon="AlertTriangle"
+                  message={saveError}
+                  actionLabel={isConflict ? t("common.reload") : undefined}
+                  onAction={isConflict ? () => void handleReload() : undefined}
                 />
-                <Text
-                  style={[styles.errorText, { color: theme.colors.statusDanger }]}
-                >
-                  {saveError}
-                </Text>
-                {isConflict ? (
-                  <Pressable
-                    accessibilityRole="button"
-                    onPress={() => void handleReload()}
-                    style={[
-                      styles.secondaryBtn,
-                      {
-                        backgroundColor: theme.colors.surface0,
-                        borderColor: theme.colors.border,
-                      },
-                    ]}
-                  >
-                    <Text
-                      style={[styles.btnText, { color: theme.colors.foreground }]}
-                    >
-                      {t("common.reload")}
-                    </Text>
-                  </Pressable>
-                ) : null}
               </View>
             ) : null}
 
@@ -452,9 +324,7 @@ export function DreamSettingsCard({
                 ]}
               >
                 {isDirty ? (
-                  <Text
-                    style={[styles.hintText, { color: theme.colors.foregroundMuted }]}
-                  >
+                  <Text style={[styles.hintText, { color: theme.colors.foregroundMuted }]}>
                     {t("common.unsavedChanges")}
                   </Text>
                 ) : (
@@ -462,58 +332,27 @@ export function DreamSettingsCard({
                 )}
                 <View style={styles.footerActions}>
                   {isDirty ? (
-                    <Pressable
-                      accessibilityRole="button"
+                    <TeamButton
+                      theme={theme}
+                      label={t("common.reset")}
+                      variant="surface"
+                      size="sm"
                       disabled={busy}
-                      onPress={handleReset}
-                      style={[
-                        styles.secondaryBtn,
-                        {
-                          backgroundColor: theme.colors.surface0,
-                          borderColor: theme.colors.border,
-                        },
-                      ]}
-                    >
-                      <Text
-                        style={[styles.btnText, { color: theme.colors.foreground }]}
-                      >
-                        {t("common.reset")}
-                      </Text>
-                    </Pressable>
+                      onPress={() =>
+                        syncDraft(settingsQuery.data?.config, settingsQuery.data?.revision ?? null)
+                      }
+                    />
                   ) : null}
-                  <Pressable
-                    accessibilityRole="button"
+                  <TeamButton
+                    theme={theme}
+                    label={t("common.save")}
+                    icon="Check"
+                    variant="primary"
+                    size="sm"
+                    loading={busy}
                     disabled={!isDirty || busy}
                     onPress={() => void handleSave()}
-                    style={[
-                      styles.saveBtn,
-                      {
-                        backgroundColor: theme.colors.accent,
-                        opacity: !isDirty || busy ? 0.55 : 1,
-                      },
-                    ]}
-                  >
-                    {busy ? (
-                      <ActivityIndicator
-                        size="small"
-                        color={theme.colors.accentForeground}
-                      />
-                    ) : (
-                      <Icon
-                        name="Check"
-                        size={14}
-                        color={theme.colors.accentForeground}
-                      />
-                    )}
-                    <Text
-                      style={[
-                        styles.btnText,
-                        { color: theme.colors.accentForeground },
-                      ]}
-                    >
-                      {t("common.save")}
-                    </Text>
-                  </Pressable>
+                  />
                 </View>
               </View>
             ) : null}
@@ -525,75 +364,11 @@ export function DreamSettingsCard({
 }
 
 const styles = StyleSheet.create({
-  loadingRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
-    padding: 14,
-  },
-  bannerWrap: {
-    padding: 14,
-    gap: 8,
-  },
-  errorBanner: {
-    flexDirection: "row",
-    flexWrap: "wrap",
-    alignItems: "center",
-    gap: 8,
-    borderWidth: 1,
-    borderRadius: 8,
-    marginHorizontal: 14,
-    marginBottom: 10,
-    padding: 10,
-  },
-  errorText: {
-    flex: 1,
-    minWidth: 160,
-    fontSize: 12,
-  },
-  footerRow: {
-    borderTopWidth: 1,
-    paddingHorizontal: 14,
-    paddingVertical: 12,
-    gap: 10,
-  },
-  footerCompact: {
-    flexDirection: "column",
-    alignItems: "stretch",
-  },
-  footerWide: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-  },
-  footerActions: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "flex-end",
-    gap: 8,
-  },
-  hintText: {
-    fontSize: 12,
-  },
-  secondaryBtn: {
-    borderWidth: 1,
-    borderRadius: 7,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  saveBtn: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: 6,
-    borderRadius: 7,
-    paddingHorizontal: 14,
-    paddingVertical: 8,
-  },
-  btnText: {
-    fontSize: 12,
-    fontWeight: "600",
-  },
+  padded: { padding: 14 },
+  bannerWrap: { paddingHorizontal: 14, paddingBottom: 10 },
+  footerRow: { borderTopWidth: 1, paddingHorizontal: 14, paddingVertical: 12, gap: 10 },
+  footerCompact: { flexDirection: "column", alignItems: "stretch" },
+  footerWide: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
+  footerActions: { flexDirection: "row", alignItems: "center", justifyContent: "flex-end", gap: 8 },
+  hintText: { fontSize: 12 },
 });

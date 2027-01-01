@@ -15,6 +15,7 @@ import {
 } from "../server/prompts.ts";
 import { saveEngineer, writeProjectTeam } from "../server/storage.ts";
 import {
+  createDeferred,
   createMockPaseo,
   createTempEnv,
   makeAgent,
@@ -32,14 +33,6 @@ const agentFor = (eng, id, extra = {}) => ({
   engineerGuilds: eng.guilds,
   ...extra,
 });
-
-function createDeferred() {
-  let resolve;
-  const promise = new Promise((res) => {
-    resolve = res;
-  });
-  return { promise, resolve };
-}
 
 function assertNoDispatch(mock, label = "") {
   const suffix = label ? ` for ${label}` : "";
@@ -79,7 +72,7 @@ async function withFixture(
     const assignments = {};
     for (const eng of engineers) {
       await saveEngineer(eng);
-      assignments[eng.slug] = { instructions: "" };
+      assignments[eng.slug] = {};
     }
     await writeProjectTeam(env.projectDir, { version: 1, engineers: assignments });
 
@@ -353,7 +346,7 @@ test("injected system_instructions blocks do not fan out mentions and are exclud
     },
     async ({ runTurn }) => {
       const roster = buildTeamRosterPrompt(
-        [FE, DES, QA].map((engineer) => ({ engineer, projectInstructions: "", activeInstances: [] })),
+        [FE, DES, QA].map((engineer) => ({ engineer, activeInstances: [] })),
         null,
         "demo-project",
       );

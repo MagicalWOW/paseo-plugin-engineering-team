@@ -34,7 +34,6 @@ import {
   previewRoleContextRpc,
   saveEngineerRpc,
   saveProjectTeamRpc,
-  sharedSkillSetEnabledRpc,
   startOrMessageEngineerRpc,
   teamChangedSubscription,
 } from "./shared/rpc";
@@ -68,15 +67,17 @@ import {
   observeTurnAfterForTargets,
   observeTurnBeforeForTargets,
   pruneAgentTurns,
-  setSharedSkillEnabledUi,
   undoJournalEntry,
   writeKnowledgeFileUi,
 } from "./server/journal";
 import {
   buildBoundKnowledgeTarget,
+  extractAgentEngineerMetadata,
+  extractAgentEngineerSlug,
   isDreamAgent,
   listKnowledgeItemsForTarget,
   readKnowledgeFileWithRevision,
+  resolveAssignedAgentFromContext,
   resolveKnowledgeTarget,
   type ResolvedKnowledgeTarget,
 } from "./server/knowledge";
@@ -87,8 +88,6 @@ import {
   clearPendingInlineContextAgent,
   deliverPendingInlineContextOnFirstTurn,
   dispatchTarget,
-  extractAgentEngineerMetadata,
-  extractAgentEngineerSlug,
   listWorkspaceTeam,
   markInlineContextDelivered,
   messageGuild,
@@ -100,7 +99,7 @@ import {
 } from "./server/orchestrator";
 import { resolveBoundProjectPath, resolveBoundWorkspace } from "./server/project-binding";
 import { listProjectSummaries } from "./server/project-summaries";
-import { ensureBuiltinSkillsSeeded, triggerLearnInAgent } from "./server/skills";
+import { triggerLearnInAgent } from "./server/skills";
 import {
   deleteEngineer,
   emitTeamChange,
@@ -152,42 +151,10 @@ async function resolveEnabledMemoryTargetsForTurn(
   if (agent.background || isDreamAgent(agent) || !agent.workspaceId) {
     return { targets: [], boundProjectPath: null };
   }
+  const resolved = await resolveAssignedAgentFromContext(paseo, agent).catch(() => null);
+  if (!resolved) return { targets: [], boundProjectPath: null };
 
-  let engineerMeta = extractAgentEngineerMetadata({ metadata: agent.metadata });
-  if (!engineerMeta) {
-    const refreshed = await paseo.agents.ref(agent.id).refresh().catch(() => null);
-    if (refreshed?.agent) {
-      if (refreshed.agent.background || isDreamAgent(refreshed.agent)) {
-        return { targets: [], boundProjectPath: null };
-      }
-      engineerMeta = extractAgentEngineerMetadata({
-        labels: refreshed.agent.labels,
-        metadata: refreshed.agent.metadata,
-      });
-    }
-  }
-  if (!engineerMeta) {
-    return { targets: [], boundProjectPath: null };
-  }
-
-  const bound = await resolveBoundWorkspace(paseo, agent.workspaceId).catch(() => null);
-  if (!bound) {
-    return { targets: [], boundProjectPath: null };
-  }
-
-  const [engineer, teamRead] = await Promise.all([
-    getEngineer(engineerMeta.engineerSlug).catch(() => null),
-    readProjectTeam(bound.projectPath, bound.projectRootPath).catch(() => null),
-  ]);
-  if (!engineer || !teamRead || teamRead.parseError) {
-    return { targets: [], boundProjectPath: bound.projectPath };
-  }
-
-  const assignment = teamRead.config.engineers[engineer.slug];
-  if (!assignment) {
-    return { targets: [], boundProjectPath: bound.projectPath };
-  }
-
+  const { engineer, assignment, bound } = resolved;
   const targets: ResolvedKnowledgeTarget[] = [];
   if (isProjectMemoryEnabled(assignment)) {
     targets.push(
@@ -219,10 +186,6 @@ export default function contribute(server: PluginServerContext) {
   const stopWatching = startWatchingEngineersDir();
   const engineerTools = createEngineerTools();
 
-  // Startup initialization: one-time built-in skill seed + memoized crash/reload recovery.
-  void ensureBuiltinSkillsSeeded().catch((error) => {
-    console.error("[paseo-engineers] Failed to seed built-in skills on startup:", error);
-  });
   void ensureJournalRecovered().catch((error) => {
     console.error("[paseo-engineers] Failed to recover pending journal batches on startup:", error);
   });
@@ -238,13 +201,10 @@ export default function contribute(server: PluginServerContext) {
     if (!lifecycleDebounceTimer) {
       pendingLifecycleWorkspaceId = normalizedWorkspaceId;
     } else if (pendingLifecycleWorkspaceId !== normalizedWorkspaceId) {
-      // Multiple workspaces changed within the debounce window -> broadcast globally.
       pendingLifecycleWorkspaceId = undefined;
     }
 
-    if (lifecycleDebounceTimer) {
-      clearTimeout(lifecycleDebounceTimer);
-    }
+    if (lifecycleDebounceTimer) clearTimeout(lifecycleDebounceTimer);
     lifecycleDebounceTimer = setTimeout(() => {
       const targetWorkspaceId = pendingLifecycleWorkspaceId;
       lifecycleDebounceTimer = null;
@@ -253,36 +213,26 @@ export default function contribute(server: PluginServerContext) {
     }, LIFECYCLE_CHANGE_DEBOUNCE_MS);
   }
 
-  server.handle(listEngineersRpc, async () => {
-    const engineers = await listEngineers();
-    return {
-      engineers,
-      storageDir: getEngineersDir(),
-    };
-  });
+  server.handle(listEngineersRpc, async () => ({
+    engineers: await listEngineers(),
+    storageDir: getEngineersDir(),
+  }));
 
   server.handle(saveEngineerRpc, async ({ engineer, previousSlug }) => {
     const nextSlug = slugify(engineer.slug);
     const prevSlug = previousSlug?.trim().toLowerCase() || nextSlug;
     const prev = prevSlug ? await getEngineer(prevSlug).catch(() => null) : null;
-
     const result = await saveEngineer(engineer, previousSlug);
 
-    // If global memory was turned off or engineer renamed, cancel active dreams and drop baselines.
-    const turnedOff = Boolean(
-      prev && isGlobalMemoryEnabled(prev) && !isGlobalMemoryEnabled(result.engineer),
-    );
-    const renamed = Boolean(prevSlug && prevSlug !== result.engineer.slug);
-    if (turnedOff) {
+    if (prev && isGlobalMemoryEnabled(prev) && !isGlobalMemoryEnabled(result.engineer)) {
       const targetKey = `global:${result.engineer.slug}`;
       dropTargetBaseline(targetKey);
       await cancelDreamsForTarget(targetKey);
     }
-    if (renamed) {
+    if (prevSlug && prevSlug !== result.engineer.slug) {
       dropTargetBaselinesForEngineer(prevSlug);
       await cancelDreamsForEngineer(prevSlug);
     }
-
     return result;
   });
 
@@ -308,9 +258,12 @@ export default function contribute(server: PluginServerContext) {
     const prevRead = await readProjectTeam(bound.projectPath, bound.projectRootPath).catch(() => null);
     const result = await writeProjectTeam(bound.projectPath, config, { force });
 
-    if (prevRead && !prevRead.parseError) {
-      for (const [slug, prevAssignment] of Object.entries(prevRead.config.engineers)) {
-        const nextAssignment = result.config.engineers[slug];
+    const prevMap = prevRead && !prevRead.parseError ? prevRead.config.engineers : null;
+    if (prevMap) {
+      for (const [slug, prevAssignment] of Object.entries(prevMap)) {
+        const nextAssignment = Object.hasOwn(result.config.engineers, slug)
+          ? result.config.engineers[slug]
+          : undefined;
         if (
           isProjectMemoryEnabled(prevAssignment) &&
           (!nextAssignment || !isProjectMemoryEnabled(nextAssignment))
@@ -329,10 +282,8 @@ export default function contribute(server: PluginServerContext) {
       }
     }
 
-    // Also handle newly added assignments that already enable muteGlobalMemory.
     for (const [slug, nextAssignment] of Object.entries(result.config.engineers)) {
-      const prevAssignment = prevRead && !prevRead.parseError ? prevRead.config.engineers[slug] : undefined;
-      if (!prevAssignment && !isGlobalMemoryIncluded(nextAssignment)) {
+      if (!(prevMap && Object.hasOwn(prevMap, slug)) && !isGlobalMemoryIncluded(nextAssignment)) {
         await cancelGlobalDreamsForMutedProject(bound.projectPath, slug);
       }
     }
@@ -342,8 +293,7 @@ export default function contribute(server: PluginServerContext) {
 
   server.handle(listProjectSummariesRpc, async (_input, { paseo }) => {
     void flushAbandonedDreamHelpers(paseo);
-    const summaries = await listProjectSummaries(paseo);
-    return { summaries };
+    return { summaries: await listProjectSummaries(paseo) };
   });
 
   server.handle(previewRoleContextRpc, async (input, { paseo }) => {
@@ -370,24 +320,13 @@ export default function contribute(server: PluginServerContext) {
     return startOrMessageEngineer(paseo, input);
   });
 
-  server.handle(messageGuildRpc, async (input, { paseo }) => {
-    return messageGuild(paseo, input);
-  });
+  server.handle(messageGuildRpc, (input, { paseo }) => messageGuild(paseo, input));
+  server.handle(dispatchTargetRpc, (input, { paseo }) => dispatchTarget(paseo, input));
 
-  server.handle(dispatchTargetRpc, async (input, { paseo }) => {
-    return dispatchTarget(paseo, input);
-  });
-
-  // ==========================================================================
   // Knowledge, Skills, Journal, Dreaming & Context Drift RPCs
-  // ==========================================================================
-
   server.handle(knowledgeListRpc, async ({ target }, { paseo }) => {
     void flushAbandonedDreamHelpers(paseo);
     await ensureJournalRecovered();
-    if (target.scope === "shared") {
-      await ensureBuiltinSkillsSeeded();
-    }
     const resolved = await resolveKnowledgeTarget(paseo, target);
     const [items, dream] = await Promise.all([
       listKnowledgeItemsForTarget(resolved),
@@ -403,245 +342,193 @@ export default function contribute(server: PluginServerContext) {
 
   server.handle(knowledgeReadRpc, async ({ target, file }, { paseo }) => {
     await ensureJournalRecovered();
-    if (target.scope === "shared") {
-      await ensureBuiltinSkillsSeeded();
-    }
-    const resolved = await resolveKnowledgeTarget(paseo, target);
-    return readKnowledgeFileWithRevision(resolved, file);
+    return readKnowledgeFileWithRevision(await resolveKnowledgeTarget(paseo, target), file);
   });
 
-  server.handle(knowledgeWriteRpc, async (input, { paseo }) => {
-    if (input.target.scope === "shared") {
-      await ensureBuiltinSkillsSeeded();
-    }
-    return writeKnowledgeFileUi(paseo, input);
-  });
-
-  server.handle(knowledgeDeleteRpc, async (input, { paseo }) => {
-    if (input.target.scope === "shared") {
-      await ensureBuiltinSkillsSeeded();
-    }
-    return deleteKnowledgeFileUi(paseo, input);
-  });
-
-  server.handle(sharedSkillSetEnabledRpc, async (input) => {
-    await ensureBuiltinSkillsSeeded();
-    return setSharedSkillEnabledUi(input);
-  });
-
-  server.handle(journalListRpc, async ({ target, cursor }, { paseo }) => {
-    return listJournalEntries(paseo, target, cursor);
-  });
-
-  server.handle(journalGetRpc, async ({ target, id }, { paseo }) => {
-    return getJournalEntry(paseo, target, id);
-  });
-
-  server.handle(journalUndoRpc, async ({ target, id }, { paseo }) => {
-    return undoJournalEntry(paseo, target, id);
-  });
-
-  server.handle(dreamSettingsGetRpc, async () => {
-    return getDreamSettings();
-  });
-
-  server.handle(dreamSettingsSaveRpc, async (input) => {
-    return saveDreamSettings(input);
-  });
-
+  server.handle(knowledgeWriteRpc, (input, { paseo }) => writeKnowledgeFileUi(paseo, input));
+  server.handle(knowledgeDeleteRpc, (input, { paseo }) => deleteKnowledgeFileUi(paseo, input));
+  server.handle(journalListRpc, ({ target, cursor }, { paseo }) =>
+    listJournalEntries(paseo, target, cursor),
+  );
+  server.handle(journalGetRpc, ({ target, id }, { paseo }) => getJournalEntry(paseo, target, id));
+  server.handle(journalUndoRpc, ({ target, id }, { paseo }) => undoJournalEntry(paseo, target, id));
+  server.handle(dreamSettingsGetRpc, () => getDreamSettings());
+  server.handle(dreamSettingsSaveRpc, (input) => saveDreamSettings(input));
   server.handle(dreamStartRpc, async (input, { paseo }) => {
     void flushAbandonedDreamHelpers(paseo);
     return startManualDream(paseo, input);
   });
+  server.handle(learnRpc, (input, { paseo }) => triggerLearnInAgent(paseo, input));
+  server.handle(contextDriftRpc, (input, { paseo }) => checkAgentContextDrift(paseo, input));
 
-  server.handle(learnRpc, async (input, { paseo }) => {
-    return triggerLearnInAgent(paseo, input);
-  });
+  server.handle(teamChangedSubscription, (_input, context) =>
+    onTeamChange((event) => {
+      if (!context.signal.aborted) void context.push(event).catch(() => {});
+    }),
+  );
 
-  server.handle(contextDriftRpc, async (input, { paseo }) => {
-    return checkAgentContextDrift(paseo, input);
-  });
-
-  server.handle(teamChangedSubscription, (_input, context) => {
-    const unsubscribe = onTeamChange((event) => {
-      if (context.signal.aborted) return;
-      void context.push(event).catch(() => {});
-    });
-    return () => {
-      unsubscribe();
-    };
-  });
-
-  // ==========================================================================
   // Lifecycle Hooks
-  // ==========================================================================
-
   const initialEngineer = registerInitialEngineer(server);
-  const removeCreateBeforeHook = server.addHook("agent.create.before", async ({ request }, { paseo }) => {
-    const selection = initialEngineer.consume(request.workspaceId);
-    const rawMeta = request.metadata?.[ENGINEER_METADATA_KEY];
-    if (isDreamAgent(request)) {
-      if (rawMeta != null) throw new Error("Dream helpers cannot carry an Engineer identity.");
-      return;
-    }
-
-    const initial = rawMeta == null ? selection : undefined;
-    if (!rawMeta && !initial) return;
-    const parsed = EngineerAgentMetadataSchema.safeParse(rawMeta ?? initial);
-    if (!parsed.success) return;
-
-    const engineer = await requireAssignedEngineer(
-      paseo, request.workspaceId, parsed.data.engineerSlug, initial?.projectId,
-    );
-    const launch = initial
-      ? await resolveEngineerAgentConfig(paseo, engineer, request.config.cwd)
-      : null;
-
-    return {
-      ...request,
-      config: {
-        ...(launch ? initialSessionConfig(request.config, launch) : request.config),
-        title: request.config.title?.trim() ? request.config.title : engineer.name,
-      },
-      metadata: {
-        ...(request.metadata ?? {}),
-        [ENGINEER_METADATA_KEY]: {
-          ...parsed.data,
-          ...(launch?.needsInlineContext ? { pendingInlineContext: true } : {}),
-          engineerSlug: engineer.slug,
-          engineerName: engineer.name,
-          guilds: engineer.guilds,
-        },
-      },
-    };
-  });
-
-  const removeOpenBeforeHook = server.addHook(
-    "agent.open.before",
+  const removeCreateBeforeHook = server.addHook(
+    "agent.create.before",
     async ({ request }, { paseo }) => {
-      void flushAbandonedDreamHelpers(paseo);
-      recordProviderAppendPromptSupport(request.provider, request.capabilities.appendSystemPrompt);
-
-      if (request.purpose === "history") return;
-
-      // Labels first become visible here. New launches need metadata validated at creation.
-      const labelSlug = extractAgentEngineerSlug({ labels: request.labels });
+      const selection = initialEngineer.consume(request.workspaceId);
+      const rawMeta = request.metadata?.[ENGINEER_METADATA_KEY];
       if (isDreamAgent(request)) {
-        if (labelSlug || request.metadata?.[ENGINEER_METADATA_KEY] != null) {
-          throw new Error("Dream helpers cannot carry an Engineer identity.");
-        }
+        if (rawMeta != null) throw new Error("Dream helpers cannot carry an Engineer identity.");
         return;
       }
 
-      if (request.reason === "create" && labelSlug) {
-        const metadataSlug = extractAgentEngineerSlug({ metadata: request.metadata });
-        if (!metadataSlug) throw new Error("New Engineer launches require Engineer metadata.");
-        if (metadataSlug !== labelSlug) {
-          throw new Error("Engineer label and metadata must identify the same Engineer.");
-        }
-      }
+      const initial = rawMeta == null ? selection : undefined;
+      if (!rawMeta && !initial) return;
+      const parsed = EngineerAgentMetadataSchema.safeParse(rawMeta ?? initial);
+      if (!parsed.success) return;
 
-      if (request.background) return;
-
-      const engineerMeta = extractAgentEngineerMetadata({
-        labels: request.labels,
-        metadata: request.metadata,
-      });
-
-      const addedPrompts: string[] = [];
-      const skipDueToInlineOnCreate = Boolean(
-        engineerMeta?.inlineContextInjected && request.reason === "create",
+      const engineer = await requireAssignedEngineer(
+        paseo,
+        request.workspaceId,
+        parsed.data.engineerSlug,
+        initial?.projectId,
       );
-
-      if (skipDueToInlineOnCreate && engineerMeta?.contextFingerprint) {
-        await recordAgentContextFingerprint(
-          request.agentId,
-          engineerMeta.engineerSlug,
-          engineerMeta.contextFingerprint,
-        ).catch(() => {});
-      }
-
-      if (request.capabilities.appendSystemPrompt && !skipDueToInlineOnCreate) {
-        const team = request.workspaceId
-          ? await listWorkspaceTeam(paseo, request.workspaceId, request.cwd).catch((error) => {
-              console.error(
-                `[paseo-engineers] Failed to load workspace team in agent.open.before for "${request.workspaceId}":`,
-                error,
-              );
-              return null;
-            })
-          : null;
-
-        const boundWorkspace = team ? await resolveBoundTeam(paseo, team).catch(() => null) : null;
-
-        const assignedEntry = engineerMeta && boundWorkspace
-          ? team?.assigned.find(({ engineer }) => engineer.slug === engineerMeta.engineerSlug)
-          : null;
-        const engineer = assignedEntry?.engineer ?? null;
-
-        const resolvedContext = await resolveEngineerContext({
-          paseo,
-          engineer,
-          assigned: team?.assigned ?? [],
-          assignment:
-            assignedEntry && team && engineer
-              ? (team.assignments[engineer.slug] ?? {
-                  instructions: assignedEntry.projectInstructions ?? "",
-                })
-              : null,
-          projectPath: engineer && boundWorkspace ? boundWorkspace.projectPath : null,
-          projectName: team?.projectName ?? boundWorkspace?.projectName ?? null,
-          isAssignedEngineer: Boolean(engineer),
-        });
-
-        addedPrompts.push(...resolvedContext.appendPrompts);
-
-        if (engineerMeta && engineer) {
-          await recordAgentContextFingerprint(
-            request.agentId,
-            engineerMeta.engineerSlug,
-            resolvedContext.contextFingerprint,
-          ).catch(() => {});
-          if (engineerMeta.pendingInlineContext) {
-            markInlineContextDelivered(request.agentId);
-            // Never await setMetadata inside agent.open.before (would wait for open and time out).
-            void paseo.agents
-              .ref(request.agentId)
-              .setMetadata({
-                [ENGINEER_METADATA_KEY]: {
-                  engineerSlug: engineerMeta.engineerSlug,
-                  ...(engineerMeta.engineerName ? { engineerName: engineerMeta.engineerName } : {}),
-                  guilds: engineerMeta.guilds,
-                  ...(engineerMeta.projectId !== undefined ? { projectId: engineerMeta.projectId } : {}),
-                  inlineContextInjected: false,
-                  pendingInlineContext: false,
-                  contextFingerprint: resolvedContext.contextFingerprint,
-                },
-              })
-              .catch(() => {});
-          }
-        }
-      }
-
-      const addedTools = request.capabilities.tools
-        ? engineerTools.filter(
-            (tool) => !request.capabilities.disabledTools.includes(tool.name),
-          )
-        : [];
-
-      if (addedPrompts.length === 0 && addedTools.length === 0) {
-        return;
-      }
+      const launch = initial
+        ? await resolveEngineerAgentConfig(paseo, engineer, request.config.cwd)
+        : null;
 
       return {
         ...request,
-        ...(addedPrompts.length > 0
-          ? { appendSystemPrompt: [...(request.appendSystemPrompt ?? []), ...addedPrompts] }
-          : {}),
-        ...(addedTools.length > 0 ? { tools: [...request.tools, ...addedTools] } : {}),
+        config: {
+          ...(launch ? initialSessionConfig(request.config, launch) : request.config),
+          title: request.config.title?.trim() ? request.config.title : engineer.name,
+        },
+        metadata: {
+          ...(request.metadata ?? {}),
+          [ENGINEER_METADATA_KEY]: {
+            ...parsed.data,
+            ...(launch?.needsInlineContext ? { pendingInlineContext: true } : {}),
+            engineerSlug: engineer.slug,
+            engineerName: engineer.name,
+            guilds: engineer.guilds,
+          },
+        },
       };
     },
   );
+
+  const removeOpenBeforeHook = server.addHook("agent.open.before", async ({ request }, { paseo }) => {
+    void flushAbandonedDreamHelpers(paseo);
+    recordProviderAppendPromptSupport(request.provider, request.capabilities.appendSystemPrompt);
+
+    if (request.purpose === "history") return;
+
+    const labelSlug = extractAgentEngineerSlug({ labels: request.labels });
+    if (isDreamAgent(request)) {
+      if (labelSlug || request.metadata?.[ENGINEER_METADATA_KEY] != null) {
+        throw new Error("Dream helpers cannot carry an Engineer identity.");
+      }
+      return;
+    }
+
+    if (request.reason === "create" && labelSlug) {
+      const metadataSlug = extractAgentEngineerSlug({ metadata: request.metadata });
+      if (!metadataSlug) throw new Error("New Engineer launches require Engineer metadata.");
+      if (metadataSlug !== labelSlug) {
+        throw new Error("Engineer label and metadata must identify the same Engineer.");
+      }
+    }
+
+    if (request.background) return;
+
+    const engineerMeta = extractAgentEngineerMetadata({
+      labels: request.labels,
+      metadata: request.metadata,
+    });
+
+    const addedPrompts: string[] = [];
+    const skipDueToInlineOnCreate = Boolean(
+      engineerMeta?.inlineContextInjected && request.reason === "create",
+    );
+
+    if (skipDueToInlineOnCreate && engineerMeta?.contextFingerprint) {
+      await recordAgentContextFingerprint(
+        request.agentId,
+        engineerMeta.engineerSlug,
+        engineerMeta.contextFingerprint,
+      ).catch(() => {});
+    }
+
+    if (request.capabilities.appendSystemPrompt && !skipDueToInlineOnCreate) {
+      const team = request.workspaceId
+        ? await listWorkspaceTeam(paseo, request.workspaceId, request.cwd, {
+            includeActiveAgents: false,
+          }).catch((error) => {
+            console.error(
+              `[paseo-engineers] Failed to load workspace team in agent.open.before for "${request.workspaceId}":`,
+              error,
+            );
+            return null;
+          })
+        : null;
+
+      const boundWorkspace = team ? await resolveBoundTeam(paseo, team).catch(() => null) : null;
+      const assignedEntry =
+        engineerMeta && boundWorkspace
+          ? team?.assigned.find(({ engineer }) => engineer.slug === engineerMeta.engineerSlug)
+          : null;
+      const engineer = assignedEntry?.engineer ?? null;
+
+      const resolvedContext = await resolveEngineerContext({
+        paseo,
+        engineer,
+        assigned: team?.assigned ?? [],
+        assignment: assignedEntry && team && engineer ? (team.assignments[engineer.slug] ?? {}) : null,
+        projectPath: engineer && boundWorkspace ? boundWorkspace.projectPath : null,
+        projectName: team?.projectName ?? boundWorkspace?.projectName ?? null,
+        isAssignedEngineer: Boolean(engineer),
+      });
+
+      addedPrompts.push(...resolvedContext.appendPrompts);
+
+      if (engineerMeta && engineer) {
+        await recordAgentContextFingerprint(
+          request.agentId,
+          engineerMeta.engineerSlug,
+          resolvedContext.contextFingerprint,
+        ).catch(() => {});
+        if (engineerMeta.pendingInlineContext) {
+          markInlineContextDelivered(request.agentId);
+          // Never await setMetadata inside agent.open.before (would wait for open and time out).
+          void paseo.agents
+            .ref(request.agentId)
+            .setMetadata({
+              [ENGINEER_METADATA_KEY]: {
+                engineerSlug: engineerMeta.engineerSlug,
+                ...(engineerMeta.engineerName ? { engineerName: engineerMeta.engineerName } : {}),
+                guilds: engineerMeta.guilds,
+                ...(engineerMeta.projectId !== undefined ? { projectId: engineerMeta.projectId } : {}),
+                inlineContextInjected: false,
+                pendingInlineContext: false,
+                contextFingerprint: resolvedContext.contextFingerprint,
+              },
+            })
+            .catch(() => {});
+        }
+      }
+    }
+
+    const addedTools = request.capabilities.tools
+      ? engineerTools.filter((tool) => !request.capabilities.disabledTools.includes(tool.name))
+      : [];
+
+    if (addedPrompts.length === 0 && addedTools.length === 0) return;
+
+    return {
+      ...request,
+      ...(addedPrompts.length > 0
+        ? { appendSystemPrompt: [...(request.appendSystemPrompt ?? []), ...addedPrompts] }
+        : {}),
+      ...(addedTools.length > 0 ? { tools: [...request.tools, ...addedTools] } : {}),
+    };
+  });
 
   const removeCreateAfterHook = server.addHook("agent.create.after", async ({ agent }) => {
     if (agent.background || isDreamAgent(agent)) return;
@@ -672,76 +559,64 @@ export default function contribute(server: PluginServerContext) {
     scheduleAgentLifecycleChange(agent.workspaceId);
   });
 
-  const removeTurnBeforeHook = server.addHook(
-    "agent.turn.before",
-    async (event, { paseo }) => {
-      if (event.agent.background || isDreamAgent(event.agent)) return;
-      try {
-        await deliverPendingInlineContextOnFirstTurn(paseo, event.agent, event.turnId);
-      } catch (error) {
-        console.error(
-          "[paseo-engineers] Error delivering pending inline role context in agent.turn.before:",
-          error,
-        );
-      }
+  const removeTurnBeforeHook = server.addHook("agent.turn.before", async (event, { paseo }) => {
+    if (event.agent.background || isDreamAgent(event.agent)) return;
+    try {
+      await deliverPendingInlineContextOnFirstTurn(paseo, event.agent, event.turnId);
+    } catch (error) {
+      console.error(
+        "[paseo-engineers] Error delivering pending inline role context in agent.turn.before:",
+        error,
+      );
+    }
 
-      try {
-        const { targets } = await resolveEnabledMemoryTargetsForTurn(paseo, event.agent);
-        if (targets.length > 0) {
-          await observeTurnBeforeForTargets(targets, event.agent.id, event.turnId);
-        }
-      } catch (error) {
-        console.error(
-          "[paseo-engineers] Error observing memory baseline in agent.turn.before:",
-          error,
-        );
+    try {
+      const { targets } = await resolveEnabledMemoryTargetsForTurn(paseo, event.agent);
+      if (targets.length > 0) {
+        await observeTurnBeforeForTargets(targets, event.agent.id, event.turnId);
       }
+    } catch (error) {
+      console.error(
+        "[paseo-engineers] Error observing memory baseline in agent.turn.before:",
+        error,
+      );
+    }
 
-      try {
-        await handleTurnMentions(paseo, event.agent, event.turnId);
-      } catch (error) {
-        console.error("[paseo-engineers] Error handling mentions in agent.turn.before:", error);
-      }
-    },
-  );
+    try {
+      await handleTurnMentions(paseo, event.agent, event.turnId);
+    } catch (error) {
+      console.error("[paseo-engineers] Error handling mentions in agent.turn.before:", error);
+    }
+  });
 
-  const removeTurnAfterHook = server.addHook(
-    "agent.turn.after",
-    async (event, { paseo }) => {
-      if (event.agent.background || isDreamAgent(event.agent)) return;
-      try {
-        await handleTurnMentions(paseo, event.agent, event.turnId);
-      } catch (error) {
-        console.error("[paseo-engineers] Error handling mentions in agent.turn.after:", error);
-      }
+  const removeTurnAfterHook = server.addHook("agent.turn.after", async (event, { paseo }) => {
+    if (event.agent.background || isDreamAgent(event.agent)) return;
+    try {
+      await handleTurnMentions(paseo, event.agent, event.turnId);
+    } catch (error) {
+      console.error("[paseo-engineers] Error handling mentions in agent.turn.after:", error);
+    }
 
-      try {
-        const { targets, boundProjectPath } = await resolveEnabledMemoryTargetsForTurn(
-          paseo,
-          event.agent,
-        );
-        // Always run observeTurnAfterForTargets even when targets is empty so mid-turn disabled/muted targets release activeTurns.
-        const postTurnTexts = await observeTurnAfterForTargets(
-          targets,
-          event.agent.id,
-          event.turnId,
-        );
-        if (targets.length > 0) {
-          await maybeQueueAutomaticDreamsAfterTurn(
-            paseo,
-            targets,
-            boundProjectPath,
-            postTurnTexts,
-          );
-        }
-      } catch (error) {
-        console.error(
-          "[paseo-engineers] Error observing memory / queueing dream in agent.turn.after:",
-          error,
-        );
+    try {
+      const { targets, boundProjectPath } = await resolveEnabledMemoryTargetsForTurn(
+        paseo,
+        event.agent,
+      );
+      const postTurnTexts = await observeTurnAfterForTargets(
+        targets,
+        event.agent.id,
+        event.turnId,
+      );
+      if (targets.length > 0) {
+        await maybeQueueAutomaticDreamsAfterTurn(paseo, targets, boundProjectPath, postTurnTexts);
       }
-    },
-  );
+    } catch (error) {
+      console.error(
+        "[paseo-engineers] Error observing memory / queueing dream in agent.turn.after:",
+        error,
+      );
+    }
+  });
 
   return async () => {
     stopWatching();

@@ -1,32 +1,20 @@
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
-import { promisify } from "node:util";
 import contribute from "../index.server.ts";
 import {
+  dreamStartRpc,
   journalUndoRpc,
-  knowledgeDeleteRpc,
-  knowledgeListRpc,
   knowledgeReadRpc,
   knowledgeWriteRpc,
   learnRpc,
-  sharedSkillSetEnabledRpc,
 } from "../shared/rpc.ts";
-import { ENGINEER_METADATA_KEY } from "../shared/types.ts";
+import { ENGINEER_METADATA_KEY, KnowledgeTargetSchema } from "../shared/types.ts";
 import { resolveEngineerContext } from "../server/context-resolver.ts";
-import {
-  DREAM_METADATA_KEY,
-  getSharedSkillsStatePath,
-  readSharedSkillsState,
-} from "../server/knowledge.ts";
-import {
-  BUILTIN_SKILL_CREATOR_ID,
-  ensureBuiltinSkillsSeeded,
-  resolveActiveSkillsForEngineer,
-} from "../server/skills.ts";
+import { DREAM_METADATA_KEY, getGlobalKnowledgeRoot } from "../server/knowledge.ts";
+import { resolveActiveSkillsForEngineer } from "../server/skills.ts";
 import { saveEngineer, writeProjectTeam } from "../server/storage.ts";
 import { createEngineerTools } from "../server/tools.ts";
 import {
@@ -35,159 +23,11 @@ import {
   createTempEnv,
   makeAgent,
   makeEngineer,
-  makeHookAgent,
+  makeToolContext,
   makeWorkspace,
 } from "./helpers/mock-paseo.mjs";
 
-const execFileAsync = promisify(execFile);
-const LOADER_PATH = path.resolve(import.meta.dirname, "../scripts/test-ts-loader.mjs");
-const SKILLS_MODULE_PATH = path.resolve(import.meta.dirname, "../server/skills.ts");
-
-async function runColdSeed(env) {
-  await execFileAsync(
-    process.execPath,
-    [
-      "--disable-warning=MODULE_TYPELESS_PACKAGE_JSON",
-      "--import",
-      LOADER_PATH,
-      "-e",
-      `import(${JSON.stringify(SKILLS_MODULE_PATH)}).then((m) => m.ensureBuiltinSkillsSeeded())`,
-    ],
-    {
-      env: {
-        ...process.env,
-        PASEO_ENGINEERS_DIR: env.engineersDir,
-        PASEO_ENGINEERS_DATA_DIR: env.dataDir,
-      },
-    },
-  );
-}
-
-function makeToolContext(paseo, agentOverrides = {}) {
-  return {
-    paseo,
-    agent: makeHookAgent(agentOverrides),
-    notifications: {},
-    signal: new AbortController().signal,
-  };
-}
-
-test("skill-creator seeds once exclusively, stays edited/disabled/deleted across cold restarts, and recreates pending", async () => {
-  const env = await createTempEnv("paseo-engineers-skill-seed-");
-  const server = createMockPluginServer();
-  const cleanup = contribute(server);
-
-  try {
-    const eng = makeEngineer({ slug: "fe", name: "FE", globalSkillsEnabled: true });
-    await saveEngineer(eng);
-    await writeProjectTeam(env.projectDir, {
-      version: 1,
-      engineers: { fe: { instructions: "", projectSkillsEnabled: true } },
-    });
-
-    const sharedTarget = { scope: "shared" };
-    const globalRoot = path.dirname(env.engineersDir);
-    const skillCreatorPath = path.join(globalRoot, "skills", "_shared", BUILTIN_SKILL_CREATOR_ID, "SKILL.md");
-    const mock = createMockPaseo({
-      projects: [{ projectId: "prj_s", projectDisplayName: "S", projectRootPath: env.projectDir }],
-      workspaces: [makeWorkspace({ id: "ws_s", projectId: "prj_s", projectRootPath: env.projectDir })],
-    });
-
-    // 1. First seed creates skill-creator and auto-enables it
-    await ensureBuiltinSkillsSeeded();
-    assert.equal(existsSync(skillCreatorPath), true);
-    const seededState = await readSharedSkillsState();
-    assert.equal(seededState.seededBuiltins[BUILTIN_SKILL_CREATOR_ID], true);
-    assert.equal(seededState.enabled[BUILTIN_SKILL_CREATOR_ID], true);
-
-    // 2. Edit persists across cold restart
-    const read1 = await server.invokeRpc(
-      knowledgeReadRpc,
-      { target: sharedTarget, file: { kind: "skill", id: BUILTIN_SKILL_CREATOR_ID, path: "SKILL.md" } },
-      { paseo: mock.paseo },
-    );
-    const edited = await server.invokeRpc(
-      knowledgeWriteRpc,
-      {
-        target: sharedTarget,
-        file: { kind: "skill", id: BUILTIN_SKILL_CREATOR_ID, path: "SKILL.md" },
-        expectedRevision: read1.revision,
-        text: "---\nname: skill-creator\ndescription: Custom edited\n---\n# Edited\n",
-      },
-      { paseo: mock.paseo },
-    );
-    await runColdSeed(env);
-    assert.match(await readFile(skillCreatorPath, "utf8"), /Custom edited/);
-
-    // 3. Disable persists across cold restart
-    await server.invokeRpc(
-      sharedSkillSetEnabledRpc,
-      { id: BUILTIN_SKILL_CREATOR_ID, enabled: false, expectedRevision: edited.revision },
-      { paseo: mock.paseo },
-    );
-    await runColdSeed(env);
-    assert.equal((await readSharedSkillsState()).enabled[BUILTIN_SKILL_CREATOR_ID], false);
-
-    // 4. Delete persists across cold restart AND clears enabled state
-    const readBeforeDel = await server.invokeRpc(
-      knowledgeReadRpc,
-      { target: sharedTarget, file: { kind: "skill", id: BUILTIN_SKILL_CREATOR_ID, path: "SKILL.md" } },
-      { paseo: mock.paseo },
-    );
-    await server.invokeRpc(
-      knowledgeDeleteRpc,
-      {
-        target: sharedTarget,
-        file: { kind: "skill", id: BUILTIN_SKILL_CREATOR_ID, path: "SKILL.md" },
-        expectedRevision: readBeforeDel.revision,
-      },
-      { paseo: mock.paseo },
-    );
-    await runColdSeed(env);
-    assert.equal(existsSync(skillCreatorPath), false);
-    assert.equal((await readSharedSkillsState()).enabled[BUILTIN_SKILL_CREATOR_ID], undefined);
-
-    // 5. Recreating skill-creator via agent tool starts pending (enabled: false)
-    const skillTool = createEngineerTools().find((t) => t.name === "engineers_skill_manage");
-    const recreated = await skillTool.execute(
-      {
-        action: "create",
-        scope: "shared",
-        id: BUILTIN_SKILL_CREATOR_ID,
-        text: "---\nname: skill-creator\ndescription: Recreated\n---\n# New\n",
-      },
-      makeToolContext(mock.paseo, {
-        id: "agent_fe",
-        workspaceId: "ws_s",
-        cwd: env.projectDir,
-        metadata: { [ENGINEER_METADATA_KEY]: { engineerSlug: "fe" } },
-      }),
-    );
-    assert.equal(recreated.isError, undefined);
-    assert.equal(recreated.structuredContent.enabled, false);
-    assert.equal((await readSharedSkillsState()).enabled[BUILTIN_SKILL_CREATOR_ID], false);
-
-    // 6. Pre-existing skill-creator file before first seed is NOT overwritten or auto-enabled
-    const preEnv = await createTempEnv("paseo-engineers-preseed-");
-    try {
-      const prePath = path.join(path.dirname(preEnv.engineersDir), "skills", "_shared", BUILTIN_SKILL_CREATOR_ID, "SKILL.md");
-      await mkdir(path.dirname(prePath), { recursive: true });
-      await writeFile(prePath, "---\nname: skill-creator\ndescription: Preexisting\n---\n", "utf8");
-      await runColdSeed(preEnv);
-      assert.match(await readFile(prePath, "utf8"), /Preexisting/);
-      const preState = JSON.parse(await readFile(path.join(preEnv.dataDir, "shared-skills.json"), "utf8"));
-      assert.equal(preState.seededBuiltins[BUILTIN_SKILL_CREATOR_ID], true);
-      assert.equal(preState.enabled[BUILTIN_SKILL_CREATOR_ID], undefined);
-    } finally {
-      await preEnv.cleanup();
-    }
-  } finally {
-    cleanup();
-    await env.cleanup();
-  }
-});
-
-test("3-tier skill precedence (project > global > shared) and pending _shared exclusion", async () => {
+test("2-tier skill precedence (project > global) and scope disable flags", async () => {
   const env = await createTempEnv("paseo-engineers-skill-prec-");
   const server = createMockPluginServer();
   const cleanup = contribute(server);
@@ -195,7 +35,7 @@ test("3-tier skill precedence (project > global > shared) and pending _shared ex
   try {
     const eng = makeEngineer({ slug: "fe", name: "FE", globalSkillsEnabled: true });
     await saveEngineer(eng);
-    const assignOn = { instructions: "", projectSkillsEnabled: true };
+    const assignOn = { projectSkillsEnabled: true };
     await writeProjectTeam(env.projectDir, { version: 1, engineers: { fe: assignOn } });
 
     const mock = createMockPaseo({
@@ -210,11 +50,7 @@ test("3-tier skill precedence (project > global > shared) and pending _shared ex
     });
     const skillTool = createEngineerTools().find((t) => t.name === "engineers_skill_manage");
 
-    // Create deploy in all 3 tiers
-    await skillTool.execute(
-      { action: "create", scope: "shared", id: "deploy", text: "---\nname: deploy\ndescription: Shared deploy\n---\n" },
-      ctx,
-    );
+    // Create deploy in both tiers
     await skillTool.execute(
       { action: "create", scope: "global", id: "deploy", text: "---\nname: deploy\ndescription: Global deploy\n---\n" },
       ctx,
@@ -223,15 +59,6 @@ test("3-tier skill precedence (project > global > shared) and pending _shared ex
       { action: "create", scope: "project", id: "deploy", text: "---\nname: deploy\ndescription: Project deploy\n---\n" },
       ctx,
     );
-    // Create a pending-only shared skill
-    await skillTool.execute(
-      { action: "create", scope: "shared", id: "pending-only", text: "---\nname: pending-only\ndescription: Wait for UI\n---\n" },
-      ctx,
-    );
-
-    // Pending _shared skill appears in list as pending, NOT in prompt index
-    const sharedList = await skillTool.execute({ action: "list", scope: "shared" }, ctx);
-    assert.match(sharedList.text, /pending-only \[pending UI activation\]/);
 
     const resolved1 = await resolveEngineerContext({
       paseo: mock.paseo,
@@ -242,51 +69,32 @@ test("3-tier skill precedence (project > global > shared) and pending _shared ex
       projectName: "P",
       isAssignedEngineer: true,
     });
-    assert.equal(resolved1.activeSkills.find((s) => s.id === "pending-only"), undefined);
-    assert.equal(resolved1.skillsPrompt.includes("pending-only"), false);
     assert.equal(resolved1.activeSkills.find((s) => s.id === "deploy")?.scope, "project");
+    assert.doesNotMatch(resolved1.skillsPrompt, /shared/i);
 
     // Turn off projectSkillsEnabled -> global wins
     const activeGlobal = await resolveActiveSkillsForEngineer({
       engineer: eng,
-      assignment: { instructions: "", projectSkillsEnabled: false },
+      assignment: { projectSkillsEnabled: false },
       projectPath: env.projectDir,
     });
     assert.equal(activeGlobal.find((s) => s.id === "deploy")?.scope, "global");
 
-    // Turn off globalSkillsEnabled -> shared deploy still pending -> excluded
+    // Turn off globalSkillsEnabled too -> no active skills
     const engOff = { ...eng, globalSkillsEnabled: false };
     const activeNone = await resolveActiveSkillsForEngineer({
       engineer: engOff,
-      assignment: { instructions: "", projectSkillsEnabled: false },
+      assignment: { projectSkillsEnabled: false },
       projectPath: env.projectDir,
     });
-    assert.equal(activeNone.find((s) => s.id === "deploy"), undefined);
-
-    // Enable shared deploy -> shared wins
-    const deploySharedRead = await server.invokeRpc(
-      knowledgeReadRpc,
-      { target: { scope: "shared" }, file: { kind: "skill", id: "deploy", path: "SKILL.md" } },
-      { paseo: mock.paseo },
-    );
-    await server.invokeRpc(
-      sharedSkillSetEnabledRpc,
-      { id: "deploy", enabled: true, expectedRevision: deploySharedRead.revision },
-      { paseo: mock.paseo },
-    );
-    const activeShared = await resolveActiveSkillsForEngineer({
-      engineer: engOff,
-      assignment: { instructions: "", projectSkillsEnabled: false },
-      projectPath: env.projectDir,
-    });
-    assert.equal(activeShared.find((s) => s.id === "deploy")?.scope, "shared");
+    assert.equal(activeNone.length, 0);
   } finally {
     cleanup();
     await env.cleanup();
   }
 });
 
-test("engineers_skill_manage supports all 8 actions, forbids activation, and enforces assignment/scope binding", async () => {
+test("engineers_skill_manage supports all 8 actions across project and global scopes, rejects shared scope, and enforces assignment/scope binding", async () => {
   const env = await createTempEnv("paseo-engineers-skill-tool-");
   const server = createMockPluginServer();
   const cleanup = contribute(server);
@@ -296,7 +104,7 @@ test("engineers_skill_manage supports all 8 actions, forbids activation, and enf
     await saveEngineer(makeEngineer({ slug: "outsider", name: "Outsider", globalSkillsEnabled: true }));
     await writeProjectTeam(env.projectDir, {
       version: 1,
-      engineers: { fe: { instructions: "", projectSkillsEnabled: true } },
+      engineers: { fe: { projectSkillsEnabled: true } },
     });
 
     const mock = createMockPaseo({
@@ -311,10 +119,11 @@ test("engineers_skill_manage supports all 8 actions, forbids activation, and enf
       metadata: { [ENGINEER_METADATA_KEY]: { engineerSlug: "fe" } },
     });
 
-    // Input schema accepts only the 8 actions (no enable/disable/activate)
+    // Input schema accepts only the 8 actions and only project/global scopes
     for (const forbidden of ["enable", "disable", "activate"]) {
       assert.equal(skillTool.input.safeParse({ action: forbidden, id: "x" }).success, false);
     }
+    assert.equal(skillTool.input.safeParse({ action: "list", scope: "shared" }).success, false);
 
     // create (default scope = project)
     const c1 = await skillTool.execute(
@@ -421,7 +230,7 @@ test("engineers_skill_manage supports all 8 actions, forbids activation, and enf
   }
 });
 
-test("learnRpc sends queued prompt to the same focused agent and enforces scope/assignment/availability guards", async () => {
+test("learnRpc sends queued prompt to the same focused agent for project/global scopes and enforces guards", async () => {
   const env = await createTempEnv("paseo-engineers-learn-");
   const server = createMockPluginServer();
   const cleanup = contribute(server);
@@ -433,8 +242,8 @@ test("learnRpc sends queued prompt to the same focused agent and enforces scope/
     await writeProjectTeam(env.projectDir, {
       version: 1,
       engineers: {
-        fe: { instructions: "", projectSkillsEnabled: true },
-        "fe-off": { instructions: "", projectSkillsEnabled: false },
+        fe: { projectSkillsEnabled: true },
+        "fe-off": { projectSkillsEnabled: false },
       },
     });
 
@@ -454,7 +263,7 @@ test("learnRpc sends queued prompt to the same focused agent and enforces scope/
       agents,
     });
 
-    for (const scope of ["project", "global", "shared"]) {
+    for (const scope of ["project", "global"]) {
       const res = await server.invokeRpc(
         learnRpc,
         { workspaceId: "ws_l", agentId: "a_fe", scope, instructions: `Capture ${scope}` },
@@ -468,6 +277,12 @@ test("learnRpc sends queued prompt to the same focused agent and enforces scope/
       assert.match(sent.text, new RegExp(`Capture ${scope}`));
     }
     assert.equal(mock.calls.agentsCreate.length, 0);
+
+    // Rejects removed shared scope at schema boundary
+    assert.equal(
+      learnRpc.input.safeParse({ workspaceId: "ws_l", agentId: "a_fe", scope: "shared", instructions: "" }).success,
+      false,
+    );
 
     // Guards
     await assert.rejects(() => server.invokeRpc(learnRpc, { workspaceId: "ws_l", agentId: "a_off", scope: "project", instructions: "" }, { paseo: mock.paseo }), /DISABLED/);
@@ -484,172 +299,156 @@ test("learnRpc sends queued prompt to the same focused agent and enforces scope/
   }
 });
 
-test("regression: corrupt shared-skills.json throws UNAVAILABLE without wiping activations or re-seeding skill-creator", async () => {
-  const env = await createTempEnv("paseo-engineers-reg-corrupt-shared-");
+test("removed shared scope is rejected at schema/RPC boundaries, legacy _shared disk files are ignored, global skill CRUD and UI undo work end to end", async () => {
+  const env = await createTempEnv("paseo-engineers-skill-e2e-");
   const server = createMockPluginServer();
   const cleanup = contribute(server);
 
   try {
-    const sharedTarget = { scope: "shared" };
-    const globalRoot = path.dirname(env.engineersDir);
-    const skillCreatorPath = path.join(globalRoot, "skills", "_shared", BUILTIN_SKILL_CREATOR_ID, "SKILL.md");
-    const statePath = getSharedSkillsStatePath();
-    const mock = createMockPaseo({});
-
-    // Seed skill-creator, create & enable keep-me, then delete skill-creator
-    await ensureBuiltinSkillsSeeded();
-    const keepWrite = await server.invokeRpc(
-      knowledgeWriteRpc,
-      {
-        target: sharedTarget,
-        file: { kind: "skill", id: "keep-me", path: "SKILL.md" },
-        expectedRevision: null,
-        text: "---\nname: keep-me\n---\n# Keep\n",
-      },
-      { paseo: mock.paseo },
+    // No shared-skill RPC or schema scope remains registered
+    assert.equal(
+      server.rpcNames().some((name) => name.includes("shared")),
+      false,
+      "No shared-skill RPC may be registered",
     );
-    await server.invokeRpc(
-      sharedSkillSetEnabledRpc,
-      { id: "keep-me", enabled: true, expectedRevision: keepWrite.revision },
-      { paseo: mock.paseo },
-    );
-    const creatorRead = await server.invokeRpc(
-      knowledgeReadRpc,
-      { target: sharedTarget, file: { kind: "skill", id: BUILTIN_SKILL_CREATOR_ID, path: "SKILL.md" } },
-      { paseo: mock.paseo },
-    );
-    await server.invokeRpc(
-      knowledgeDeleteRpc,
-      {
-        target: sharedTarget,
-        file: { kind: "skill", id: BUILTIN_SKILL_CREATOR_ID, path: "SKILL.md" },
-        expectedRevision: creatorRead.revision,
-      },
-      { paseo: mock.paseo },
-    );
-    assert.equal(existsSync(skillCreatorPath), false);
-
-    // Overwrite shared-skills.json with invalid JSON
-    const corruptRaw = "{ corrupt json\n";
-    await writeFile(statePath, corruptRaw, "utf8");
-
-    await assert.rejects(() => readSharedSkillsState(), /UNAVAILABLE/);
-    await assert.rejects(() => runColdSeed(env), /UNAVAILABLE/);
-    await assert.rejects(
-      () => server.invokeRpc(knowledgeListRpc, { target: sharedTarget }, { paseo: mock.paseo }),
-      /UNAVAILABLE/,
-    );
-    await assert.rejects(
-      () =>
-        server.invokeRpc(
-          sharedSkillSetEnabledRpc,
-          { id: "keep-me", enabled: false, expectedRevision: "any" },
-          { paseo: mock.paseo },
-        ),
-      /UNAVAILABLE/,
+    assert.equal(KnowledgeTargetSchema.safeParse({ scope: "shared" }).success, false);
+    assert.equal(
+      dreamStartRpc.input.safeParse({ workspaceId: "ws_1", agentId: "a_1", scope: "shared" }).success,
+      false,
     );
 
-    // File must remain untouched and skill-creator must NOT be re-seeded
-    assert.equal(await readFile(statePath, "utf8"), corruptRaw);
-    assert.equal(existsSync(skillCreatorPath), false);
-
-    // Also reject invalid schema version and non-boolean enabled flag
-    await writeFile(statePath, '{"version":2,"enabled":{},"seededBuiltins":{}}\n', "utf8");
-    await assert.rejects(() => readSharedSkillsState(), /UNAVAILABLE/);
-
-    await writeFile(statePath, '{"version":1,"enabled":{"keep-me":"yes"},"seededBuiltins":{}}\n', "utf8");
-    await assert.rejects(() => readSharedSkillsState(), /UNAVAILABLE/);
-  } finally {
-    cleanup();
-    await env.cleanup();
-  }
-});
-
-test("UI-created _shared skills activate immediately and undo cleanly, while agent-created _shared skills start pending", async () => {
-  const env = await createTempEnv("paseo-engineers-shared-ui-vs-agent-");
-  const server = createMockPluginServer();
-  const cleanup = contribute(server);
-
-  try {
     const eng = makeEngineer({ slug: "fe", name: "FE" });
     await saveEngineer(eng);
-    await writeProjectTeam(env.projectDir, { version: 1, engineers: { fe: { instructions: "" } } });
+    await writeProjectTeam(env.projectDir, { version: 1, engineers: { fe: {} } });
 
-    const sharedTarget = { scope: "shared" };
-    const globalRoot = path.dirname(env.engineersDir);
-    const uiSkillPath = path.join(globalRoot, "skills", "_shared", "ui-shared-skill", "SKILL.md");
+    // Pre-existing legacy _shared directory on disk is ignored even while valid global skills load
+    const legacySharedSkill = path.join(getGlobalKnowledgeRoot(), "skills", "_shared", "legacy-team", "SKILL.md");
+    await mkdir(path.dirname(legacySharedSkill), { recursive: true });
+    await writeFile(legacySharedSkill, "---\nname: legacy-team\ndescription: Old shared\n---\nBody\n", "utf8");
+
     const mock = createMockPaseo({
-      projects: [{ projectId: "prj_sa", projectDisplayName: "SA", projectRootPath: env.projectDir }],
-      workspaces: [makeWorkspace({ id: "ws_sa", projectId: "prj_sa", projectRootPath: env.projectDir })],
+      projects: [{ projectId: "prj_e2e", projectDisplayName: "E2E", projectRootPath: env.projectDir }],
+      workspaces: [makeWorkspace({ id: "ws_e2e", projectId: "prj_e2e", projectRootPath: env.projectDir })],
     });
 
-    // 1. UI-created _shared skill is immediately active
-    const createUi = await server.invokeRpc(
-      knowledgeWriteRpc,
-      {
-        target: sharedTarget,
-        file: { kind: "skill", id: "ui-shared-skill", path: "SKILL.md" },
-        expectedRevision: null,
-        text: "---\nname: ui-shared-skill\ndescription: Created in UI\n---\n# UI\n",
-      },
-      { paseo: mock.paseo },
-    );
-    assert.equal((await readSharedSkillsState()).enabled["ui-shared-skill"], true);
-    const activeAfterUi = await resolveActiveSkillsForEngineer({
-      engineer: eng,
-      assignment: { instructions: "" },
-      projectPath: env.projectDir,
-    });
-    assert.equal(activeAfterUi.find((s) => s.id === "ui-shared-skill")?.enabled, true);
-
-    // Undo creation removes file and clears enabled state
-    const undoCreate = await server.invokeRpc(
-      journalUndoRpc,
-      { target: sharedTarget, id: createUi.journalId },
-      { paseo: mock.paseo },
-    );
-    assert.equal(existsSync(uiSkillPath), false);
-    assert.equal((await readSharedSkillsState()).enabled["ui-shared-skill"], undefined);
-    const activeAfterUndo = await resolveActiveSkillsForEngineer({
-      engineer: eng,
-      assignment: { instructions: "" },
-      projectPath: env.projectDir,
-    });
-    assert.equal(activeAfterUndo.find((s) => s.id === "ui-shared-skill"), undefined);
-
-    // Undo of the undo restores SKILL.md AND enabled: true
-    await server.invokeRpc(
-      journalUndoRpc,
-      { target: sharedTarget, id: undoCreate.journalId },
-      { paseo: mock.paseo },
-    );
-    assert.equal(existsSync(uiSkillPath), true);
-    assert.equal((await readSharedSkillsState()).enabled["ui-shared-skill"], true);
-
-    // 2. Agent-created _shared skill still starts pending (enabled: false)
+    // Global scope tool CRUD (create -> patch -> write_file -> remove_file -> delete)
     const skillTool = createEngineerTools().find((t) => t.name === "engineers_skill_manage");
-    const agentCreate = await skillTool.execute(
+    const toolCtx = makeToolContext(mock.paseo, {
+      id: "agent_fe",
+      workspaceId: "ws_e2e",
+      cwd: env.projectDir,
+      metadata: { [ENGINEER_METADATA_KEY]: { engineerSlug: "fe" } },
+    });
+    const gCreate = await skillTool.execute(
       {
         action: "create",
-        scope: "shared",
-        id: "agent-shared-skill",
-        text: "---\nname: agent-shared-skill\ndescription: Created by agent\n---\n# Agent\n",
+        scope: "global",
+        id: "global-habit",
+        text: "---\nname: global-habit\ndescription: Global workflow\n---\nStep 1\n",
       },
-      makeToolContext(mock.paseo, {
-        id: "agent_fe",
-        workspaceId: "ws_sa",
-        cwd: env.projectDir,
-        metadata: { [ENGINEER_METADATA_KEY]: { engineerSlug: "fe" } },
-      }),
+      toolCtx,
     );
-    assert.equal(agentCreate.structuredContent.enabled, false);
-    assert.equal((await readSharedSkillsState()).enabled["agent-shared-skill"], false);
-    const activeAfterAgent = await resolveActiveSkillsForEngineer({
+    assert.equal(gCreate.isError, undefined);
+    const gPatch = await skillTool.execute(
+      {
+        action: "patch",
+        scope: "global",
+        id: "global-habit",
+        oldText: "Step 1",
+        newText: "Step 1 updated",
+        expectedRevision: gCreate.structuredContent.revision,
+      },
+      toolCtx,
+    );
+    assert.equal(gPatch.isError, undefined);
+    const gSub = await skillTool.execute(
+      {
+        action: "write_file",
+        scope: "global",
+        id: "global-habit",
+        path: "notes/extra.md",
+        text: "Extra\n",
+      },
+      toolCtx,
+    );
+    assert.equal(gSub.isError, undefined);
+
+    // Valid global skill resolves and appears in skillsPrompt while legacy _shared skill is absent
+    const active = await resolveActiveSkillsForEngineer({
       engineer: eng,
-      assignment: { instructions: "" },
+      assignment: {},
       projectPath: env.projectDir,
     });
-    assert.equal(activeAfterAgent.find((s) => s.id === "agent-shared-skill"), undefined);
+    assert.equal(active.some((s) => s.id === "global-habit" && s.scope === "global"), true);
+    assert.equal(active.some((s) => s.id === "legacy-team"), false);
+
+    const resolvedCtx = await resolveEngineerContext({
+      paseo: mock.paseo,
+      engineer: eng,
+      assigned: [{ engineer: eng, activeInstances: [] }],
+      assignment: {},
+      projectPath: env.projectDir,
+      projectName: "E2E",
+      isAssignedEngineer: true,
+    });
+    assert.match(resolvedCtx.skillsPrompt, /global-habit/);
+    assert.equal(resolvedCtx.skillsPrompt.includes("legacy-team"), false);
+
+    const gRem = await skillTool.execute(
+      {
+        action: "remove_file",
+        scope: "global",
+        id: "global-habit",
+        path: "notes/extra.md",
+        expectedRevision: gSub.structuredContent.revision,
+      },
+      toolCtx,
+    );
+    assert.equal(gRem.isError, undefined);
+    const gRead = await skillTool.execute({ action: "read", scope: "global", id: "global-habit" }, toolCtx);
+    const gDel = await skillTool.execute(
+      { action: "delete", scope: "global", id: "global-habit", expectedRevision: gRead.structuredContent.revision },
+      toolCtx,
+    );
+    assert.equal(gDel.structuredContent.deleted, true);
+
+    // UI-created global skill can be undone (removed from disk) and undone again (restored)
+    const globalTarget = { scope: "global", engineerSlug: "fe" };
+    const skillFile = { kind: "skill", id: "release-check", path: "SKILL.md" };
+    const skillContent = "---\nname: release-check\ndescription: Check release\n---\n1. Run check.\n";
+    const created = await server.invokeRpc(
+      knowledgeWriteRpc,
+      { target: globalTarget, file: skillFile, expectedRevision: null, text: skillContent },
+      { paseo: mock.paseo },
+    );
+    assert.ok(created.journalId);
+    assert.equal(
+      (await resolveActiveSkillsForEngineer({ engineer: eng, assignment: {}, projectPath: env.projectDir }))
+        .some((s) => s.id === "release-check" && s.scope === "global"),
+      true,
+    );
+
+    const undone = await server.invokeRpc(
+      journalUndoRpc,
+      { target: globalTarget, id: created.journalId },
+      { paseo: mock.paseo },
+    );
+    assert.ok(undone.journalId);
+    assert.equal(
+      (await server.invokeRpc(knowledgeReadRpc, { target: globalTarget, file: skillFile }, { paseo: mock.paseo })).text,
+      null,
+    );
+
+    const redone = await server.invokeRpc(
+      journalUndoRpc,
+      { target: globalTarget, id: undone.journalId },
+      { paseo: mock.paseo },
+    );
+    assert.ok(redone.journalId);
+    assert.equal(
+      (await server.invokeRpc(knowledgeReadRpc, { target: globalTarget, file: skillFile }, { paseo: mock.paseo })).text,
+      skillContent,
+    );
   } finally {
     cleanup();
     await env.cleanup();

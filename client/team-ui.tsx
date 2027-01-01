@@ -9,9 +9,11 @@ import {
   ActivityIndicator,
   Platform,
   Pressable,
+  type StyleProp,
   StyleSheet,
   Text,
   View,
+  type ViewStyle,
 } from "react-native";
 import type {
   ActiveEngineerInstance,
@@ -63,10 +65,13 @@ export function formatInstanceLabel(
 ): string {
   const title = instance.title?.trim();
   if (!title) return `${engineerName} #${index + 1}`;
-  const duplicateCount = allInstances.filter(
-    (item) => item.title?.trim() === title,
-  ).length;
-  return duplicateCount > 1 ? `${title} #${index + 1}` : title;
+  let matches = 0;
+  for (const item of allInstances) {
+    if (item.title?.trim() === title && ++matches > 1) {
+      return `${title} #${index + 1}`;
+    }
+  }
+  return title;
 }
 
 /**
@@ -132,6 +137,584 @@ export function StatusDot({ theme, tone, size = 8 }: StatusDotProps) {
   );
 }
 
+export interface TeamButtonProps {
+  label?: string;
+  icon?: string;
+  trailingIcon?: string;
+  onPress(): void;
+  theme: PluginTheme;
+  variant?: "primary" | "secondary" | "danger" | "surface";
+  size?: "sm" | "md";
+  disabled?: boolean;
+  loading?: boolean;
+  fullWidth?: boolean;
+  accessibilityLabel?: string;
+  style?: StyleProp<ViewStyle>;
+}
+
+export function TeamButton({
+  label,
+  icon,
+  trailingIcon,
+  onPress,
+  theme,
+  variant = "secondary",
+  size = "md",
+  disabled = false,
+  loading = false,
+  fullWidth = false,
+  accessibilityLabel,
+  style,
+}: TeamButtonProps) {
+  const isDisabled = disabled || loading;
+  const isFilled = variant === "primary" || variant === "danger";
+  const backgroundColor =
+    variant === "primary"
+      ? theme.colors.accent
+      : variant === "danger"
+        ? theme.colors.statusDanger
+        : variant === "surface"
+          ? theme.colors.surface1
+          : theme.colors.surface2;
+  const fg = isFilled ? theme.colors.accentForeground : theme.colors.foreground;
+  const iconSize = size === "sm" ? 12 : 14;
+
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={accessibilityLabel}
+      disabled={isDisabled}
+      onPress={onPress}
+      style={[
+        styles.buttonBase,
+        size === "sm" ? styles.buttonSm : styles.buttonMd,
+        fullWidth ? styles.alignStretch : null,
+        {
+          backgroundColor,
+          borderWidth: isFilled ? 0 : 1,
+          borderColor: isFilled ? "transparent" : theme.colors.border,
+          opacity: isDisabled ? 0.55 : 1,
+        },
+        style,
+      ]}
+    >
+      {loading ? (
+        <ActivityIndicator size="small" color={fg} />
+      ) : icon ? (
+        <Icon name={icon} size={iconSize} color={fg} />
+      ) : null}
+      {label ? (
+        <Text
+          style={[
+            size === "sm" ? styles.buttonTextSm : styles.buttonTextMd,
+            { color: fg },
+          ]}
+        >
+          {label}
+        </Text>
+      ) : null}
+      {trailingIcon && !loading ? (
+        <Icon name={trailingIcon} size={iconSize} color={fg} />
+      ) : null}
+    </Pressable>
+  );
+}
+
+export interface TeamIconButtonProps {
+  icon: string;
+  onPress(): void;
+  theme: PluginTheme;
+  accessibilityLabel: string;
+  disabled?: boolean;
+  loading?: boolean;
+  color?: string;
+  size?: number;
+  surface?: "surface0" | "surface1" | "surface2";
+  style?: StyleProp<ViewStyle>;
+}
+
+export function TeamIconButton({
+  icon,
+  onPress,
+  theme,
+  accessibilityLabel,
+  disabled = false,
+  loading = false,
+  color,
+  size = 14,
+  surface = "surface1",
+  style,
+}: TeamIconButtonProps) {
+  const isDisabled = disabled || loading;
+  const iconColor = color ?? theme.colors.foregroundMuted;
+
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={accessibilityLabel}
+      disabled={isDisabled}
+      onPress={onPress}
+      style={[
+        styles.iconButton,
+        {
+          backgroundColor: theme.colors[surface],
+          borderColor: theme.colors.border,
+          opacity: isDisabled ? 0.55 : 1,
+        },
+        style,
+      ]}
+    >
+      {loading ? (
+        <ActivityIndicator size="small" color={iconColor} />
+      ) : (
+        <Icon name={icon} size={size} color={iconColor} />
+      )}
+    </Pressable>
+  );
+}
+
+export interface TeamEmptyCardProps {
+  theme: PluginTheme;
+  title: string;
+  hint?: string;
+  icon?: string;
+  iconCircle?: boolean;
+  actionLabel?: string;
+  actionIcon?: string;
+  actionVariant?: "primary" | "secondary";
+  onAction?(): void;
+  compact?: boolean;
+}
+
+export function TeamEmptyCard({
+  theme,
+  title,
+  hint,
+  icon,
+  iconCircle = false,
+  actionLabel,
+  actionIcon,
+  actionVariant = "secondary",
+  onAction,
+  compact = false,
+}: TeamEmptyCardProps) {
+  return (
+    <View
+      style={[
+        compact ? styles.emptyCardCompact : styles.emptyCard,
+        {
+          backgroundColor: theme.colors.surface1,
+          borderColor: theme.colors.border,
+        },
+      ]}
+    >
+      {icon ? (
+        iconCircle ? (
+          <View
+            style={[
+              styles.emptyIconCircle,
+              { backgroundColor: theme.colors.surface2 },
+            ]}
+          >
+            <Icon name={icon} size={22} color={theme.colors.accent} />
+          </View>
+        ) : (
+          <Icon
+            name={icon}
+            size={compact ? 20 : 24}
+            color={theme.colors.foregroundMuted}
+          />
+        )
+      ) : null}
+      <Text
+        style={[
+          compact ? styles.emptyTitleCompact : styles.emptyTitle,
+          { color: theme.colors.foreground },
+        ]}
+      >
+        {title}
+      </Text>
+      {hint ? (
+        <Text
+          style={[
+            compact ? styles.emptyHintCompact : styles.emptyHint,
+            { color: theme.colors.foregroundMuted },
+          ]}
+        >
+          {hint}
+        </Text>
+      ) : null}
+      {actionLabel && onAction ? (
+        <TeamButton
+          theme={theme}
+          label={actionLabel}
+          icon={actionIcon}
+          variant={actionVariant}
+          size={compact ? "sm" : "md"}
+          onPress={onAction}
+        />
+      ) : null}
+    </View>
+  );
+}
+
+export interface SegmentedTabItem<T extends string> {
+  id: T;
+  label: string;
+  icon?: string;
+}
+
+export interface SegmentedTabsProps<T extends string> {
+  tabs: readonly SegmentedTabItem<T>[];
+  activeId: T;
+  onSelect(id: T): void;
+  theme: PluginTheme;
+  compact: boolean;
+}
+
+export function SegmentedTabs<T extends string>({
+  tabs,
+  activeId,
+  onSelect,
+  theme,
+  compact,
+}: SegmentedTabsProps<T>) {
+  return (
+    <View
+      style={[
+        styles.segmentedControl,
+        compact ? styles.alignStretch : styles.alignStart,
+        {
+          backgroundColor: theme.colors.surface1,
+          borderColor: theme.colors.border,
+        },
+      ]}
+    >
+      {tabs.map((tab) => {
+        const selected = activeId === tab.id;
+        const color = selected
+          ? theme.colors.foreground
+          : theme.colors.foregroundMuted;
+        return (
+          <Pressable
+            key={tab.id}
+            accessibilityRole="button"
+            accessibilityState={{ selected }}
+            onPress={() => onSelect(tab.id)}
+            style={[
+              styles.segmentTab,
+              compact ? styles.flexOne : null,
+              {
+                backgroundColor: selected
+                  ? theme.colors.surface2
+                  : "transparent",
+              },
+            ]}
+          >
+            {tab.icon ? <Icon name={tab.icon} size={14} color={color} /> : null}
+            <Text
+              numberOfLines={1}
+              style={[
+                styles.segmentTabLabel,
+                selected ? styles.fontSemiBold : styles.fontMedium,
+                { color },
+              ]}
+            >
+              {tab.label}
+            </Text>
+          </Pressable>
+        );
+      })}
+    </View>
+  );
+}
+
+export interface SearchToolbarProps {
+  value: string;
+  onChangeText(text: string): void;
+  placeholder: string;
+  theme: PluginTheme;
+  onRefresh?(): void;
+  refreshing?: boolean;
+  refreshLabel?: string;
+}
+
+export function SearchToolbar({
+  value,
+  onChangeText,
+  placeholder,
+  theme,
+  onRefresh,
+  refreshing = false,
+  refreshLabel = "Refresh",
+}: SearchToolbarProps) {
+  return (
+    <View style={styles.searchToolbar}>
+      <TextInput
+        value={value}
+        onChangeText={onChangeText}
+        placeholder={placeholder}
+        placeholderTextColor={theme.colors.foregroundMuted}
+        style={[
+          styles.searchInput,
+          {
+            backgroundColor: theme.colors.surface1,
+            borderColor: theme.colors.border,
+            color: theme.colors.foreground,
+          },
+        ]}
+      />
+      {onRefresh ? (
+        <TeamIconButton
+          icon="RefreshCw"
+          onPress={onRefresh}
+          theme={theme}
+          loading={refreshing}
+          disabled={refreshing}
+          accessibilityLabel={refreshLabel}
+          size={15}
+        />
+      ) : null}
+    </View>
+  );
+}
+
+export interface SplitPaneLayoutProps {
+  compact: boolean;
+  sidebar: ReactNode;
+  detail: ReactNode;
+  sidebarWidth?: number;
+}
+
+export function SplitPaneLayout({
+  compact,
+  sidebar,
+  detail,
+  sidebarWidth = 260,
+}: SplitPaneLayoutProps) {
+  return (
+    <View
+      style={[
+        styles.splitRoot,
+        compact ? styles.splitCompact : styles.splitWide,
+      ]}
+    >
+      <View
+        style={
+          compact
+            ? styles.splitSidebarCompact
+            : [styles.splitSidebarWide, { width: sidebarWidth }]
+        }
+      >
+        {sidebar}
+      </View>
+      <View style={styles.splitDetail}>{detail}</View>
+    </View>
+  );
+}
+
+export interface PillBadgeProps {
+  theme: PluginTheme;
+  label: string;
+  icon?: string;
+  iconColor?: string;
+  textColor?: string;
+  backgroundColor?: string;
+  borderColor?: string;
+  truncate?: boolean;
+}
+
+export function PillBadge({
+  theme,
+  label,
+  icon,
+  iconColor,
+  textColor,
+  backgroundColor,
+  borderColor,
+  truncate = false,
+}: PillBadgeProps) {
+  const fg = textColor ?? theme.colors.foregroundMuted;
+  return (
+    <View
+      style={[
+        styles.pillBadge,
+        {
+          backgroundColor: backgroundColor ?? theme.colors.surface2,
+          borderColor: borderColor ?? "transparent",
+          borderWidth: borderColor ? 1 : 0,
+        },
+      ]}
+    >
+      {icon ? <Icon name={icon} size={11} color={iconColor ?? fg} /> : null}
+      <Text
+        numberOfLines={truncate ? 1 : undefined}
+        style={[
+          styles.pillBadgeText,
+          truncate ? styles.pillBadgeTruncate : null,
+          { color: fg },
+        ]}
+      >
+        {label}
+      </Text>
+    </View>
+  );
+}
+
+export interface ActiveInstancesListProps {
+  instances: readonly ActiveEngineerInstance[];
+  theme: PluginTheme;
+  t: TeamTranslator;
+  onFocus(agentId: string): void;
+  engineerName?: string;
+  currentAgentId?: string | null;
+  layout?: "list" | "pills";
+  showStatus?: boolean;
+  showHeader?: boolean;
+}
+
+export function ActiveInstancesList({
+  instances,
+  theme,
+  t,
+  onFocus,
+  engineerName = "",
+  currentAgentId = null,
+  layout = "list",
+  showStatus = true,
+  showHeader = false,
+}: ActiveInstancesListProps) {
+  const titleCounts = new Map<string, number>();
+  for (const inst of instances) {
+    const title = inst.title?.trim();
+    if (title) {
+      titleCounts.set(title, (titleCounts.get(title) ?? 0) + 1);
+    }
+  }
+
+  function resolveLabel(inst: ActiveEngineerInstance, idx: number): string {
+    const title = inst.title?.trim();
+    if (!title) {
+      return engineerName ? `${engineerName} #${idx + 1}` : `#${idx + 1}`;
+    }
+    return (titleCounts.get(title) ?? 0) > 1 ? `${title} #${idx + 1}` : title;
+  }
+
+  if (layout === "pills") {
+    return (
+      <View style={styles.activeTabsSection}>
+        {showHeader ? (
+          <Text
+            style={[
+              styles.activeTabsLabel,
+              { color: theme.colors.foregroundMuted },
+            ]}
+          >
+            {t("workspacePanel.activeTabsCount", { count: instances.length })}
+          </Text>
+        ) : null}
+        <View style={styles.activePillsWrap}>
+          {instances.map((inst, idx) => {
+            const label = resolveLabel(inst, idx);
+            return (
+              <Pressable
+                key={inst.agentId}
+                accessibilityRole="button"
+                accessibilityLabel={t("composerPill.switchTo", { name: label })}
+                onPress={() => onFocus(inst.agentId)}
+                style={[
+                  styles.activeTabPill,
+                  {
+                    backgroundColor: theme.colors.surface0,
+                    borderColor: theme.colors.border,
+                  },
+                ]}
+              >
+                <StatusDot
+                  theme={theme}
+                  size={6}
+                  tone={inst.status === "running" ? "running" : "active"}
+                />
+                <Text
+                  numberOfLines={1}
+                  style={[
+                    styles.activeTabTitle,
+                    { color: theme.colors.foreground },
+                  ]}
+                >
+                  {label}
+                </Text>
+                <Icon
+                  name="ChevronRight"
+                  size={11}
+                  color={theme.colors.foregroundMuted}
+                />
+              </Pressable>
+            );
+          })}
+        </View>
+      </View>
+    );
+  }
+
+  return (
+    <View style={[styles.instancesList, { borderTopColor: theme.colors.border }]}>
+      {instances.map((inst, idx) => {
+        const isCurrent =
+          currentAgentId !== null && inst.agentId === currentAgentId;
+        const label = resolveLabel(inst, idx);
+        return (
+          <Pressable
+            key={inst.agentId}
+            accessibilityRole="button"
+            accessibilityLabel={t("composerPill.switchTo", { name: label })}
+            accessibilityState={{ selected: isCurrent }}
+            onPress={() => onFocus(inst.agentId)}
+            style={[
+              styles.instanceRow,
+              {
+                backgroundColor: isCurrent
+                  ? theme.colors.surface0
+                  : "transparent",
+                borderColor: isCurrent
+                  ? theme.colors.accent
+                  : theme.colors.border,
+              },
+            ]}
+          >
+            <StatusDot
+              theme={theme}
+              size={6}
+              tone={inst.status === "running" ? "running" : "active"}
+            />
+            <Text
+              numberOfLines={1}
+              style={[styles.instanceLabel, { color: theme.colors.foreground }]}
+            >
+              {label}
+            </Text>
+            {showStatus ? (
+              <Text
+                style={[
+                  styles.instanceStatus,
+                  { color: theme.colors.foregroundMuted },
+                ]}
+              >
+                {formatActiveInstanceStatus(inst.status, isCurrent, t)}
+              </Text>
+            ) : null}
+            <Icon
+              name="ChevronRight"
+              size={11}
+              color={theme.colors.foregroundMuted}
+            />
+          </Pressable>
+        );
+      })}
+    </View>
+  );
+}
+
 export interface TeamLoadingBoxProps {
   theme: PluginTheme;
   label: string;
@@ -182,10 +765,28 @@ export function TeamErrorBanner({
       : tone === "muted"
         ? theme.colors.foregroundMuted
         : theme.colors.statusDanger;
-  const borderColor =
-    tone === "muted" ? theme.colors.border : accentColor;
+  const borderColor = tone === "muted" ? theme.colors.border : accentColor;
   const iconName =
-    icon ?? (tone === "warning" ? "AlertTriangle" : tone === "muted" ? "Info" : "AlertCircle");
+    icon ??
+    (tone === "warning"
+      ? "AlertTriangle"
+      : tone === "muted"
+        ? "Info"
+        : "AlertCircle");
+
+  const actionButton =
+    actionLabel && onAction ? (
+      <TeamButton
+        theme={theme}
+        label={actionLabel}
+        icon={actionIcon}
+        variant="secondary"
+        size="sm"
+        disabled={actionDisabled}
+        onPress={onAction}
+        style={title ? styles.alignStart : styles.bannerActionCompact}
+      />
+    ) : null;
 
   return (
     <View
@@ -202,62 +803,25 @@ export function TeamErrorBanner({
         <Text
           style={[
             title ? styles.bannerTitle : styles.bannerBody,
-            { color: title ? theme.colors.foreground : tone === "danger" ? accentColor : theme.colors.foreground },
+            {
+              color: title
+                ? theme.colors.foreground
+                : tone === "danger"
+                  ? accentColor
+                  : theme.colors.foreground,
+            },
           ]}
         >
           {title ?? message}
         </Text>
-        {actionLabel && onAction && !title ? (
-          <Pressable
-            accessibilityRole="button"
-            disabled={actionDisabled}
-            onPress={onAction}
-            style={[
-              styles.bannerActionButton,
-              {
-                backgroundColor: theme.colors.surface2,
-                borderColor: theme.colors.border,
-                opacity: actionDisabled ? 0.5 : 1,
-              },
-            ]}
-          >
-            {actionIcon ? (
-              <Icon name={actionIcon} size={12} color={theme.colors.foreground} />
-            ) : null}
-            <Text style={[styles.bannerActionText, { color: theme.colors.foreground }]}>
-              {actionLabel}
-            </Text>
-          </Pressable>
-        ) : null}
+        {!title ? actionButton : null}
       </View>
       {title ? (
         <Text style={[styles.bannerBody, { color: theme.colors.foregroundMuted }]}>
           {message}
         </Text>
       ) : null}
-      {actionLabel && onAction && title ? (
-        <Pressable
-          accessibilityRole="button"
-          disabled={actionDisabled}
-          onPress={onAction}
-          style={[
-            styles.bannerActionButton,
-            styles.bannerActionSelfStart,
-            {
-              backgroundColor: theme.colors.surface2,
-              borderColor: theme.colors.border,
-              opacity: actionDisabled ? 0.5 : 1,
-            },
-          ]}
-        >
-          {actionIcon ? (
-            <Icon name={actionIcon} size={12} color={theme.colors.foreground} />
-          ) : null}
-          <Text style={[styles.bannerActionText, { color: theme.colors.foreground }]}>
-            {actionLabel}
-          </Text>
-        </Pressable>
-      ) : null}
+      {title ? actionButton : null}
     </View>
   );
 }
@@ -274,17 +838,13 @@ export function GuildTagBadge({
   mutedText = false,
 }: GuildTagBadgeProps) {
   return (
-    <View style={[styles.guildTagBadge, { backgroundColor: theme.colors.surface2 }]}>
-      <Icon name="Tag" size={10} color={theme.colors.foregroundMuted} />
-      <Text
-        style={[
-          styles.guildTagText,
-          { color: mutedText ? theme.colors.foregroundMuted : theme.colors.foreground },
-        ]}
-      >
-        {label}
-      </Text>
-    </View>
+    <PillBadge
+      theme={theme}
+      label={label}
+      icon="Tag"
+      iconColor={theme.colors.foregroundMuted}
+      textColor={mutedText ? theme.colors.foregroundMuted : theme.colors.foreground}
+    />
   );
 }
 
@@ -495,33 +1055,16 @@ export function QuickMessageBar({
           },
         ]}
       />
-      <Pressable
-        accessibilityRole="button"
+      <TeamButton
+        theme={theme}
+        label={buttonLabel}
+        icon="Send"
+        variant="primary"
+        loading={busy}
         disabled={isDisabled}
         onPress={() => void handlePress()}
-        style={[
-          styles.quickMessageButton,
-          alignEndOnWide && !compact ? styles.alignEnd : styles.alignStretch,
-          {
-            backgroundColor: theme.colors.accent,
-            opacity: isDisabled ? 0.6 : 1,
-          },
-        ]}
-      >
-        {busy ? (
-          <ActivityIndicator size="small" color={theme.colors.accentForeground} />
-        ) : (
-          <Icon name="Send" size={14} color={theme.colors.accentForeground} />
-        )}
-        <Text
-          style={[
-            styles.quickMessageButtonText,
-            { color: theme.colors.accentForeground },
-          ]}
-        >
-          {buttonLabel}
-        </Text>
-      </Pressable>
+        style={alignEndOnWide && !compact ? styles.alignEnd : styles.alignStretch}
+      />
     </View>
   );
 }
@@ -625,6 +1168,212 @@ const styles = StyleSheet.create({
   statusDot: {
     flexShrink: 0,
   },
+  flexOne: {
+    flex: 1,
+  },
+  alignStart: {
+    alignSelf: "flex-start",
+  },
+  alignEnd: {
+    alignSelf: "flex-end",
+  },
+  alignStretch: {
+    alignSelf: "stretch",
+  },
+  fontMedium: {
+    fontWeight: "500",
+  },
+  fontSemiBold: {
+    fontWeight: "600",
+  },
+  buttonBase: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 6,
+  },
+  buttonSm: {
+    borderRadius: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+  },
+  buttonMd: {
+    borderRadius: 8,
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+  },
+  buttonTextSm: {
+    fontSize: 12,
+    fontWeight: "600",
+  },
+  buttonTextMd: {
+    fontSize: 13,
+    fontWeight: "600",
+  },
+  iconButton: {
+    borderWidth: 1,
+    borderRadius: 8,
+    padding: 8,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  emptyCard: {
+    borderWidth: 1,
+    borderRadius: 12,
+    padding: 24,
+    alignItems: "center",
+    gap: 10,
+  },
+  emptyCardCompact: {
+    borderWidth: 1,
+    borderRadius: 8,
+    padding: 14,
+    alignItems: "center",
+    gap: 8,
+  },
+  emptyIconCircle: {
+    width: 48,
+    height: 48,
+    borderRadius: 24,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  emptyTitle: {
+    fontSize: 15,
+    fontWeight: "600",
+    textAlign: "center",
+  },
+  emptyTitleCompact: {
+    fontSize: 13,
+    fontWeight: "600",
+    textAlign: "center",
+  },
+  emptyHint: {
+    fontSize: 13,
+    textAlign: "center",
+    maxWidth: 360,
+  },
+  emptyHintCompact: {
+    fontSize: 12,
+    textAlign: "center",
+  },
+  segmentedControl: {
+    flexDirection: "row",
+    borderWidth: 1,
+    borderRadius: 10,
+    padding: 3,
+    gap: 4,
+  },
+  segmentTab: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 6,
+    borderRadius: 7,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+  },
+  segmentTabLabel: {
+    fontSize: 13,
+  },
+  searchToolbar: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+  },
+  searchInput: {
+    flex: 1,
+    borderWidth: 1,
+    borderRadius: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    fontSize: 13,
+  },
+  splitRoot: {
+    gap: 14,
+  },
+  splitCompact: {
+    flexDirection: "column",
+  },
+  splitWide: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+  },
+  splitSidebarCompact: {
+    gap: 8,
+  },
+  splitSidebarWide: {
+    flexShrink: 0,
+    gap: 8,
+  },
+  splitDetail: {
+    flex: 1,
+    minWidth: 0,
+    gap: 10,
+  },
+  pillBadge: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    borderRadius: 999,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+  },
+  pillBadgeText: {
+    fontSize: 11,
+    fontWeight: "500",
+  },
+  pillBadgeTruncate: {
+    maxWidth: 160,
+  },
+  activeTabsSection: {
+    gap: 6,
+  },
+  activeTabsLabel: {
+    fontSize: 11,
+    fontWeight: "500",
+  },
+  activePillsWrap: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: 6,
+  },
+  activeTabPill: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    borderWidth: 1,
+    borderRadius: 6,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    maxWidth: 220,
+  },
+  activeTabTitle: {
+    fontSize: 12,
+    flexShrink: 1,
+  },
+  instancesList: {
+    borderTopWidth: 1,
+    paddingTop: 6,
+    gap: 4,
+  },
+  instanceRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    borderWidth: 1,
+    borderRadius: 6,
+    paddingHorizontal: 8,
+    paddingVertical: 5,
+  },
+  instanceLabel: {
+    flex: 1,
+    fontSize: 12,
+    fontWeight: "500",
+  },
+  instanceStatus: {
+    fontSize: 11,
+  },
   loadingCentered: {
     paddingVertical: 20,
     alignItems: "center",
@@ -660,34 +1409,9 @@ const styles = StyleSheet.create({
     fontSize: 12,
     lineHeight: 17,
   },
-  bannerActionButton: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 5,
-    borderWidth: 1,
-    borderRadius: 6,
+  bannerActionCompact: {
     paddingHorizontal: 8,
     paddingVertical: 4,
-  },
-  bannerActionSelfStart: {
-    alignSelf: "flex-start",
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-  },
-  bannerActionText: {
-    fontSize: 12,
-    fontWeight: "500",
-  },
-  guildTagBadge: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 4,
-    borderRadius: 999,
-    paddingHorizontal: 8,
-    paddingVertical: 2,
-  },
-  guildTagText: {
-    fontSize: 11,
   },
   guildChip: {
     flexDirection: "row",
@@ -752,25 +1476,6 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
     fontSize: 13,
     textAlignVertical: "top",
-  },
-  quickMessageButton: {
-    borderRadius: 8,
-    paddingVertical: 9,
-    paddingHorizontal: 14,
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: 6,
-  },
-  quickMessageButtonText: {
-    fontSize: 13,
-    fontWeight: "600",
-  },
-  alignEnd: {
-    alignSelf: "flex-end",
-  },
-  alignStretch: {
-    alignSelf: "stretch",
   },
   disclosureHeader: {
     flexDirection: "row",

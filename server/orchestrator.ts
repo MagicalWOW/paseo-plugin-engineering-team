@@ -1,19 +1,10 @@
 import * as path from "node:path";
 import type { PluginHandlerContext, PluginHookAgent } from "@getpaseo/plugin/server";
-
-type PaseoApi = PluginHandlerContext["paseo"];
-type JsonValue = PluginHookAgent["metadata"][string];
-type PaseoWorkspace = Awaited<ReturnType<PaseoApi["workspaces"]["list"]>>["entries"][number];
-type PaseoAgent = Awaited<ReturnType<PaseoApi["agents"]["list"]>>["entries"][number]["agent"];
-type PaseoAgentConfig = Parameters<
-  ReturnType<PaseoApi["workspaces"]["ref"]>["agents"]["create"]
->[0]["config"];
 import {
   ENGINEER_GUILDS_LABEL_KEY,
   ENGINEER_LABEL_KEY,
   ENGINEER_METADATA_KEY,
   ENGINEER_NAME_LABEL_KEY,
-  EngineerAgentMetadataSchema,
   engineerGuildSlugs,
   formatProviderModelSpec,
   slugify,
@@ -25,13 +16,17 @@ import {
   type RoutingDelivery,
   type WorkspaceEngineerEntry,
 } from "../shared/types";
+import { recordAgentContextFingerprint, resolveEngineerContext } from "./context-resolver";
 import {
-  recordAgentContextFingerprint,
-  resolveEngineerContext,
-} from "./context-resolver";
-import { isDreamAgent } from "./knowledge";
+  extractAgentEngineerMetadata,
+  extractAgentEngineerSlug,
+  isDreamAgent,
+  mergeProfileOptions,
+  resolveAgentProfile,
+} from "./knowledge";
 import {
   canonicalizeExistingPath,
+  findWorkspaceById,
   listAllWorkspaces,
   resolveBoundTarget,
   resolveBoundWorkspace,
@@ -43,6 +38,16 @@ import {
 } from "./prompts";
 import { listEngineers, readProjectTeam } from "./storage";
 
+type PaseoApi = PluginHandlerContext["paseo"];
+type JsonValue = PluginHookAgent["metadata"][string];
+type PaseoWorkspace = Awaited<ReturnType<PaseoApi["workspaces"]["list"]>>["entries"][number];
+type PaseoAgent = Awaited<ReturnType<PaseoApi["agents"]["list"]>>["entries"][number]["agent"];
+type PaseoAgentConfig = Parameters<
+  ReturnType<PaseoApi["workspaces"]["ref"]>["agents"]["create"]
+>[0]["config"];
+
+export { extractAgentEngineerMetadata, extractAgentEngineerSlug };
+
 const MAX_DELIVERED_INLINE_CONTEXT_AGENTS = 2000;
 const providerAppendPromptSupport = new Map<string, boolean>();
 const inFlightStartOnlyByKey = new Map<string, Promise<StartOrMessageEngineerResult>>();
@@ -53,9 +58,7 @@ export function markInlineContextDelivered(agentId: string): void {
   if (!agentId || deliveredInlineContextAgents.has(agentId)) return;
   if (deliveredInlineContextAgents.size >= MAX_DELIVERED_INLINE_CONTEXT_AGENTS) {
     const oldest = deliveredInlineContextAgents.values().next().value;
-    if (oldest !== undefined) {
-      deliveredInlineContextAgents.delete(oldest);
-    }
+    if (oldest !== undefined) deliveredInlineContextAgents.delete(oldest);
   }
   deliveredInlineContextAgents.add(agentId);
 }
@@ -73,9 +76,7 @@ export function clearAllPendingInlineContextState(): void {
 
 export function recordProviderAppendPromptSupport(provider: string, supported: boolean): void {
   const normalized = provider.trim().toLowerCase();
-  if (normalized) {
-    providerAppendPromptSupport.set(normalized, supported);
-  }
+  if (normalized) providerAppendPromptSupport.set(normalized, supported);
 }
 
 export interface WorkspaceContextInfo {
@@ -113,59 +114,6 @@ export interface CrossWorkspaceEngineerInstance {
   instance: ActiveEngineerInstance;
 }
 
-export function extractAgentEngineerSlug(agent: {
-  labels?: Readonly<Record<string, string>> | null;
-  metadata?: Readonly<Record<string, JsonValue>> | null;
-}): string | null {
-  return extractAgentEngineerMetadata(agent)?.engineerSlug ?? null;
-}
-
-export function extractAgentEngineerMetadata(agent: {
-  labels?: Readonly<Record<string, string>> | null;
-  metadata?: Readonly<Record<string, JsonValue>> | null;
-}): {
-  engineerSlug: string;
-  engineerName?: string;
-  guilds: string[];
-  projectId?: string | null;
-  inlineContextInjected?: boolean;
-  pendingInlineContext?: boolean;
-  contextFingerprint?: string;
-} | null {
-  const rawMeta = agent.metadata?.[ENGINEER_METADATA_KEY];
-  const parsedMeta =
-    rawMeta && typeof rawMeta === "object" && !Array.isArray(rawMeta)
-      ? EngineerAgentMetadataSchema.safeParse(rawMeta)
-      : null;
-
-  const slug =
-    (parsedMeta?.success ? slugify(parsedMeta.data.engineerSlug) : "") ||
-    (agent.labels?.[ENGINEER_LABEL_KEY] ? slugify(agent.labels[ENGINEER_LABEL_KEY]) : "");
-
-  if (!slug) {
-    return null;
-  }
-
-  const labelGuilds = agent.labels?.[ENGINEER_GUILDS_LABEL_KEY]
-    ? agent.labels[ENGINEER_GUILDS_LABEL_KEY].split(",")
-        .map((part) => part.trim())
-        .filter(Boolean)
-    : [];
-
-  return {
-    engineerSlug: slug,
-    engineerName:
-      (parsedMeta?.success ? parsedMeta.data.engineerName : undefined) ??
-      agent.labels?.[ENGINEER_NAME_LABEL_KEY] ??
-      undefined,
-    guilds: (parsedMeta?.success ? parsedMeta.data.guilds : undefined) ?? labelGuilds,
-    projectId: parsedMeta?.success ? parsedMeta.data.projectId : undefined,
-    inlineContextInjected: parsedMeta?.success ? parsedMeta.data.inlineContextInjected : undefined,
-    pendingInlineContext: parsedMeta?.success ? parsedMeta.data.pendingInlineContext : undefined,
-    contextFingerprint: parsedMeta?.success ? parsedMeta.data.contextFingerprint : undefined,
-  };
-}
-
 function isPathInside(childPath: string, parentPath: string): boolean {
   const resolvedChild = path.resolve(childPath);
   const resolvedParent = path.resolve(parentPath);
@@ -179,48 +127,27 @@ export async function resolveWorkspaceContext(
   workspaceId: string,
   fallbackCwd?: string | null,
 ): Promise<WorkspaceContextInfo> {
-  let workspace: PaseoWorkspace | null = null;
-  try {
-    workspace = await paseo.workspaces.ref(workspaceId).refresh();
-  } catch {
-    workspace = null;
-  }
+  const workspace = await findWorkspaceById(paseo, workspaceId);
 
-  if (!workspace) {
-    try {
-      const listed = await listAllWorkspaces(paseo);
-      workspace = listed.find((entry) => entry.id === workspaceId) ?? null;
-    } catch {
-      workspace = null;
-    }
-  }
-
-  const workspaceDirectory: string | null = workspace?.workspaceDirectory ?? null;
-  let cwd: string | null =
-    workspaceDirectory ?? workspace?.projectRootPath ?? fallbackCwd ?? null;
-  let projectId: string | null = workspace?.projectId ?? null;
-  let projectName: string | null = workspace
+  const workspaceDirectory = workspace?.workspaceDirectory ?? null;
+  let cwd = workspaceDirectory ?? workspace?.projectRootPath ?? fallbackCwd ?? null;
+  let projectId = workspace?.projectId ?? null;
+  let projectName = workspace
     ? workspace.projectCustomName || workspace.projectDisplayName || null
     : null;
-  let projectRootPath: string | null = workspace?.projectRootPath ?? null;
-  const workspaceName: string | null = workspace ? workspace.title || workspace.name : null;
+  let projectRootPath = workspace?.projectRootPath ?? null;
+  const workspaceName = workspace ? workspace.title || workspace.name : null;
 
   if (!projectRootPath || !projectName || !projectId) {
     try {
-      const projectList = await paseo.projects.list();
-      const matchedById = projectId
-        ? projectList.projects.find((project) => project.projectId === projectId)
-        : undefined;
-      const matchedByCwd =
-        !matchedById && cwd
-          ? projectList.projects
-              .filter(
-                (project) =>
-                  Boolean(project.projectRootPath) && isPathInside(cwd!, project.projectRootPath),
-              )
+      const { projects } = await paseo.projects.list();
+      const matched =
+        (projectId ? projects.find((p) => p.projectId === projectId) : undefined) ??
+        (cwd
+          ? projects
+              .filter((p) => Boolean(p.projectRootPath) && isPathInside(cwd!, p.projectRootPath))
               .sort((a, b) => b.projectRootPath.length - a.projectRootPath.length)[0]
-          : undefined;
-      const matched = matchedById ?? matchedByCwd;
+          : undefined);
       if (matched) {
         projectId = projectId ?? matched.projectId;
         projectName = projectName ?? (matched.projectCustomName || matched.projectDisplayName);
@@ -248,7 +175,7 @@ async function listActiveAgents(paseo: PaseoApi, workspaceId?: string): Promise<
   const agents: PaseoAgent[] = [];
   let cursor: string | undefined;
 
-  for (let pageIndex = 0; pageIndex < 5; pageIndex++) {
+  for (let pageIndex = 0; pageIndex < 5; pageIndex += 1) {
     const result = await paseo.agents.list({
       scope: "active",
       includeBackground: false,
@@ -258,26 +185,16 @@ async function listActiveAgents(paseo: PaseoApi, workspaceId?: string): Promise<
         includeBackground: false,
         includeInternal: false,
       },
-      page: {
-        limit: 200,
-        ...(cursor ? { cursor } : {}),
-      },
+      page: { limit: 200, ...(cursor ? { cursor } : {}) },
     });
 
-    for (const entry of result.entries) {
-      const agent = entry.agent;
-      if (agent.archivedAt || agent.background || agent.internal || isDreamAgent(agent)) {
-        continue;
-      }
-      if (workspaceId && agent.workspaceId && agent.workspaceId !== workspaceId) {
-        continue;
-      }
+    for (const { agent } of result.entries) {
+      if (agent.archivedAt || agent.background || agent.internal || isDreamAgent(agent)) continue;
+      if (workspaceId && agent.workspaceId && agent.workspaceId !== workspaceId) continue;
       agents.push(agent);
     }
 
-    if (!result.pageInfo.hasMore || !result.pageInfo.nextCursor) {
-      break;
-    }
+    if (!result.pageInfo.hasMore || !result.pageInfo.nextCursor) break;
     cursor = result.pageInfo.nextCursor;
   }
 
@@ -293,11 +210,9 @@ const INSTANCE_STATUS_PRIORITY: Record<string, number> = {
 };
 
 function sortActiveInstances(instances: ActiveEngineerInstance[]): ActiveEngineerInstance[] {
-  return [...instances].sort((a, b) => {
-    const rankA = INSTANCE_STATUS_PRIORITY[a.status] ?? 99;
-    const rankB = INSTANCE_STATUS_PRIORITY[b.status] ?? 99;
-    return rankA - rankB;
-  });
+  return [...instances].sort(
+    (a, b) => (INSTANCE_STATUS_PRIORITY[a.status] ?? 99) - (INSTANCE_STATUS_PRIORITY[b.status] ?? 99),
+  );
 }
 
 function toActiveInstance(
@@ -320,31 +235,40 @@ export async function listWorkspaceTeam(
   paseo: PaseoApi,
   workspaceId: string,
   fallbackCwd?: string | null,
+  options?: { includeActiveAgents?: boolean },
 ): Promise<WorkspaceTeamSnapshot> {
+  const includeActiveAgents = options?.includeActiveAgents !== false;
   const [ctx, allEngineers, activeAgents] = await Promise.all([
     resolveWorkspaceContext(paseo, workspaceId, fallbackCwd),
     listEngineers(),
-    listActiveAgents(paseo, workspaceId).catch((error) => {
-      console.error(
-        `[paseo-engineers] Failed to list active agents for workspace "${workspaceId}":`,
-        error,
-      );
-      return [] as PaseoAgent[];
-    }),
+    includeActiveAgents
+      ? listActiveAgents(paseo, workspaceId).catch((error) => {
+          console.error(
+            `[paseo-engineers] Failed to list active agents for workspace "${workspaceId}":`,
+            error,
+          );
+          return [] as PaseoAgent[];
+        })
+      : Promise.resolve([] as PaseoAgent[]),
   ]);
 
-  const canonicalWorkspaceDir = ctx.workspaceDirectory
-    ? await canonicalizeExistingPath(ctx.workspaceDirectory).catch(() => null)
-    : null;
-  const canonicalCwd = !canonicalWorkspaceDir && ctx.cwd
-    ? await canonicalizeExistingPath(ctx.cwd).catch(() => null)
-    : null;
+  const [canonicalWorkspaceDir, canonicalRootRaw, canonicalCwdRaw] = await Promise.all([
+    ctx.workspaceDirectory
+      ? canonicalizeExistingPath(ctx.workspaceDirectory).catch(() => null)
+      : Promise.resolve(null),
+    ctx.projectRootPath
+      ? canonicalizeExistingPath(ctx.projectRootPath).catch(() => null)
+      : Promise.resolve(null),
+    !ctx.workspaceDirectory && ctx.cwd
+      ? canonicalizeExistingPath(ctx.cwd).catch(() => null)
+      : Promise.resolve(null),
+  ]);
+  const canonicalCwd =
+    canonicalWorkspaceDir ? null : (canonicalCwdRaw ?? (ctx.cwd ? await canonicalizeExistingPath(ctx.cwd).catch(() => null) : null));
   const canonicalProjectRoot = ctx.projectRootPath
-    ? ((await canonicalizeExistingPath(ctx.projectRootPath).catch(() => null)) ??
-      path.resolve(ctx.projectRootPath))
+    ? (canonicalRootRaw ?? path.resolve(ctx.projectRootPath))
     : null;
 
-  // Match resolveBoundWorkspace canonical checkout path rule (workspaceDirectory realpath > projectRootPath realpath).
   const primaryProjectPath =
     canonicalWorkspaceDir ?? canonicalCwd ?? canonicalProjectRoot ?? ctx.cwd ?? ctx.projectRootPath;
   const teamRead = primaryProjectPath
@@ -368,18 +292,15 @@ export async function listWorkspaceTeam(
     if (!assignment) continue;
     assigned.push({
       engineer,
-      projectInstructions: assignment.instructions ?? "",
       isDefault: assignment.default === true,
       activeInstances: sortActiveInstances(activeBySlug.get(engineer.slug) ?? []),
     });
   }
 
-  const guilds = aggregateAssignedGuilds(assigned);
-
   const resolvedProjectPath =
     canonicalWorkspaceDir ??
     canonicalProjectRoot ??
-    (teamRead && teamRead.exists ? path.dirname(path.dirname(teamRead.configPath)) : primaryProjectPath);
+    (teamRead?.exists ? path.dirname(path.dirname(teamRead.configPath)) : primaryProjectPath);
 
   return {
     workspaceId,
@@ -392,49 +313,46 @@ export async function listWorkspaceTeam(
     projectRootPath: canonicalProjectRoot ?? ctx.projectRootPath,
     assignments: teamRead && !teamRead.parseError ? teamRead.config.engineers : {},
     assigned,
-    guilds,
+    guilds: aggregateAssignedGuilds(assigned),
     allEngineers,
     activeAgents,
     ...(teamRead?.parseError ? { parseError: teamRead.parseError } : {}),
   };
 }
 
+function findByHandle<T>(
+  items: readonly T[],
+  handle: string,
+  getEngineerConfig: (item: T) => EngineerConfig,
+): T | null {
+  const targetSlug = slugify(handle.trim().replace(/^@+/, ""));
+  if (!targetSlug) return null;
+  return (
+    items.find((item) => getEngineerConfig(item).slug === targetSlug) ??
+    items.find((item) => slugify(getEngineerConfig(item).name) === targetSlug) ??
+    null
+  );
+}
+
 export function findEngineerByHandle(
   assigned: WorkspaceEngineerEntry[],
   handle: string,
 ): WorkspaceEngineerEntry | null {
-  const clean = handle.trim().replace(/^@+/, "");
-  const targetSlug = slugify(clean);
-  if (!targetSlug) return null;
-
-  return (
-    assigned.find((entry) => entry.engineer.slug === targetSlug) ??
-    assigned.find((entry) => slugify(entry.engineer.name) === targetSlug) ??
-    null
-  );
+  return findByHandle(assigned, handle, (entry) => entry.engineer);
 }
 
 export function findGlobalEngineerByHandle(
   engineers: EngineerConfig[],
   handle: string,
 ): EngineerConfig | null {
-  const clean = handle.trim().replace(/^@+/, "");
-  const targetSlug = slugify(clean);
-  if (!targetSlug) return null;
-
-  return (
-    engineers.find((engineer) => engineer.slug === targetSlug) ??
-    engineers.find((engineer) => slugify(engineer.name) === targetSlug) ??
-    null
-  );
+  return findByHandle(engineers, handle, (engineer) => engineer);
 }
 
 export function findGuildByHandle(
   assigned: WorkspaceEngineerEntry[],
   handle: string,
 ): { guildName: string; guildSlug: string; members: WorkspaceEngineerEntry[] } | null {
-  const clean = handle.trim().replace(/^@+/, "");
-  const targetSlug = slugify(clean);
+  const targetSlug = slugify(handle.trim().replace(/^@+/, ""));
   if (!targetSlug) return null;
 
   const members: WorkspaceEngineerEntry[] = [];
@@ -443,20 +361,12 @@ export function findGuildByHandle(
   for (const entry of assigned) {
     const matchingGuild = entry.engineer.guilds.find((g) => slugify(g) === targetSlug);
     if (matchingGuild) {
-      if (!guildName) guildName = matchingGuild;
+      guildName ??= matchingGuild;
       members.push(entry);
     }
   }
 
-  if (members.length === 0 || !guildName) {
-    return null;
-  }
-
-  return {
-    guildName,
-    guildSlug: targetSlug,
-    members,
-  };
+  return members.length > 0 && guildName ? { guildName, guildSlug: targetSlug, members } : null;
 }
 
 type ProviderSnapshotEntry = Awaited<
@@ -469,15 +379,9 @@ type CatalogModelLike = {
   isSelectable?: boolean;
 };
 
-function pickCatalogDefaultModelId(
-  models?: ReadonlyArray<CatalogModelLike> | null,
-): string | null {
-  if (!models || models.length === 0) return null;
-  const match = models.find(
-    (model) =>
-      model.isDefault === true &&
-      model.isSelectable !== false &&
-      Boolean(model.id?.trim()),
+function pickCatalogDefaultModelId(models?: ReadonlyArray<CatalogModelLike> | null): string | null {
+  const match = models?.find(
+    (model) => model.isDefault === true && model.isSelectable !== false && Boolean(model.id?.trim()),
   );
   return match ? match.id.trim() : null;
 }
@@ -489,29 +393,17 @@ export async function inferNeedsInlineContext(
   preloadedSnapshotEntry?: Pick<ProviderSnapshotEntry, "source"> | null,
 ): Promise<boolean> {
   const normalized = rawProvider.trim().toLowerCase();
-  if (!normalized) {
-    return false;
-  }
+  if (!normalized) return false;
 
   const observed = providerAppendPromptSupport.get(normalized);
-  if (typeof observed === "boolean") {
-    return !observed;
-  }
-
-  if (normalized.includes("antigravity") || normalized.includes("acp")) {
-    return true;
-  }
-
-  if (preloadedSnapshotEntry) {
-    return preloadedSnapshotEntry.source === "custom";
-  }
+  if (typeof observed === "boolean") return !observed;
+  if (normalized.includes("antigravity") || normalized.includes("acp")) return true;
+  if (preloadedSnapshotEntry) return preloadedSnapshotEntry.source === "custom";
 
   try {
     const snapshot = await paseo.providers.snapshot(cwd ? { cwd } : undefined);
     const entry = snapshot.entries.find((item) => item.provider.toLowerCase() === normalized);
-    if (entry?.source === "custom") {
-      return true;
-    }
+    if (entry?.source === "custom") return true;
   } catch {
     // Default to native appendSystemPrompt when snapshot cannot be read.
   }
@@ -549,24 +441,18 @@ async function resolveProviderModelSpec(
 
   const slashIdx = cleanProvider.indexOf("/");
   if (slashIdx > 0 && slashIdx < cleanProvider.length - 1) {
-    return {
-      providerSpec: cleanProvider,
-      providerId: cleanProvider.slice(0, slashIdx).trim(),
-    };
+    return { providerSpec: cleanProvider, providerId: cleanProvider.slice(0, slashIdx).trim() };
   }
 
   const providerId = extractProviderId(cleanProvider);
   const normalizedProvider = providerId.toLowerCase();
   const listOptions = cwd ? { cwd } : undefined;
-
   let snapshotEntry: ProviderSnapshotEntry | undefined;
   let diagnosticDetail: string | null = null;
 
   try {
     const snapshot = await paseo.providers.snapshot(listOptions);
-    snapshotEntry = snapshot.entries.find(
-      (entry) => entry.provider.toLowerCase() === normalizedProvider,
-    );
+    snapshotEntry = snapshot.entries.find((e) => e.provider.toLowerCase() === normalizedProvider);
     const defaultFromSnapshot = pickCatalogDefaultModelId(snapshotEntry?.models);
     if (defaultFromSnapshot) {
       return {
@@ -575,9 +461,7 @@ async function resolveProviderModelSpec(
         snapshotEntry,
       };
     }
-    if (snapshotEntry?.error?.trim()) {
-      diagnosticDetail = snapshotEntry.error.trim();
-    }
+    if (snapshotEntry?.error?.trim()) diagnosticDetail = snapshotEntry.error.trim();
   } catch (error) {
     diagnosticDetail = error instanceof Error ? error.message : String(error);
   }
@@ -593,13 +477,9 @@ async function resolveProviderModelSpec(
           snapshotEntry,
         };
       }
-      if (modelsResult?.error?.trim()) {
-        diagnosticDetail = modelsResult.error.trim();
-      }
+      if (modelsResult?.error?.trim()) diagnosticDetail = modelsResult.error.trim();
     } catch (error) {
-      if (!diagnosticDetail) {
-        diagnosticDetail = error instanceof Error ? error.message : String(error);
-      }
+      diagnosticDetail ??= error instanceof Error ? error.message : String(error);
     }
   }
 
@@ -630,37 +510,18 @@ export async function previewRoleContext(
   paseo: PaseoApi,
   input: PreviewRoleContextInput,
 ): Promise<PreviewRoleContextResult> {
-  const bound = await resolveBoundTarget(paseo, {
-    projectPath: input.projectPath,
-    workspaceId: input.workspaceId,
-  });
-
-  let assigned: WorkspaceEngineerEntry[];
-  let assignments: Record<string, ProjectEngineerAssignment>;
-  let projectName: string | null = bound.projectName;
-
-  if (bound.workspaceId) {
-    const team = await listWorkspaceTeam(paseo, bound.workspaceId, bound.projectPath);
-    assigned = team.assigned;
-    assignments = team.assignments;
-    projectName = team.projectName ?? projectName;
-  } else {
-    const [allEngineers, teamRead] = await Promise.all([
-      listEngineers(),
-      readProjectTeam(bound.projectPath, bound.projectRootPath),
-    ]);
-    assignments = !teamRead.parseError ? teamRead.config.engineers : {};
-    assigned = [];
-    for (const engineer of allEngineers) {
-      if (!Object.hasOwn(assignments, engineer.slug)) continue;
-      const assignment = assignments[engineer.slug];
-      if (!assignment) continue;
-      assigned.push({
-        engineer,
-        projectInstructions: assignment.instructions ?? "",
-        isDefault: assignment.default === true,
-        activeInstances: [],
-      });
+  const [bound, allEngineers] = await Promise.all([
+    resolveBoundTarget(paseo, { projectPath: input.projectPath, workspaceId: input.workspaceId }),
+    listEngineers(),
+  ]);
+  const teamRead = await readProjectTeam(bound.projectPath, bound.projectRootPath);
+  const assignments = !teamRead.parseError ? teamRead.config.engineers : {};
+  const assigned: WorkspaceEngineerEntry[] = [];
+  for (const engineer of allEngineers) {
+    if (!Object.hasOwn(assignments, engineer.slug)) continue;
+    const assignment = assignments[engineer.slug];
+    if (assignment) {
+      assigned.push({ engineer, isDefault: assignment.default === true, activeInstances: [] });
     }
   }
 
@@ -673,7 +534,7 @@ export async function previewRoleContext(
       assigned,
       assignment: null,
       projectPath: null,
-      projectName,
+      projectName: bound.projectName,
       isAssignedEngineer: false,
     });
     return {
@@ -687,52 +548,33 @@ export async function previewRoleContext(
 
   const engineer = assignedEntry.engineer;
   const effectiveMode = input.modelConfigMode ?? engineer.modelConfigMode;
-  let rawProvider = "";
+  let rawProvider = extractProviderId(input.provider);
 
-  if (effectiveMode === "profile") {
-    const explicitProvider = extractProviderId(input.provider);
-    if (explicitProvider) {
-      rawProvider = explicitProvider;
-    } else {
-      const effectiveProfileId = input.profileId?.trim() || engineer.agentProfileId.trim();
-      if (effectiveProfileId) {
-        try {
-          const { config: daemonConfig } = await paseo.config.get();
-          const profile = daemonConfig.agentProfiles?.find(
-            (item) => item.id === effectiveProfileId,
-          );
-          rawProvider = extractProviderId(profile?.provider);
-        } catch {
-          rawProvider = "";
-        }
-      }
-      if (!rawProvider) {
-        rawProvider = extractProviderId(engineer.provider);
-      }
+  if (!rawProvider && effectiveMode === "profile") {
+    const effectiveProfileId = input.profileId?.trim() || engineer.agentProfileId.trim();
+    if (effectiveProfileId) {
+      const profile = await resolveAgentProfile(paseo, effectiveProfileId).catch(() => null);
+      rawProvider = extractProviderId(profile?.provider);
     }
-  } else {
-    rawProvider = extractProviderId(input.provider) || extractProviderId(engineer.provider);
   }
+  if (!rawProvider) rawProvider = extractProviderId(engineer.provider);
 
-  const needsInlineContext = rawProvider
-    ? await inferNeedsInlineContext(paseo, rawProvider, bound.projectPath)
-    : false;
-
-  const resolvedContext = await resolveEngineerContext({
-    paseo,
-    engineer,
-    assigned,
-    assignment: assignments[engineer.slug] ?? { instructions: assignedEntry.projectInstructions },
-    projectPath: bound.projectPath,
-    projectName,
-    isAssignedEngineer: true,
-  });
-
-  const contextBlock = needsInlineContext ? resolvedContext.buildInlinePrompt() : "";
+  const [needsInlineContext, resolvedContext] = await Promise.all([
+    rawProvider ? inferNeedsInlineContext(paseo, rawProvider, bound.projectPath) : Promise.resolve(false),
+    resolveEngineerContext({
+      paseo,
+      engineer,
+      assigned,
+      assignment: assignments[engineer.slug] ?? {},
+      projectPath: bound.projectPath,
+      projectName: bound.projectName,
+      isAssignedEngineer: true,
+    }),
+  ]);
 
   return {
     needsInlineContext,
-    contextBlock,
+    contextBlock: needsInlineContext ? resolvedContext.buildInlinePrompt() : "",
     engineerSlug: engineer.slug,
     assigned: true,
     contextFingerprint: resolvedContext.contextFingerprint,
@@ -755,8 +597,7 @@ export async function resolveEngineerAgentConfig(
         `Engineer "${engineer.name}" (@${engineer.slug}) uses profile mode but has no Paseo agent profile selected.`,
       );
     }
-    const { config: daemonConfig } = await paseo.config.get();
-    const profile = daemonConfig.agentProfiles?.find((item) => item.id === profileId);
+    const profile = await resolveAgentProfile(paseo, profileId);
     if (!profile) {
       throw new Error(
         `Agent profile "${profileId}" configured for Engineer "${engineer.name}" (@${engineer.slug}) was not found in Paseo config.`,
@@ -778,26 +619,16 @@ export async function resolveEngineerAgentConfig(
       `Agent profile "${profile.name}" for Engineer "${engineer.name}" (@${engineer.slug})`,
     );
 
-    const mergedOptions: Record<string, unknown> = {
-      ...(profile.featureValues ?? {}),
-      ...(profile.options ?? {}),
-    };
-    const hasOptions = Object.keys(mergedOptions).length > 0;
-
+    const mergedOptions = mergeProfileOptions(profile);
     const config: PaseoAgentConfig = {
       provider: providerSpec,
       ...(profile.modeId ? { modeId: profile.modeId } : {}),
       ...(profile.thinkingOptionId ? { thinkingOptionId: profile.thinkingOptionId } : {}),
-      ...(hasOptions ? { options: mergedOptions } : {}),
+      ...(Object.keys(mergedOptions).length > 0 ? { options: mergedOptions } : {}),
       ...(profile.systemPrompt ? { systemPrompt: profile.systemPrompt } : {}),
     };
 
-    const needsInlineContext = await inferNeedsInlineContext(
-      paseo,
-      providerId,
-      cwd,
-      snapshotEntry,
-    );
+    const needsInlineContext = await inferNeedsInlineContext(paseo, providerId, cwd, snapshotEntry);
     return { config, rawProvider: providerId, needsInlineContext };
   }
 
@@ -816,22 +647,18 @@ export async function resolveEngineerAgentConfig(
     `Engineer "${engineer.name}" (@${engineer.slug})`,
   );
 
-  const hasOptions = Object.keys(engineer.providerOptions).length > 0;
   const config: PaseoAgentConfig = {
     provider: providerSpec,
     ...(engineer.modeId.trim() ? { modeId: engineer.modeId.trim() } : {}),
     ...(engineer.thinkingOptionId.trim()
       ? { thinkingOptionId: engineer.thinkingOptionId.trim() }
       : {}),
-    ...(hasOptions ? { options: { ...engineer.providerOptions } } : {}),
+    ...(Object.keys(engineer.providerOptions).length > 0
+      ? { options: { ...engineer.providerOptions } }
+      : {}),
   };
 
-  const needsInlineContext = await inferNeedsInlineContext(
-    paseo,
-    providerId,
-    cwd,
-    snapshotEntry,
-  );
+  const needsInlineContext = await inferNeedsInlineContext(paseo, providerId, cwd, snapshotEntry);
   return { config, rawProvider: providerId, needsInlineContext };
 }
 
@@ -845,11 +672,6 @@ export interface StartOrMessageEngineerInput {
   fromLabel?: string | null;
   fromWorkspaceName?: string | null;
   forceNew?: boolean;
-  /**
-   * When true, ensure an active Engineer tab exists without sending any message:
-   * reuse an existing active tab without sending a check-in prompt, or start a
-   * fresh idle tab without injecting a synthetic initial message.
-   */
   startOnly?: boolean;
   source?: "mention" | "slash" | "tool" | "ui";
   skipAgentId?: string | null;
@@ -905,12 +727,9 @@ async function startOrMessageEngineerInternal(
   }
 
   const globalEngineer = assignedEntry.engineer;
-  const projectInstructions = assignedEntry.projectInstructions;
-  const activeInstances: ActiveEngineerInstance[] = assignedEntry.activeInstances;
-
   const candidateInstances = input.skipAgentId
-    ? activeInstances.filter((inst) => inst.agentId !== input.skipAgentId)
-    : activeInstances;
+    ? assignedEntry.activeInstances.filter((inst) => inst.agentId !== input.skipAgentId)
+    : assignedEntry.activeInstances;
 
   const trimmedMessage = input.message?.trim() ?? "";
   const isStartOnly = input.startOnly === true && trimmedMessage.length === 0;
@@ -960,8 +779,6 @@ async function startOrMessageEngineerInternal(
     team.cwd,
   );
 
-  // Only resolve full context here for inline providers when we are actually sending an initial prompt.
-  // In startOnly mode without a user message, never fabricate a synthetic prompt.
   let inlineContextBlock: string | undefined;
   let inlineContextFingerprint: string | undefined;
   const shouldInjectInlineContext = needsInlineContext && !isStartOnly;
@@ -982,52 +799,44 @@ async function startOrMessageEngineerInternal(
       paseo,
       engineer: globalEngineer,
       assigned: team.assigned,
-      assignment: team.assignments[globalEngineer.slug] ?? { instructions: projectInstructions },
+      assignment: team.assignments[globalEngineer.slug] ?? {},
       projectPath: bound.projectPath,
       projectName: team.projectName,
       isAssignedEngineer: true,
     });
-
     inlineContextFingerprint = resolvedContext.contextFingerprint;
-    const initialBody =
+    inlineContextBlock = resolvedContext.buildInlinePrompt(
       formattedUserMessage ||
-      `You have joined this workspace as ${globalEngineer.name}. Acknowledge briefly and wait for instructions.`;
-    inlineContextBlock = resolvedContext.buildInlinePrompt(initialBody);
+        `You have joined this workspace as ${globalEngineer.name}. Acknowledge briefly and wait for instructions.`,
+    );
   }
-
-  const labels: Record<string, string> = {
-    [ENGINEER_LABEL_KEY]: globalEngineer.slug,
-    [ENGINEER_NAME_LABEL_KEY]: globalEngineer.name,
-    [ENGINEER_GUILDS_LABEL_KEY]: engineerGuildSlugs(globalEngineer).join(","),
-  };
-
-  // Persist pendingInlineContext on every silent startOnly create so agent.open.before
-  // (which can run before agents.create resolves) clears it for native appendSystemPrompt
-  // providers while non-append providers deliver role context on the first user turn.
-  const metadata: Record<string, JsonValue> = {
-    [ENGINEER_METADATA_KEY]: {
-      engineerSlug: globalEngineer.slug,
-      engineerName: globalEngineer.name,
-      guilds: globalEngineer.guilds,
-      projectId: team.projectId,
-      inlineContextInjected: shouldInjectInlineContext,
-      ...(isStartOnly ? { pendingInlineContext: true } : {}),
-      ...(shouldInjectInlineContext && inlineContextFingerprint
-        ? { contextFingerprint: inlineContextFingerprint }
-        : {}),
-    },
-  };
-
-  const prompt: string | undefined = shouldInjectInlineContext
-    ? inlineContextBlock
-    : formattedUserMessage || undefined;
 
   const created = await paseo.workspaces.ref(input.workspaceId).agents.create({
     config,
     title: globalEngineer.name,
-    ...(prompt !== undefined ? { prompt } : {}),
-    labels,
-    metadata,
+    ...(shouldInjectInlineContext
+      ? { prompt: inlineContextBlock }
+      : formattedUserMessage
+        ? { prompt: formattedUserMessage }
+        : {}),
+    labels: {
+      [ENGINEER_LABEL_KEY]: globalEngineer.slug,
+      [ENGINEER_NAME_LABEL_KEY]: globalEngineer.name,
+      [ENGINEER_GUILDS_LABEL_KEY]: engineerGuildSlugs(globalEngineer).join(","),
+    },
+    metadata: {
+      [ENGINEER_METADATA_KEY]: {
+        engineerSlug: globalEngineer.slug,
+        engineerName: globalEngineer.name,
+        guilds: globalEngineer.guilds,
+        projectId: team.projectId,
+        inlineContextInjected: shouldInjectInlineContext,
+        ...(isStartOnly ? { pendingInlineContext: true } : {}),
+        ...(shouldInjectInlineContext && inlineContextFingerprint
+          ? { contextFingerprint: inlineContextFingerprint }
+          : {}),
+      },
+    } satisfies Record<string, JsonValue>,
   });
 
   if (shouldInjectInlineContext && inlineContextFingerprint) {
@@ -1064,26 +873,17 @@ export async function startOrMessageEngineer(
   }
 
   const isDedupableStartOnly =
-    input.startOnly === true &&
-    !input.forceNew &&
-    (input.message?.trim() ?? "").length === 0;
-
+    input.startOnly === true && !input.forceNew && (input.message?.trim() ?? "").length === 0;
   if (!isDedupableStartOnly) {
     return startOrMessageEngineerInternal(paseo, input);
   }
 
   const normalizedHandle = slugify(input.engineerSlug.trim().replace(/^@+/, ""));
-  const dedupKey = normalizedHandle
-    ? `${input.workspaceId.trim()}::${normalizedHandle}`
-    : null;
-  if (!dedupKey) {
-    return startOrMessageEngineerInternal(paseo, input);
-  }
+  if (!normalizedHandle) return startOrMessageEngineerInternal(paseo, input);
 
+  const dedupKey = `${input.workspaceId.trim()}::${normalizedHandle}`;
   const existingPromise = inFlightStartOnlyByKey.get(dedupKey);
-  if (existingPromise) {
-    return existingPromise;
-  }
+  if (existingPromise) return existingPromise;
 
   const promise = startOrMessageEngineerInternal(paseo, input).finally(() => {
     if (inFlightStartOnlyByKey.get(dedupKey) === promise) {
@@ -1105,10 +905,10 @@ export async function deliverPendingInlineContextOnFirstTurn(
   agent: PluginHookAgent,
   turnId: string | null,
 ): Promise<boolean> {
-  if (agent.background || isDreamAgent(agent) || !agent.workspaceId) {
-    return false;
-  }
   if (
+    agent.background ||
+    isDreamAgent(agent) ||
+    !agent.workspaceId ||
     deliveredInlineContextAgents.has(agent.id) ||
     inFlightPendingInlineContextAgents.has(agent.id)
   ) {
@@ -1116,10 +916,7 @@ export async function deliverPendingInlineContextOnFirstTurn(
   }
 
   const engineerMeta = extractAgentEngineerMetadata({ metadata: agent.metadata });
-  if (!engineerMeta?.pendingInlineContext) {
-    return false;
-  }
-
+  if (!engineerMeta?.pendingInlineContext) return false;
   if (engineerMeta.inlineContextInjected) {
     markInlineContextDelivered(agent.id);
     return false;
@@ -1127,12 +924,8 @@ export async function deliverPendingInlineContextOnFirstTurn(
 
   inFlightPendingInlineContextAgents.add(agent.id);
   try {
-    // Re-check in case agent.open.before natively injected concurrently before we entered.
-    if (deliveredInlineContextAgents.has(agent.id)) {
-      return false;
-    }
+    if (deliveredInlineContextAgents.has(agent.id)) return false;
 
-    // If the user's first prompt already included an inline context block, don't duplicate it.
     if (turnId) {
       const timeline = await paseo.agents
         .ref(agent.id)
@@ -1141,11 +934,7 @@ export async function deliverPendingInlineContextOnFirstTurn(
       const userEntry = timeline?.entries.find(
         (entry) => entry.turnId === turnId && entry.item.type === "user_message",
       );
-      if (
-        userEntry &&
-        userEntry.item.type === "user_message" &&
-        userEntry.item.text.includes(INLINE_CONTEXT_PREFIX)
-      ) {
+      if (userEntry?.item.type === "user_message" && userEntry.item.text.includes(INLINE_CONTEXT_PREFIX)) {
         markInlineContextDelivered(agent.id);
         await paseo.agents
           .ref(agent.id)
@@ -1167,7 +956,9 @@ export async function deliverPendingInlineContextOnFirstTurn(
       }
     }
 
-    const team = await listWorkspaceTeam(paseo, agent.workspaceId, agent.cwd).catch(() => null);
+    const team = await listWorkspaceTeam(paseo, agent.workspaceId, agent.cwd, {
+      includeActiveAgents: false,
+    }).catch(() => null);
     if (!team) return false;
     const assignedEntry = team.assigned.find(
       ({ engineer }) => engineer.slug === engineerMeta.engineerSlug,
@@ -1181,7 +972,7 @@ export async function deliverPendingInlineContextOnFirstTurn(
       paseo,
       engineer,
       assigned: team.assigned,
-      assignment: team.assignments[engineer.slug],
+      assignment: team.assignments[engineer.slug] ?? {},
       projectPath: bound.projectPath,
       projectName: team.projectName ?? bound.projectName,
       isAssignedEngineer: true,
@@ -1192,23 +983,15 @@ export async function deliverPendingInlineContextOnFirstTurn(
       markInlineContextDelivered(agent.id);
       return false;
     }
+    if (deliveredInlineContextAgents.has(agent.id)) return false;
 
-    if (deliveredInlineContextAgents.has(agent.id)) {
-      return false;
-    }
-
-    await paseo.agents.ref(agent.id).send(contextBlock, {
-      activeTurnBehavior: "steer",
-    });
-
+    await paseo.agents.ref(agent.id).send(contextBlock, { activeTurnBehavior: "steer" });
     markInlineContextDelivered(agent.id);
 
     await Promise.all([
-      recordAgentContextFingerprint(
-        agent.id,
-        engineer.slug,
-        resolvedContext.contextFingerprint,
-      ).catch(() => {}),
+      recordAgentContextFingerprint(agent.id, engineer.slug, resolvedContext.contextFingerprint).catch(
+        () => {},
+      ),
       paseo.agents
         .ref(agent.id)
         .setMetadata({
@@ -1277,18 +1060,11 @@ export async function messageGuild(
     };
   }
 
-  const targets: Array<{
-    agentId: string;
-    engineerSlug: string;
-    engineerName: string;
-  }> = [];
+  const targets: Array<{ agentId: string; engineerSlug: string; engineerName: string }> = [];
   const seenAgentIds = new Set<string>(input.alreadyNotifiedAgentIds ?? []);
-  if (input.fromAgentId) {
-    seenAgentIds.add(input.fromAgentId);
-  }
+  if (input.fromAgentId) seenAgentIds.add(input.fromAgentId);
 
   const inactiveMembers: string[] = [];
-
   for (const member of found.members) {
     if (member.activeInstances.length === 0) {
       inactiveMembers.push(`@${member.engineer.slug}`);
@@ -1333,9 +1109,7 @@ export async function messageGuild(
     targets.map(async (target) => {
       await paseo.agents.ref(target.agentId).send(formattedText, {
         activeTurnBehavior: input.activeTurnBehavior ?? "steer",
-        ...(input.fromAgentId && input.source === "tool"
-          ? { sourceAgentId: input.fromAgentId }
-          : {}),
+        ...(input.fromAgentId && input.source === "tool" ? { sourceAgentId: input.fromAgentId } : {}),
       });
       return target;
     }),
@@ -1343,8 +1117,7 @@ export async function messageGuild(
 
   const deliveries: RoutingDelivery[] = [];
   const warnings: string[] = [];
-
-  for (let i = 0; i < settled.length; i++) {
+  for (let i = 0; i < settled.length; i += 1) {
     const result = settled[i]!;
     const target = targets[i]!;
     if (result.status === "fulfilled") {
@@ -1357,19 +1130,14 @@ export async function messageGuild(
         action: "messaged",
       });
     } else {
-      const reason =
-        result.reason instanceof Error ? result.reason.message : String(result.reason);
+      const reason = result.reason instanceof Error ? result.reason.message : String(result.reason);
       warnings.push(
         `Failed to notify ${target.engineerName} (@${target.engineerSlug}, ${target.agentId}): ${reason}`,
       );
     }
   }
 
-  return {
-    guild: found.guildName,
-    deliveries,
-    warnings,
-  };
+  return { guild: found.guildName, deliveries, warnings };
 }
 
 export interface DispatchTargetInput {
@@ -1409,21 +1177,20 @@ export async function dispatchTarget(
       source: input.source,
       team,
     });
-    const delivery: RoutingDelivery = {
-      targetType: "engineer",
-      targetHandle: `@${result.engineerSlug}`,
-      engineerSlug: result.engineerSlug,
-      engineerName: result.engineerName,
-      agentId: result.agentId,
-      action: result.action === "started" ? "started" : "messaged",
-    };
+    const action = result.action === "started" ? "started" : "messaged";
     return {
-      deliveries: [delivery],
+      deliveries: [
+        {
+          targetType: "engineer",
+          targetHandle: `@${result.engineerSlug}`,
+          engineerSlug: result.engineerSlug,
+          engineerName: result.engineerName,
+          agentId: result.agentId,
+          action,
+        },
+      ],
       warnings: [],
-      summary:
-        result.action === "started"
-          ? `Started ${result.engineerName} (@${result.engineerSlug})`
-          : `Messaged ${result.engineerName} (@${result.engineerSlug})`,
+      summary: `${action === "started" ? "Started" : "Messaged"} ${result.engineerName} (@${result.engineerSlug})`,
     };
   }
 
@@ -1432,11 +1199,7 @@ export async function dispatchTarget(
     const message = input.message?.trim() ?? "";
     if (!message) {
       const warning = `Provide a message when notifying guild @${guildMatch.guildSlug}.`;
-      return {
-        deliveries: [],
-        warnings: [warning],
-        summary: warning,
-      };
+      return { deliveries: [], warnings: [warning], summary: warning };
     }
     const result = await messageGuild(paseo, {
       workspaceId: input.workspaceId,
@@ -1452,17 +1215,14 @@ export async function dispatchTarget(
       result.deliveries.length > 0
         ? `Messaged ${result.deliveries.length} Engineer${result.deliveries.length === 1 ? "" : "s"} in @${guildMatch.guildSlug}: ${result.deliveries.map((d) => d.engineerName).join(", ")}`
         : (result.warnings[0] ?? `No active Engineers notified in @${guildMatch.guildSlug}.`);
-    return {
-      deliveries: result.deliveries,
-      warnings: result.warnings,
-      summary,
-    };
+    return { deliveries: result.deliveries, warnings: result.warnings, summary };
   }
 
   const projectLabel = team.projectName ? ` "${team.projectName}"` : "";
-  const assignedHandles = team.assigned.map((e) => `@${e.engineer.slug}`);
-  const guildHandles = team.guilds.map((g) => `@${g.slug}`);
-  const availableList = [...assignedHandles, ...guildHandles].join(", ");
+  const availableList = [
+    ...team.assigned.map((e) => `@${e.engineer.slug}`),
+    ...team.guilds.map((g) => `@${g.slug}`),
+  ].join(", ");
 
   const globalEngineer = findGlobalEngineerByHandle(team.allEngineers, cleanTarget);
   if (globalEngineer) {
@@ -1470,7 +1230,6 @@ export async function dispatchTarget(
       `Engineer "${globalEngineer.name}" (@${globalEngineer.slug}) is not assigned to project${projectLabel}. You may only work with Engineers assigned to this project: ${availableList || "none"}.`,
     );
   }
-
   throw new Error(
     `No assigned Engineer or guild matching "@${cleanTarget}" in project${projectLabel}.${availableList ? ` Assigned targets: ${availableList}.` : " No Engineers are assigned to this project."}`,
   );
@@ -1485,15 +1244,8 @@ export async function listAllWorkspacesActiveEngineers(
     listEngineers(),
   ]);
 
-  const workspaceNames = new Map<string, string>();
-  for (const ws of workspaces) {
-    workspaceNames.set(ws.id, ws.title || ws.name);
-  }
-
-  const engineersBySlug = new Map<string, EngineerConfig>();
-  for (const engineer of engineers) {
-    engineersBySlug.set(engineer.slug, engineer);
-  }
+  const workspaceNames = new Map(workspaces.map((ws) => [ws.id, ws.title || ws.name]));
+  const engineersBySlug = new Map(engineers.map((eng) => [eng.slug, eng]));
 
   const results: CrossWorkspaceEngineerInstance[] = [];
   for (const agent of agents) {

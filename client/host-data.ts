@@ -2,9 +2,12 @@ import type { SubscriptionEvent } from "@getpaseo/plugin";
 import {
   type PluginClientContext,
   type PluginSubscriptionHandle,
+  type PluginTabLocation,
+  type PluginWorkspaceLayout,
   usePaseo,
   useRpc,
 } from "@getpaseo/plugin/client";
+import type { ToastApi } from "@getpaseo/plugin/client/ui";
 import {
   type QueryClient,
   useMutation,
@@ -17,6 +20,7 @@ import {
   createElement,
   useContext,
   useEffect,
+  useState,
 } from "react";
 import {
   deleteEngineerRpc,
@@ -97,52 +101,49 @@ export interface TeamSyncHub {
   dispose(): void;
 }
 
-function invalidateQueriesForTeamEvent(
+const KNOWLEDGE_INVALIDATIONS = [
+  TEAM_KNOWLEDGE_ROOT,
+  TEAM_JOURNAL_ROOT,
+  TEAM_DRIFT_ROOT,
+  TEAM_ROLE_PREVIEW_ROOT,
+] as const;
+
+const TEAM_EVENT_INVALIDATIONS: Record<string, readonly (readonly unknown[])[]> = {
+  engineers: [
+    TEAM_QUERY_KEYS.engineers,
+    TEAM_QUERY_KEYS.workspaceTeams,
+    TEAM_KNOWLEDGE_ROOT,
+    TEAM_DRIFT_ROOT,
+    TEAM_ROLE_PREVIEW_ROOT,
+  ],
+  project: [
+    TEAM_QUERY_KEYS.projectTeams,
+    TEAM_QUERY_KEYS.projectSummaries,
+    TEAM_QUERY_KEYS.workspaceTeams,
+    TEAM_KNOWLEDGE_ROOT,
+    TEAM_DRIFT_ROOT,
+    TEAM_ROLE_PREVIEW_ROOT,
+  ],
+  knowledge: KNOWLEDGE_INVALIDATIONS,
+  dream: KNOWLEDGE_INVALIDATIONS,
+  settings: [TEAM_DREAM_SETTINGS_ROOT, TEAM_KNOWLEDGE_ROOT, TEAM_DRIFT_ROOT],
+};
+
+export function invalidateQueriesForTeamEvent(
   queryClient: QueryClient,
   event: TeamChangeEvent,
 ): void {
-  switch (event.reason) {
-    case "engineers":
-      void queryClient.invalidateQueries({ queryKey: TEAM_QUERY_KEYS.engineers });
-      void queryClient.invalidateQueries({ queryKey: TEAM_QUERY_KEYS.workspaceTeams });
-      void queryClient.invalidateQueries({ queryKey: TEAM_KNOWLEDGE_ROOT });
-      void queryClient.invalidateQueries({ queryKey: TEAM_DRIFT_ROOT });
-      void queryClient.invalidateQueries({ queryKey: TEAM_ROLE_PREVIEW_ROOT });
-      return;
-    case "project":
-      void queryClient.invalidateQueries({ queryKey: TEAM_QUERY_KEYS.projectTeams });
-      void queryClient.invalidateQueries({ queryKey: TEAM_QUERY_KEYS.projectSummaries });
-      void queryClient.invalidateQueries({ queryKey: TEAM_QUERY_KEYS.workspaceTeams });
-      void queryClient.invalidateQueries({ queryKey: TEAM_KNOWLEDGE_ROOT });
-      void queryClient.invalidateQueries({ queryKey: TEAM_DRIFT_ROOT });
-      void queryClient.invalidateQueries({ queryKey: TEAM_ROLE_PREVIEW_ROOT });
-      return;
-    case "agent_lifecycle":
-      if (event.workspaceId) {
-        void queryClient.invalidateQueries({
-          queryKey: TEAM_QUERY_KEYS.workspaceTeam(event.workspaceId),
-        });
-      } else {
-        void queryClient.invalidateQueries({ queryKey: TEAM_QUERY_KEYS.workspaceTeams });
-      }
-      void queryClient.invalidateQueries({ queryKey: TEAM_DRIFT_ROOT });
-      return;
-    case "knowledge":
-    case "dream":
-      void queryClient.invalidateQueries({ queryKey: TEAM_KNOWLEDGE_ROOT });
-      void queryClient.invalidateQueries({ queryKey: TEAM_JOURNAL_ROOT });
-      void queryClient.invalidateQueries({ queryKey: TEAM_DRIFT_ROOT });
-      void queryClient.invalidateQueries({ queryKey: TEAM_ROLE_PREVIEW_ROOT });
-      return;
-    case "settings":
-      void queryClient.invalidateQueries({ queryKey: TEAM_DREAM_SETTINGS_ROOT });
-      void queryClient.invalidateQueries({ queryKey: TEAM_KNOWLEDGE_ROOT });
-      void queryClient.invalidateQueries({ queryKey: TEAM_DRIFT_ROOT });
-      return;
-    case "sync":
-    default:
-      void queryClient.invalidateQueries({ queryKey: TEAM_DATA_ROOT });
-      return;
+  const keys =
+    event.reason === "agent_lifecycle"
+      ? [
+          event.workspaceId
+            ? TEAM_QUERY_KEYS.workspaceTeam(event.workspaceId)
+            : TEAM_QUERY_KEYS.workspaceTeams,
+          TEAM_DRIFT_ROOT,
+        ]
+      : (TEAM_EVENT_INVALIDATIONS[event.reason] ?? [TEAM_DATA_ROOT]);
+  for (const queryKey of keys) {
+    void queryClient.invalidateQueries({ queryKey });
   }
 }
 
@@ -182,6 +183,19 @@ export function createTeamSyncHub(client: PluginClientContext): TeamSyncHub {
     }
   }
 
+  function closeSubscription(target?: PluginSubscriptionHandle) {
+    const handle = target ?? subscriptionHandle;
+    if (!handle) return;
+    if (subscriptionHandle === handle) {
+      subscriptionHandle = null;
+    }
+    try {
+      handle();
+    } catch {
+      // Ignore teardown errors.
+    }
+  }
+
   function scheduleReconnect() {
     if (disposed || listeners.size === 0 || subscriptionHandle || reconnectTimer !== null) {
       return;
@@ -207,25 +221,19 @@ export function createTeamSyncHub(client: PluginClientContext): TeamSyncHub {
       handle = client.subscribe(
         teamChangedSubscription,
         EMPTY_INPUT,
-        (event) => {
-          dispatchEvent(event);
-        },
+        dispatchEvent,
         {
           onClosed: () => {
             if (subscriptionHandle === handle) {
               subscriptionHandle = null;
             }
-            if (!disposed && listeners.size > 0) {
-              scheduleReconnect();
-            }
+            scheduleReconnect();
           },
         },
       );
     } catch {
       subscriptionHandle = null;
-      if (!disposed && listeners.size > 0) {
-        scheduleReconnect();
-      }
+      scheduleReconnect();
       return;
     }
 
@@ -238,40 +246,14 @@ export function createTeamSyncHub(client: PluginClientContext): TeamSyncHub {
         needsSyncOnConnect = true;
         reconnectAttempt = 0;
         if (shouldEmitSync) {
-          dispatchEvent({
-            reason: "sync",
-            timestamp: Date.now(),
-          });
+          dispatchEvent({ reason: "sync", timestamp: Date.now() });
         }
       },
       () => {
-        if (subscriptionHandle === handle) {
-          subscriptionHandle = null;
-        }
-        try {
-          handle();
-        } catch {
-          // Ignore teardown errors on failed subscriptions.
-        }
-        if (!disposed && listeners.size > 0) {
-          scheduleReconnect();
-        }
+        closeSubscription(handle);
+        scheduleReconnect();
       },
     );
-  }
-
-  function releaseIfIdle() {
-    if (listeners.size > 0) return;
-    clearReconnectTimer();
-    reconnectAttempt = 0;
-    if (!subscriptionHandle) return;
-    const handle = subscriptionHandle;
-    subscriptionHandle = null;
-    try {
-      handle();
-    } catch {
-      // Ignore teardown errors.
-    }
   }
 
   function subscribe(listener: (event: TeamChangeEvent) => void): () => void {
@@ -283,7 +265,11 @@ export function createTeamSyncHub(client: PluginClientContext): TeamSyncHub {
       if (!active) return;
       active = false;
       listeners.delete(listener);
-      releaseIfIdle();
+      if (listeners.size === 0) {
+        clearReconnectTimer();
+        reconnectAttempt = 0;
+        closeSubscription();
+      }
     };
   }
 
@@ -291,10 +277,12 @@ export function createTeamSyncHub(client: PluginClientContext): TeamSyncHub {
     if (disposed) return () => {};
     let entry = queryClientRefs.get(queryClient);
     if (!entry) {
-      const unsubscribe = subscribe((event) => {
-        invalidateQueriesForTeamEvent(queryClient, event);
-      });
-      entry = { count: 0, unsubscribe };
+      entry = {
+        count: 0,
+        unsubscribe: subscribe((event) =>
+          invalidateQueriesForTeamEvent(queryClient, event),
+        ),
+      };
       queryClientRefs.set(queryClient, entry);
     }
     entry.count += 1;
@@ -305,8 +293,7 @@ export function createTeamSyncHub(client: PluginClientContext): TeamSyncHub {
       active = false;
       const current = queryClientRefs.get(queryClient);
       if (!current) return;
-      current.count -= 1;
-      if (current.count <= 0) {
+      if (--current.count <= 0) {
         queryClientRefs.delete(queryClient);
         current.unsubscribe();
       }
@@ -321,15 +308,7 @@ export function createTeamSyncHub(client: PluginClientContext): TeamSyncHub {
     }
     queryClientRefs.clear();
     listeners.clear();
-    if (subscriptionHandle) {
-      const handle = subscriptionHandle;
-      subscriptionHandle = null;
-      try {
-        handle();
-      } catch {
-        // Ignore teardown errors.
-      }
-    }
+    closeSubscription();
   }
 
   return { subscribe, attachQueryClient, dispose };
@@ -511,9 +490,8 @@ export function useSaveProjectTeam() {
   return useMutation({
     mutationFn: saveProjectTeam,
     onSuccess: (_data, variables) => {
-      const cleanPath = variables.projectPath.trim();
       void queryClient.invalidateQueries({
-        queryKey: TEAM_QUERY_KEYS.projectTeam(cleanPath),
+        queryKey: TEAM_QUERY_KEYS.projectTeam(variables.projectPath.trim()),
       });
       void queryClient.invalidateQueries({ queryKey: TEAM_QUERY_KEYS.projectSummaries });
       void queryClient.invalidateQueries({ queryKey: TEAM_QUERY_KEYS.workspaceTeams });
@@ -544,8 +522,7 @@ export function useAgentProfiles(enabled = true, hostId = "") {
     staleTime: 15_000,
     queryFn: async (): Promise<AgentProfileOption[]> => {
       const result = await paseo.config.get();
-      const rawProfiles = result.config.agentProfiles ?? [];
-      return rawProfiles.map((profile) => ({
+      return (result.config.agentProfiles ?? []).map((profile) => ({
         id: profile.id,
         name: profile.name,
         provider: profile.provider,
@@ -580,6 +557,10 @@ export function useAvailableProviders(enabled = true, hostId = "") {
   });
 }
 
+function mapNamedId(entry: { id: string; label?: string }) {
+  return { id: entry.id, label: entry.label || entry.id };
+}
+
 export function useProviderModels(
   provider: string,
   cwd?: string,
@@ -599,12 +580,8 @@ export function useProviderModels(
         cwd ? { cwd } : undefined,
       );
       return (result.models ?? []).map((model) => ({
-        id: model.id,
-        label: model.label || model.id,
-        thinkingOptions: (model.thinkingOptions ?? []).map((opt) => ({
-          id: opt.id,
-          label: opt.label || opt.id,
-        })),
+        ...mapNamedId(model),
+        thinkingOptions: (model.thinkingOptions ?? []).map(mapNamedId),
         defaultThinkingOptionId: model.defaultThinkingOptionId,
       }));
     },
@@ -629,12 +606,27 @@ export function useProviderModes(
         cleanProvider,
         cwd ? { cwd } : undefined,
       );
-      return (result.modes ?? []).map((mode) => ({
-        id: mode.id,
-        label: mode.label || mode.id,
-      }));
+      return (result.modes ?? []).map(mapNamedId);
     },
   });
+}
+
+function normalizeProviderOptions(
+  options: Record<string, ProviderOptionValue>,
+): { providerOptions: Record<string, unknown>; serialized: string } {
+  const providerOptions: Record<string, unknown> = {};
+  let hasEntries = false;
+  for (const key of Object.keys(options).sort()) {
+    const value = options[key];
+    if (value !== null && value !== undefined) {
+      providerOptions[key] = value;
+      hasEntries = true;
+    }
+  }
+  return {
+    providerOptions,
+    serialized: hasEntries ? JSON.stringify(providerOptions) : "",
+  };
 }
 
 export function useProviderControls(
@@ -652,17 +644,7 @@ export function useProviderControls(
   const cleanModel = model.trim();
   const cleanMode = modeId.trim();
   const cleanThinking = thinkingOptionId.trim();
-  const providerOptions: Record<string, unknown> = {};
-  for (const key of Object.keys(options).sort()) {
-    const value = options[key];
-    if (value !== null && value !== undefined) {
-      providerOptions[key] = value;
-    }
-  }
-  const hasProviderOptions = Object.keys(providerOptions).length > 0;
-  const serializedOptions = hasProviderOptions
-    ? JSON.stringify(providerOptions)
-    : "";
+  const { providerOptions, serialized } = normalizeProviderOptions(options);
 
   return useQuery({
     queryKey: TEAM_QUERY_KEYS.providerControls(
@@ -670,7 +652,7 @@ export function useProviderControls(
       cleanModel,
       cleanMode,
       cleanThinking,
-      serializedOptions,
+      serialized,
       cwd ?? "",
       hostId,
     ),
@@ -684,7 +666,7 @@ export function useProviderControls(
           cwd: cwd || ".",
           ...(cleanMode ? { modeId: cleanMode } : {}),
           ...(cleanThinking ? { thinkingOptionId: cleanThinking } : {}),
-          ...(hasProviderOptions ? { providerOptions } : {}),
+          ...(serialized ? { providerOptions } : {}),
         });
 
         const controls: ProviderControlItem[] = [];
@@ -704,19 +686,15 @@ export function useProviderControls(
               label: raw.label,
               description: raw.description,
               defaultValue: raw.defaultValue,
-              choices: raw.choices.map((choice) => ({
-                value: choice.value,
-                label: choice.label,
-                description: choice.description,
+              choices: raw.choices.map((c) => ({
+                value: c.value,
+                label: c.label,
+                description: c.description,
               })),
             });
           }
         }
-
-        return {
-          controls,
-          effectiveOptions: result.options ?? {},
-        };
+        return { controls, effectiveOptions: result.options ?? {} };
       } catch {
         return { controls: [], effectiveOptions: {} };
       }
@@ -747,6 +725,200 @@ export function useMessageGuild() {
   return useWorkspaceTeamMutation(useRpc(messageGuildRpc));
 }
 
+function revealAgentTab(
+  workspaceLayout: PluginWorkspaceLayout,
+  targetAgentId: string,
+): PluginTabLocation {
+  const layoutState = workspaceLayout.get();
+  const existingTab = layoutState.tabs.find(
+    (tab) =>
+      tab.panelId === "paseo/agent" && tab.params.agentId === targetAgentId,
+  );
+  if (
+    existingTab &&
+    (existingTab.paneId === null ||
+      layoutState.panes.some((pane) => pane.id === existingTab.paneId))
+  ) {
+    workspaceLayout.focus(existingTab.id);
+    return { tabId: existingTab.id, paneId: existingTab.paneId };
+  }
+  const location = workspaceLayout.open(
+    {
+      panelId: "paseo/agent",
+      params: { agentId: targetAgentId },
+    },
+    { intent: "reveal" },
+  );
+  if (location?.tabId) {
+    workspaceLayout.focus(location.tabId);
+  }
+  return location;
+}
+
+export interface WorkspaceEngineerActionsOptions {
+  toast: Pick<ToastApi, "show" | "error">;
+  t?: TeamTranslator;
+  onFocused?: () => void;
+}
+
+export function useWorkspaceEngineerActions(
+  workspaceId: string | null | undefined,
+  workspaceLayout: PluginWorkspaceLayout,
+  options: WorkspaceEngineerActionsOptions,
+) {
+  const { toast, onFocused } = options;
+  const t = options.t ?? defaultEnglishT;
+  const startOrMessage = useStartOrMessageEngineer();
+  const messageGuild = useMessageGuild();
+  const [pendingSlug, setPendingSlug] = useState<string | null>(null);
+
+  useEffect(() => {
+    setPendingSlug(null);
+  }, [workspaceId]);
+
+  function focusAgentTab(agentId: string): boolean {
+    try {
+      revealAgentTab(workspaceLayout, agentId);
+      onFocused?.();
+      return true;
+    } catch (error) {
+      toast.error(getErrorMessage(error));
+      return false;
+    }
+  }
+
+  async function runEngineerAction(
+    engineerSlug: string,
+    payload: { forceNew?: boolean; message?: string },
+    opts: {
+      trackPending: boolean;
+      existingToastKey: "workspacePanel.focusedToast" | "workspacePanel.messagedToast";
+      focusOnExisting: boolean;
+    },
+  ): Promise<boolean> {
+    const cleanWorkspaceId = workspaceId?.trim();
+    if (!cleanWorkspaceId) return false;
+    try {
+      if (opts.trackPending) setPendingSlug(engineerSlug);
+      const result = await startOrMessage.mutateAsync({
+        workspaceId: cleanWorkspaceId,
+        engineerSlug,
+        ...payload,
+        source: "ui",
+      });
+      toast.show(
+        t(
+          result.action === "started"
+            ? "workspacePanel.startedToast"
+            : opts.existingToastKey,
+          { name: result.engineerName },
+        ),
+        { variant: "success" },
+      );
+      if (opts.focusOnExisting || result.action === "started") {
+        focusAgentTab(result.agentId);
+      }
+      return true;
+    } catch (error) {
+      toast.error(getErrorMessage(error));
+      return false;
+    } finally {
+      if (opts.trackPending) setPendingSlug(null);
+    }
+  }
+
+  function handleStartEngineer(
+    engineerSlug: string,
+    forceNew = false,
+  ): Promise<boolean> {
+    return runEngineerAction(
+      engineerSlug,
+      { forceNew },
+      {
+        trackPending: true,
+        existingToastKey: "workspacePanel.focusedToast",
+        focusOnExisting: true,
+      },
+    );
+  }
+
+  function handleMessageEngineer(
+    engineerSlug: string,
+    message = "",
+  ): Promise<boolean> {
+    const cleanMessage = message.trim();
+    return runEngineerAction(
+      engineerSlug,
+      cleanMessage ? { message: cleanMessage } : {},
+      {
+        trackPending: false,
+        existingToastKey: "workspacePanel.messagedToast",
+        focusOnExisting: false,
+      },
+    );
+  }
+
+  async function handleSendGuildMessage(
+    guildSlug: string,
+    message: string,
+    opts?: {
+      guildLabel?: string;
+      warnOnEmpty?: boolean;
+      showWarningsWithDeliveries?: boolean;
+    },
+  ): Promise<boolean> {
+    const cleanWorkspaceId = workspaceId?.trim();
+    if (!cleanWorkspaceId) return false;
+    const cleanMessage = message.trim();
+    if (!cleanMessage) {
+      if (opts?.warnOnEmpty) {
+        toast.show(t("workspacePanel.enterGuildMessageWarning"), {
+          variant: "warning",
+        });
+      }
+      return false;
+    }
+    try {
+      const result = await messageGuild.mutateAsync({
+        workspaceId: cleanWorkspaceId,
+        guild: guildSlug,
+        message: cleanMessage,
+        source: "ui",
+      });
+      if (result.deliveries.length > 0) {
+        toast.show(
+          t("workspacePanel.notifiedGuildToast", {
+            count: result.deliveries.length,
+            guild: opts?.guildLabel ?? result.guild,
+          }),
+          { variant: "success" },
+        );
+      }
+      if (
+        result.warnings.length > 0 &&
+        (opts?.showWarningsWithDeliveries || result.deliveries.length === 0)
+      ) {
+        toast.show(result.warnings[0], { variant: "warning" });
+      }
+      return true;
+    } catch (error) {
+      toast.error(getErrorMessage(error));
+      return false;
+    }
+  }
+
+  return {
+    pendingSlug,
+    isStarting: startOrMessage.isPending,
+    isMessagingGuild: messageGuild.isPending,
+    isBusy: startOrMessage.isPending || messageGuild.isPending,
+    focusAgentTab,
+    handleStartEngineer,
+    handleMessageEngineer,
+    handleSendGuildMessage,
+  };
+}
+
 export const EMPTY_SELECT_VALUE = "__none__";
 
 export interface SelectOption {
@@ -765,6 +937,19 @@ export function ensureOptionPresent(
     ...options,
     { value: currentValue, label: formatSavedLabel(currentValue) },
   ];
+}
+
+export function buildSelectOptions(
+  items: readonly SelectOption[],
+  currentValue: string,
+  emptyLabel: string,
+  savedSuffixFormatter: (value: string) => string,
+): SelectOption[] {
+  return ensureOptionPresent(
+    [{ label: emptyLabel, value: EMPTY_SELECT_VALUE }, ...items],
+    currentValue,
+    savedSuffixFormatter,
+  );
 }
 
 export function formatAgentProfileOptionLabel(

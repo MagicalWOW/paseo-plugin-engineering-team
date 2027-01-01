@@ -1,5 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import {
+  buildSelectOptions,
+  EMPTY_SELECT_VALUE,
+  formatAgentProfileOptionLabel,
+} from "../client/host-data.ts";
 import { defaultEnglishT, messages } from "../client/i18n.ts";
 import {
   formatBytes,
@@ -13,6 +18,7 @@ import {
 } from "../client/knowledge-data.ts";
 import { PluginTranslationRuntime } from "../node_modules/@getpaseo/plugin/dist/client/translations.js";
 import {
+  buildDuplicateEngineer,
   ENGINEER_SLUG_REGEX,
   getDefaultProjectEngineerSlug,
   INITIAL_ENGINEER_METADATA_KEY,
@@ -29,60 +35,17 @@ import {
   slugify,
 } from "../shared/types.ts";
 import { makeEngineer } from "./helpers/mock-paseo.mjs";
-import { createReactHarness, hostTag, transpileAndLoad } from "./helpers/react-harness.mjs";
-
-function createTestTheme() {
-  return {
-    colors: {
-      surface0: "#111111",
-      surface1: "#1a1a1a",
-      surface2: "#242424",
-      border: "#333333",
-      foreground: "#f5f5f5",
-      foregroundMuted: "#9ca3af",
-      accent: "#3b82f6",
-      accentForeground: "#ffffff",
-      statusWarning: "#f59e0b",
-      statusDanger: "#ef4444",
-      statusSuccess: "#22c55e",
-    },
-  };
-}
-
-function createBaseReactNativeStub() {
-  const Modal = hostTag("Modal");
-  Modal.Content = hostTag("Modal.Content");
-  return {
-    reactNative: {
-      ActivityIndicator: hostTag("ActivityIndicator"),
-      Platform: { select: (obj) => obj.default ?? obj.ios },
-      Pressable: hostTag("Pressable"),
-      StyleSheet: {
-        create: (obj) => obj,
-        absoluteFillObject: {},
-      },
-      Switch: hostTag("Switch"),
-      Text: hostTag("Text"),
-      View: hostTag("View"),
-    },
-    ui: {
-      ComposerPill: hostTag("ComposerPill"),
-      Icon: hostTag("Icon"),
-      Markdown: hostTag("Markdown"),
-      Modal,
-      ProjectIcon: hostTag("ProjectIcon"),
-      ScrollView: hostTag("ScrollView"),
-      SettingsAction: hostTag("SettingsAction"),
-      SettingsCard: hostTag("SettingsCard"),
-      SettingsRow: hostTag("SettingsRow"),
-      SettingsSection: hostTag("SettingsSection"),
-      SettingsSelect: hostTag("SettingsSelect"),
-      SettingsSwitch: hostTag("SettingsSwitch"),
-      SidebarRow: hostTag("SidebarRow"),
-      TextInput: hostTag("TextInput"),
-    },
-  };
-}
+import {
+  createBaseReactNativeStub,
+  createReactHarness,
+  createTestTheme,
+  findNodes as findAll,
+  hostTag,
+  loadTeamDialog,
+  loadTeamUi,
+  textOf,
+  transpileAndLoad,
+} from "./helpers/react-harness.mjs";
 
 const i18nStub = {
   messages,
@@ -91,42 +54,11 @@ const i18nStub = {
 };
 
 function loadRealTeamDialog(harness) {
-  const { reactNative, ui } = createBaseReactNativeStub();
-  return transpileAndLoad("client/team-dialog.tsx", {
-    react: harness.react,
-    "react/jsx-runtime": harness.jsxRuntime,
-    "react-native": reactNative,
-    "@getpaseo/plugin/client/ui": {
-      Icon: ui.Icon,
-      Modal: ui.Modal,
-      ScrollView: ui.ScrollView,
-    },
-    "./i18n": i18nStub,
-  });
+  return loadTeamDialog(harness.react, harness.jsxRuntime, i18nStub);
 }
 
-function textOf(node) {
-  if (node === null || node === undefined) return "";
-  if (typeof node === "string" || typeof node === "number") return String(node);
-  if (Array.isArray(node)) return node.map(textOf).join("");
-  if (typeof node === "object" && Array.isArray(node.children)) {
-    return node.children.map(textOf).join("");
-  }
-  return "";
-}
-
-function findAll(root, predicate, out = []) {
-  if (!root) return out;
-  if (Array.isArray(root)) {
-    for (const item of root) findAll(item, predicate, out);
-    return out;
-  }
-  if (typeof root !== "object") return out;
-  if (predicate(root)) out.push(root);
-  if (Array.isArray(root.children)) {
-    for (const child of root.children) findAll(child, predicate, out);
-  }
-  return out;
+function loadRealTeamUi(harness) {
+  return loadTeamUi(harness.react, harness.jsxRuntime, i18nStub);
 }
 
 function findOne(root, predicate, description = "node") {
@@ -611,6 +543,7 @@ function setupEngineerEditorHarness() {
   const harness = createReactHarness();
   const { reactNative, ui } = createBaseReactNativeStub();
   const teamDialog = loadRealTeamDialog(harness);
+  const teamUi = loadRealTeamUi(harness);
   const toasts = { show: [], error: [] };
   const saveState = {
     isPending: false,
@@ -648,13 +581,10 @@ function setupEngineerEditorHarness() {
       slugify,
     },
     "./host-data": {
-      EMPTY_SELECT_VALUE: "__none__",
-      ensureOptionPresent: (options, value, fmt) =>
-        !value || value === "__none__" || options.some((o) => o.value === value)
-          ? options
-          : [...options, { value, label: fmt(value) }],
-      formatAgentProfileOptionLabel: (p) => p.name,
-      getErrorMessage: (e) => (e instanceof Error ? e.message : String(e)),
+      buildSelectOptions,
+      EMPTY_SELECT_VALUE,
+      formatAgentProfileOptionLabel,
+      getErrorMessage,
       useAgentProfiles: () => emptyQuery,
       useAvailableProviders: () => emptyQuery,
       useProviderControls: () => controlsQuery,
@@ -670,9 +600,7 @@ function setupEngineerEditorHarness() {
       },
     },
     "./team-dialog": teamDialog,
-    "./team-ui": {
-      CollapsibleSectionHeader: hostTag("CollapsibleSectionHeader"),
-    },
+    "./team-ui": teamUi,
   });
 
   return {
@@ -683,6 +611,16 @@ function setupEngineerEditorHarness() {
     knowledgeDialogProps,
     theme: createTestTheme(),
   };
+}
+
+function toggleGlobalMemorySection(mounted) {
+  mounted.act(() =>
+    findOne(
+      mounted.tree(),
+      (n) => n.type === "Pressable" && textOf(n).includes("Global Memory & Skills"),
+      "Global Memory & Skills header",
+    ).props.onPress(),
+  );
 }
 
 test("isEngineerDraftDirty checks all fields, normalized guilds, providerOptions order, effective global flags, and guildInput", () => {
@@ -802,9 +740,7 @@ test("EngineerEditorModal create and duplicate modes guard dirty drafts, guildIn
     openChanges.length = 0;
 
     // UI-only disclosure toggle & empty-submit validation error do NOT mark dirty
-    mounted.act(() =>
-      findOne(mounted.tree(), (n) => n.type === "CollapsibleSectionHeader", "Global Memory & Skills header").props.onToggle(),
-    );
+    toggleGlobalMemorySection(mounted);
     mounted.act(() => findPressableByText(mounted.tree(), "Create Engineer").props.onPress());
     assert.match(textOf(mounted.tree()), /Engineer name is required\./);
     mounted.act(() => findBackdrop(mounted.tree()).props.onPress());
@@ -816,9 +752,7 @@ test("EngineerEditorModal create and duplicate modes guard dirty drafts, guildIn
     mounted.rerender({ ...baseProps, open: true });
 
     // Toggling Global Memory off then back on returns to clean (undefined === true)
-    mounted.act(() =>
-      findOne(mounted.tree(), (n) => n.type === "CollapsibleSectionHeader", "Global Memory & Skills header").props.onToggle(),
-    );
+    toggleGlobalMemorySection(mounted);
     mounted.act(() =>
       findSettingsSwitchByLabel(mounted.tree(), "Global Memory & Decisions").props.onValueChange(false),
     );
@@ -892,9 +826,7 @@ test("EngineerEditorModal edit mode handles validation/RPC errors, busy guard, n
   const mounted = ctx.harness.mount(EngineerEditorModal, baseProps);
   try {
     // Nested KnowledgeManagerDialog suspends parent and ignores dismissal
-    mounted.act(() =>
-      findOne(mounted.tree(), (n) => n.type === "CollapsibleSectionHeader", "Global Memory & Skills header").props.onToggle(),
-    );
+    toggleGlobalMemorySection(mounted);
     mounted.act(() =>
       findOne(mounted.tree(), (n) => n.type === "SettingsAction" && n.props.actionLabel === "Manage Knowledge", "Manage Knowledge action").props.onPress(),
     );
@@ -980,6 +912,7 @@ function setupProjectAssignmentHarness(initialConfig) {
   const harness = createReactHarness();
   const { reactNative, ui } = createBaseReactNativeStub();
   const teamDialog = loadRealTeamDialog(harness);
+  const teamUi = loadRealTeamUi(harness);
   const toasts = { show: [], error: [] };
   const knowledgeDialogProps = [];
 
@@ -995,7 +928,7 @@ function setupProjectAssignmentHarness(initialConfig) {
   const state = {
     projectTeamQuery: {
       data: {
-        config: initialConfig ?? { version: 1, engineers: { fe: { instructions: "Initial rule" } } },
+        config: initialConfig ?? { version: 1, engineers: { fe: {} } },
         configPath: "/repo/app/.paseo/engineers.json",
         exists: true,
       },
@@ -1040,7 +973,7 @@ function setupProjectAssignmentHarness(initialConfig) {
       isProjectSkillsEnabled,
     },
     "./host-data": {
-      getErrorMessage: (e) => (e instanceof Error ? e.message : String(e)),
+      getErrorMessage,
       useEngineersList: () => engineersQuery,
       useProjectsList: () => projectsQuery,
       useProjectSummaries: () => summariesQuery,
@@ -1057,23 +990,7 @@ function setupProjectAssignmentHarness(initialConfig) {
     "./team-dialog": {
       DiscardConfirmation: teamDialog.DiscardConfirmation,
     },
-    "./team-ui": {
-      TeamErrorBanner: (props) =>
-        harness.jsxRuntime.jsx("View", {
-          children: [
-            props.title ? harness.jsxRuntime.jsx("Text", { children: props.title }) : null,
-            harness.jsxRuntime.jsx("Text", { children: props.message }),
-            props.actionLabel && props.onAction
-              ? harness.jsxRuntime.jsx("Pressable", {
-                  onPress: props.onAction,
-                  children: harness.jsxRuntime.jsx("Text", { children: props.actionLabel }),
-                })
-              : null,
-          ],
-        }),
-      TeamLoadingBox: (props) =>
-        harness.jsxRuntime.jsx("Text", { children: props.label }),
-    },
+    "./team-ui": teamUi,
   });
 
   const hostProps = {
@@ -1089,8 +1006,8 @@ test("ProjectAssignmentEditor unified list, inline collapsed settings, search, o
   const ctx = setupProjectAssignmentHarness({
     version: 1,
     engineers: {
-      fe: { instructions: "Initial rule", projectSkillsEnabled: false },
-      ghost: { instructions: "Orphan rule" },
+      fe: { projectSkillsEnabled: false },
+      ghost: {},
     },
   });
   const { ProjectAssignmentEditor } = ctx.mod;
@@ -1111,7 +1028,6 @@ test("ProjectAssignmentEditor unified list, inline collapsed settings, search, o
   });
   try {
     const searchPlaceholder = "Search by name, handle or guild";
-    const instrPlaceholder = "Project-specific rules or conventions...";
     const getRowSwitches = () =>
       findAll(mounted.tree(), (n) => n.type === "Switch").map((s) => [s.props.accessibilityLabel, s.props.value]);
     const getAssignSwitch = (name) =>
@@ -1126,7 +1042,6 @@ test("ProjectAssignmentEditor unified list, inline collapsed settings, search, o
       ["Assign Frontend to project", true],
       ["Assign Backend to project", false],
     ]);
-    assert.equal(findAll(mounted.tree(), (n) => n.type === "TextInput" && n.props?.placeholder === instrPlaceholder).length, 0);
     assert.equal(findAll(mounted.tree(), (n) => n.type === "SettingsSwitch" && n.props?.label === "Project Memory & Decisions").length, 0);
 
     const feDisclosure = findPressableByA11yLabel(mounted.tree(), "Project settings for Frontend");
@@ -1163,21 +1078,28 @@ test("ProjectAssignmentEditor unified list, inline collapsed settings, search, o
     mounted.act(() => getAssignSwitch("Backend").props.onValueChange(true));
     assert.equal(findPressableByA11yLabel(mounted.tree(), "Project settings for Backend").props.accessibilityState.expanded, false);
 
-    // Expanding Frontend shows instructions, all 3 switches, and Manage Knowledge directly.
+    // Expanding Frontend shows all 3 switches and Manage Knowledge directly (no project instructions TextInput).
     mounted.act(() => findPressableByA11yLabel(mounted.tree(), "Project settings for Frontend").props.onPress());
     assert.equal(findPressableByA11yLabel(mounted.tree(), "Project settings for Frontend").props.accessibilityState.expanded, true);
-    assert.match(textOf(mounted.tree()), /Project instructions/);
+    const expandedCard = findAll(mounted.tree(), (n) => n.type === "SettingsCard").find((card) =>
+      findAll(card, (n) => n.type === "SettingsSwitch" && n.props.label === "Project Memory & Decisions").length > 0,
+    );
+    assert.ok(expandedCard, "Expected expanded SettingsCard for Frontend");
+    assert.equal(
+      findAll(expandedCard, (n) => n.type === "TextInput").length,
+      0,
+      "Expanded assigned Engineer card must not contain any project instructions TextInput",
+    );
     assert.equal(findSettingsSwitchByLabel(mounted.tree(), "Project Memory & Decisions").props.value, true);
     assert.equal(findSettingsSwitchByLabel(mounted.tree(), "Project Skills").props.value, false);
     assert.equal(findSettingsSwitchByLabel(mounted.tree(), "Global Memory & Decisions").props.value, true);
     assert.ok(findPressableByText(mounted.tree(), "Manage Knowledge"));
 
-    // Star default, edit instructions, toggle global memory, remove orphan, and save.
+    // Star default, toggle global memory, remove orphan, and save.
     mounted.act(() => findPressableByA11yLabel(mounted.tree(), "Set Frontend as default for new workspaces").props.onPress());
-    mounted.act(() => findTextInputByPlaceholder(mounted.tree(), instrPlaceholder).props.onChangeText("Use RN primitives."));
     mounted.act(() => findSettingsSwitchByLabel(mounted.tree(), "Global Memory & Decisions").props.onValueChange(false));
 
-    // Off/on before save restores staged instructions/flags while preserving a newly chosen default.
+    // Off/on before save restores staged flags while preserving a newly chosen default.
     mounted.act(() => getAssignSwitch("Frontend").props.onValueChange(false));
     assert.equal(getAssignSwitch("Frontend").props.value, false);
     assert.equal(findAll(mounted.tree(), (n) => n.props?.accessibilityLabel === "Project settings for Frontend").length, 0);
@@ -1189,7 +1111,6 @@ test("ProjectAssignmentEditor unified list, inline collapsed settings, search, o
     assert.ok(findPressableByA11yLabel(mounted.tree(), "Clear Backend as default for new workspaces"));
     assert.ok(findPressableByA11yLabel(mounted.tree(), "Set Frontend as default for new workspaces"));
     mounted.act(() => findPressableByA11yLabel(mounted.tree(), "Project settings for Frontend").props.onPress());
-    assert.equal(findTextInputByPlaceholder(mounted.tree(), instrPlaceholder).props.value, "Use RN primitives.");
     assert.equal(findSettingsSwitchByLabel(mounted.tree(), "Project Skills").props.value, false);
     assert.equal(findSettingsSwitchByLabel(mounted.tree(), "Global Memory & Decisions").props.value, false);
 
@@ -1214,12 +1135,11 @@ test("ProjectAssignmentEditor unified list, inline collapsed settings, search, o
           version: 1,
           engineers: {
             fe: {
-              instructions: "Use RN primitives.",
               default: true,
               projectSkillsEnabled: false,
               muteGlobalMemory: true,
             },
-            be: { instructions: "" },
+            be: {},
           },
         },
       },
@@ -1249,7 +1169,6 @@ test("ProjectAssignmentEditor guards dirty close via Cancel/Back, tracks onNavig
 
   const mounted = ctx.harness.mount(ProjectAssignmentEditor, baseProps);
   try {
-    const instrPlaceholder = "Project-specific rules or conventions...";
     assert.equal(blockedHistory.at(-1), false);
 
     // Clean close via Cancel and Back to projects.
@@ -1259,7 +1178,7 @@ test("ProjectAssignmentEditor guards dirty close via Cancel/Back, tracks onNavig
 
     // Dirty edit blocks navigation and shows inline confirmation (hiding footer).
     mounted.act(() => findPressableByA11yLabel(mounted.tree(), "Project settings for Frontend").props.onPress());
-    mounted.act(() => findTextInputByPlaceholder(mounted.tree(), instrPlaceholder).props.onChangeText("Updated rule"));
+    mounted.act(() => findSettingsSwitchByLabel(mounted.tree(), "Project Skills").props.onValueChange(false));
     assert.equal(blockedHistory.at(-1), true);
     mounted.act(() => findPressableByA11yLabel(mounted.tree(), "Back to projects").props.onPress());
     assert.match(textOf(mounted.tree()), /Save & close/);
@@ -1267,8 +1186,8 @@ test("ProjectAssignmentEditor guards dirty close via Cancel/Back, tracks onNavig
 
     // Keep editing restores form; reverting clears blocked flag.
     mounted.act(() => findPressableByText(mounted.tree(), "Keep editing").props.onPress());
-    assert.equal(findTextInputByPlaceholder(mounted.tree(), instrPlaceholder).props.value, "Updated rule");
-    mounted.act(() => findTextInputByPlaceholder(mounted.tree(), instrPlaceholder).props.onChangeText("Initial rule"));
+    assert.equal(findSettingsSwitchByLabel(mounted.tree(), "Project Skills").props.value, false);
+    mounted.act(() => findSettingsSwitchByLabel(mounted.tree(), "Project Skills").props.onValueChange(true));
     assert.equal(blockedHistory.at(-1), false);
     mounted.act(() => findPressableByText(mounted.tree(), "Cancel").props.onPress());
     assert.equal(closeCalls, 3);
@@ -1277,7 +1196,7 @@ test("ProjectAssignmentEditor guards dirty close via Cancel/Back, tracks onNavig
     ctx.state.saveProjectTeam.mutateAsync = async () => {
       throw new Error("write denied");
     };
-    mounted.act(() => findTextInputByPlaceholder(mounted.tree(), instrPlaceholder).props.onChangeText("Will fail"));
+    mounted.act(() => findSettingsSwitchByLabel(mounted.tree(), "Project Skills").props.onValueChange(false));
     mounted.act(() => findPressableByText(mounted.tree(), "Cancel").props.onPress());
     await mounted.actAsync(async () => {
       findPressableByText(mounted.tree(), "Save & close").props.onPress();
@@ -1285,7 +1204,7 @@ test("ProjectAssignmentEditor guards dirty close via Cancel/Back, tracks onNavig
       await Promise.resolve();
     });
     assert.match(textOf(mounted.tree()), /write denied/);
-    assert.equal(findTextInputByPlaceholder(mounted.tree(), instrPlaceholder).props.value, "Will fail");
+    assert.equal(findSettingsSwitchByLabel(mounted.tree(), "Project Skills").props.value, false);
     assert.equal(closeCalls, 3);
 
     ctx.state.saveProjectTeam.isPending = true;
@@ -1309,7 +1228,7 @@ test("ProjectAssignmentEditor guards dirty close via Cancel/Back, tracks onNavig
       await Promise.resolve();
     });
     assert.equal(saved.length, 1);
-    assert.equal(saved[0].config.engineers.fe.instructions, "Will fail");
+    assert.equal(saved[0].config.engineers.fe.projectSkillsEnabled, false);
     assert.equal(closeCalls, 4);
 
     // Nested Manage Knowledge hides editor, blocks navigation, and survives suspended toggle.
@@ -1325,7 +1244,7 @@ test("ProjectAssignmentEditor guards dirty close via Cancel/Back, tracks onNavig
     mounted.rerender({ ...baseProps, suspended: false });
     assert.ok(findOne(mounted.tree(), (n) => n.type === "KnowledgeManagerDialogStub", "KnowledgeManagerDialogStub"));
     mounted.act(() => ctx.knowledgeDialogProps.at(-1).onRequestClose());
-    assert.equal(findTextInputByPlaceholder(mounted.tree(), instrPlaceholder).props.value, "Will fail");
+    assert.equal(findSettingsSwitchByLabel(mounted.tree(), "Project Skills").props.value, false);
   } finally {
     mounted.unmount();
   }
@@ -1360,9 +1279,8 @@ test("ProjectAssignmentEditor guards dirty close via Cancel/Back, tracks onNavig
   };
   const raceMount = raceCtx.harness.mount(raceCtx.mod.ProjectAssignmentEditor, raceProps);
   try {
-    const instrPlaceholder = "Project-specific rules or conventions...";
     raceMount.act(() => findPressableByA11yLabel(raceMount.tree(), "Project settings for Frontend").props.onPress());
-    raceMount.act(() => findTextInputByPlaceholder(raceMount.tree(), instrPlaceholder).props.onChangeText("Local draft"));
+    raceMount.act(() => findSettingsSwitchByLabel(raceMount.tree(), "Project Skills").props.onValueChange(false));
     raceCtx.state.projectTeamQuery = {
       ...raceCtx.state.projectTeamQuery,
       data: {
@@ -1377,7 +1295,7 @@ test("ProjectAssignmentEditor guards dirty close via Cancel/Back, tracks onNavig
     assert.equal(maybeFindPressableByText(raceMount.tree(), "Save & close"), null);
     assert.match(textOf(raceMount.tree()), /parse error/);
     raceMount.act(() => findPressableByText(raceMount.tree(), "Keep editing").props.onPress());
-    assert.equal(findTextInputByPlaceholder(raceMount.tree(), instrPlaceholder).props.value, "Local draft");
+    assert.equal(findSettingsSwitchByLabel(raceMount.tree(), "Project Skills").props.value, false);
     raceMount.act(() => findPressableByText(raceMount.tree(), "Cancel").props.onPress());
     raceMount.act(() => findPressableByText(raceMount.tree(), "Discard").props.onPress());
     assert.equal(raceCloses, 1);
@@ -1394,6 +1312,7 @@ function setupKnowledgeHarness() {
   const harness = createReactHarness();
   const { reactNative, ui } = createBaseReactNativeStub();
   const teamDialog = loadRealTeamDialog(harness);
+  const teamUi = loadRealTeamUi(harness);
   const toasts = { show: [], error: [] };
 
   const fileContents = new Map([
@@ -1407,7 +1326,7 @@ function setupKnowledgeHarness() {
       items: [
         { file: { kind: "memory" }, revision: "rev_1", bytes: 14 },
         { file: { kind: "decisions" }, revision: "rev_d1", bytes: 17 },
-        { file: { kind: "skill", id: "demo", path: "SKILL.md" }, revision: "rev_s1", bytes: 20, enabled: true },
+        { file: { kind: "skill", id: "demo", path: "SKILL.md" }, revision: "rev_s1", bytes: 20 },
       ],
       memoryEnabled: true,
       skillsEnabled: true,
@@ -1495,27 +1414,9 @@ function setupKnowledgeHarness() {
         };
       },
       useKnowledgeWrite: () => state.writeMutation,
-      useSharedSkillSetEnabled: () => ({ isPending: false, async mutateAsync() {} }),
     },
     "./team-dialog": teamDialog,
-    "./team-ui": {
-      MONOSPACE_FONT: "monospace",
-      TeamErrorBanner: (props) =>
-        harness.jsxRuntime.jsx("View", {
-          children: [
-            props.title ? harness.jsxRuntime.jsx("Text", { children: props.title }) : null,
-            harness.jsxRuntime.jsx("Text", { children: props.message }),
-            props.actionLabel && props.onAction
-              ? harness.jsxRuntime.jsx("Pressable", {
-                  onPress: props.onAction,
-                  children: harness.jsxRuntime.jsx("Text", { children: props.actionLabel }),
-                })
-              : null,
-          ],
-        }),
-      TeamLoadingBox: (props) =>
-        harness.jsxRuntime.jsx("Text", { children: props.label }),
-    },
+    "./team-ui": teamUi,
   });
 
   return {
@@ -1984,13 +1885,7 @@ test("TeamSwitcherPopover hides mentions/chatbox, puts guild filters above Engin
   let capturedPopover = null;
   let resolveStart;
 
-  const teamUi = transpileAndLoad("client/team-ui.tsx", {
-    react: harness.react,
-    "react/jsx-runtime": harness.jsxRuntime,
-    "react-native": reactNative,
-    "@getpaseo/plugin/client/ui": { Icon: ui.Icon, TextInput: ui.TextInput },
-    "./i18n": i18nStub,
-  });
+  const teamUi = loadRealTeamUi(harness);
 
   const makeInst = (agentId, status) => ({
     agentId,
@@ -2003,17 +1898,14 @@ test("TeamSwitcherPopover hides mentions/chatbox, puts guild filters above Engin
 
   const feEntry = {
     engineer: makeEngineer({ slug: "fe", name: "Frontend", guilds: ["UX"] }),
-    projectInstructions: "",
     activeInstances: [makeInst("agent_fe_1", "idle")],
   };
   const qaEntry = {
     engineer: makeEngineer({ slug: "qa", name: "QA Lead", guilds: ["QA"] }),
-    projectInstructions: "",
     activeInstances: [makeInst("agent_qa_1", "running"), makeInst("agent_qa_2", "idle")],
   };
   const beEntry = {
     engineer: makeEngineer({ slug: "be", name: "Backend", guilds: ["API"] }),
-    projectInstructions: "",
     activeInstances: [],
   };
   const teamState = {
@@ -2293,6 +2185,580 @@ test("compact New workspace selects assigned Engineers, respects None, and reset
     mounted.rerender({ layout: { compact: false } });
     assert.equal(mounted.tree(), null);
     assert.deepEqual(workspace.metadata, { unrelated: true });
+  } finally {
+    mounted.unmount();
+  }
+});
+
+function flattenStyle(styleProp) {
+  const out = {};
+  const walk = (item) => {
+    if (!item) return;
+    if (Array.isArray(item)) {
+      for (const entry of item) walk(entry);
+    } else if (typeof item === "object") {
+      Object.assign(out, item);
+    }
+  };
+  walk(styleProp);
+  return out;
+}
+
+test("EngineerEditorModal omits guild helper text, orders Guilds (assigned -> existing -> input), and supports Global Skills switch across create and edit", async () => {
+  const ctx = setupEngineerEditorHarness();
+  const { EngineerEditorModal } = ctx.mod;
+  const savedPayloads = [];
+  ctx.saveState.mutateAsync = async (payload) => {
+    savedPayloads.push(payload);
+    return payload;
+  };
+
+  // 1. Create mode: Global Skills defaults ON, toggling OFF marks dirty and saves globalSkillsEnabled: false
+  const createMount = ctx.harness.mount(EngineerEditorModal, {
+    open: true,
+    onOpenChange: () => {},
+    engineer: null,
+    initialDraft: null,
+    existingGuilds: ["QA", "Dev"],
+    existingSlugs: [],
+    hostId: "local",
+    theme: ctx.theme,
+    compact: false,
+    platform: "web",
+  });
+  try {
+    toggleGlobalMemorySection(createMount);
+    const globalSkillsSwitch = findSettingsSwitchByLabel(createMount.tree(), "Global Skills");
+    assert.equal(globalSkillsSwitch.props.value, true, "Global Skills switch must default to ON");
+
+    createMount.act(() => globalSkillsSwitch.props.onValueChange(false));
+    assert.equal(findSettingsSwitchByLabel(createMount.tree(), "Global Skills").props.value, false);
+
+    const identitySection = findOne(
+      createMount.tree(),
+      (n) => n.type === "SettingsSection" && n.props.title === "Identity",
+      "Identity SettingsSection",
+    );
+    const nameInput = findAll(identitySection, (n) => n.type === "TextInput")[0];
+    createMount.act(() => nameInput.props.onChangeText("Reviewer"));
+    await createMount.actAsync(async () => {
+      findPressableByText(createMount.tree(), "Create Engineer").props.onPress();
+      await Promise.resolve();
+    });
+    assert.equal(savedPayloads.length, 1);
+    assert.equal(savedPayloads[0].engineer.globalSkillsEnabled, false);
+  } finally {
+    createMount.unmount();
+  }
+
+  // 2. Edit mode: Global Skills false -> toggle ON persists true; Guilds has no hint and renders Assigned -> Existing -> Input
+  savedPayloads.length = 0;
+  const editMount = ctx.harness.mount(EngineerEditorModal, {
+    open: true,
+    onOpenChange: () => {},
+    engineer: makeEngineer({ slug: "fe", name: "Frontend", guilds: ["QA"], globalSkillsEnabled: false }),
+    initialDraft: null,
+    existingGuilds: ["QA", "Dev", "Design"],
+    existingSlugs: ["fe"],
+    hostId: "local",
+    theme: ctx.theme,
+    compact: false,
+    platform: "web",
+  });
+  try {
+    toggleGlobalMemorySection(editMount);
+    const editGlobalSkillsSwitch = findSettingsSwitchByLabel(editMount.tree(), "Global Skills");
+    assert.equal(editGlobalSkillsSwitch.props.value, false);
+    editMount.act(() => editGlobalSkillsSwitch.props.onValueChange(true));
+
+    const guildsSection = findOne(
+      editMount.tree(),
+      (n) => n.type === "SettingsSection" && n.props.title === "Guilds",
+      "Guilds SettingsSection",
+    );
+    assert.equal(guildsSection.props.hint, undefined, "Guilds section must not render a helper hint");
+    assert.equal(
+      textOf(guildsSection).includes("Tag guilds to message active members with @guild."),
+      false,
+      "Removed guild helper text must not appear on Engineer edit page",
+    );
+
+    // Already-assigned guild ("QA") is excluded from clickable existing-guild pills
+    const guildButtons = findAll(guildsSection, (n) => n.type === "Pressable");
+    assert.equal(
+      guildButtons.some((btn) => textOf(btn).trim() === "QA"),
+      false,
+      "Already-assigned guild must not appear in Existing guilds quick-assign row",
+    );
+
+    const orderedControls = [];
+    findAll(guildsSection, (node) => {
+      if (node.type === "Pressable" && node.props.accessibilityLabel === "Remove guild QA") {
+        orderedControls.push("assigned");
+      } else if (node.type === "Pressable" && textOf(node).trim() === "Dev") {
+        orderedControls.push("existing");
+      } else if (node.type === "TextInput") {
+        orderedControls.push("input");
+      }
+      return false;
+    });
+    assert.deepEqual(
+      orderedControls,
+      ["assigned", "existing", "input"],
+      "Guilds section must render in order: Assigned guilds -> Existing guilds -> New guild input",
+    );
+
+    // Click existing guild pill "Dev", type a brand-new guild "Platform" + Add, remove "QA", and save
+    editMount.act(() => findPressableByText(guildsSection, "Dev").props.onPress());
+    assert.ok(findPressableByA11yLabel(editMount.tree(), "Remove guild Dev"));
+    const guildInputNode = findOne(
+      findOne(editMount.tree(), (n) => n.type === "SettingsSection" && n.props.title === "Guilds", "Guilds section"),
+      (n) => n.type === "TextInput",
+      "New guild TextInput",
+    );
+    editMount.act(() => guildInputNode.props.onChangeText("Platform"));
+    editMount.act(() => findPressableByText(editMount.tree(), "Add").props.onPress());
+    assert.ok(findPressableByA11yLabel(editMount.tree(), "Remove guild Platform"));
+    editMount.act(() => findPressableByA11yLabel(editMount.tree(), "Remove guild QA").props.onPress());
+    await editMount.actAsync(async () => {
+      findPressableByText(editMount.tree(), "Save changes").props.onPress();
+      await Promise.resolve();
+    });
+    assert.equal(savedPayloads.length, 1);
+    assert.deepEqual(savedPayloads[0].engineer.guilds, ["Dev", "Platform"]);
+    assert.equal(savedPayloads[0].engineer.globalSkillsEnabled, true);
+  } finally {
+    editMount.unmount();
+  }
+});
+
+test("TeamScreen 'Memory and Dreaming' tab (en + zh-CN) lists Engineers above Dreaming settings and opens the real global KnowledgeManagerDialog end to end", async () => {
+  function mountTeamScreen({ locale = "en", engineers = [] } = {}) {
+    const harness = createReactHarness();
+    const { reactNative, ui } = createBaseReactNativeStub();
+    const runtime = new PluginTranslationRuntime({
+      getLocale: () => locale,
+      subscribe: () => () => {},
+    });
+    const locI18n = {
+      messages,
+      defaultEnglishT,
+      useTeamTranslation: () => ({
+        locale: runtime.locale,
+        t: (key, ...args) => runtime.t(messages, key, ...args),
+      }),
+    };
+    const teamUi = loadTeamUi(harness.react, harness.jsxRuntime, locI18n);
+    const teamDialog = loadTeamDialog(harness.react, harness.jsxRuntime, locI18n);
+    const editorCalls = [];
+    const knowledgeWrites = [];
+    const listQueries = [];
+
+    const knowledgeManagerMod = transpileAndLoad("client/knowledge-manager.tsx", {
+      react: harness.react,
+      "react/jsx-runtime": harness.jsxRuntime,
+      "react-native": reactNative,
+      "@getpaseo/plugin/client/ui": {
+        Icon: ui.Icon,
+        Markdown: ui.Markdown,
+        TextInput: ui.TextInput,
+        useToast: () => ({ show: () => {}, error: () => {} }),
+      },
+      "./i18n": locI18n,
+      "./journal-view": { JournalView: hostTag("JournalViewStub") },
+      "./knowledge-data": {
+        formatBytes,
+        formatKnowledgeFileLabel,
+        getErrorMessage,
+        isConflictError,
+        knowledgeFileKey,
+        knowledgeFilesEqual,
+        knowledgeTargetSignature,
+        normalizeKnowledgeTarget,
+        useDreamStart: () => ({ isPending: false, mutateAsync: async () => ({}) }),
+        useKnowledgeDelete: () => ({ isPending: false, mutateAsync: async () => ({}) }),
+        useKnowledgeList: (_hostId, target, enabled) => {
+          if (enabled && target) listQueries.push(target);
+          return {
+            isLoading: false,
+            isFetching: false,
+            error: null,
+            data: {
+              items: [{ file: { kind: "memory" }, revision: "r1", bytes: 12 }],
+              memoryEnabled: true,
+              skillsEnabled: true,
+              dream: { status: "idle", jobId: null, error: null },
+            },
+            refetch: async () => ({}),
+          };
+        },
+        useKnowledgeRead: (_hostId, _target, file, enabled) => ({
+          isLoading: false,
+          isFetching: false,
+          error: null,
+          data: enabled && file ? { text: "Global note", revision: "r1" } : undefined,
+          refetch: async () => ({ data: { text: "Global note", revision: "r1" } }),
+        }),
+        useKnowledgeWrite: () => ({
+          isPending: false,
+          mutateAsync: async (payload) => {
+            knowledgeWrites.push(payload);
+            return { revision: "r2", journalId: "j1" };
+          },
+        }),
+      },
+      "./team-dialog": teamDialog,
+      "./team-ui": teamUi,
+    });
+
+    const { TeamScreen } = transpileAndLoad("client/team-screen.tsx", {
+      react: harness.react,
+      "react/jsx-runtime": harness.jsxRuntime,
+      "react-native": reactNative,
+      "@getpaseo/plugin/client/ui": {
+        ...ui,
+        ProviderIcon: hostTag("ProviderIcon"),
+        useToast: () => ({ show: () => {}, error: () => {} }),
+      },
+      "../shared/types": {
+        buildDuplicateEngineer,
+        isGlobalMemoryEnabled,
+        normalizeGuilds,
+        slugify,
+      },
+      "./dream-settings": { DreamSettingsCard: hostTag("DreamSettingsCardStub") },
+      "./engineer-editor": {
+        EngineerEditorModal: (props) => {
+          editorCalls.push(props);
+          return harness.jsxRuntime.jsx(hostTag("EngineerEditorStub"), { open: props.open });
+        },
+      },
+      "./host-data": {
+        getErrorMessage,
+        resolveEngineerModelSummary: () => ({ provider: "codex", label: "codex" }),
+        useAgentProfiles: () => ({ data: [], isLoading: false }),
+        useDeleteEngineer: () => ({ isPending: false, mutateAsync: async () => ({ deleted: true }) }),
+        useEngineersList: () => ({ data: { engineers }, isLoading: false, error: null, refetch: async () => {} }),
+        useProjectsList: () => ({ data: [{ id: "p1", name: "App", path: "/repo/app" }], isLoading: false }),
+      },
+      "./i18n": locI18n,
+      "./knowledge-manager": knowledgeManagerMod,
+      "./project-assignments": {
+        ProjectAssignmentEditor: hostTag("ProjectAssignmentEditorStub"),
+        ProjectAssignmentsList: hostTag("ProjectAssignmentsListStub"),
+      },
+      "./team-dialog": teamDialog,
+      "./team-ui": teamUi,
+    });
+
+    const baseProps = {
+      theme: createTestTheme(),
+      host: { id: "local" },
+      layout: { compact: false, platform: "web" },
+      params: {},
+    };
+    const mounted = harness.mount(TeamScreen, baseProps);
+    return { mounted, baseProps, editorCalls, knowledgeWrites, listQueries };
+  }
+
+  const engineers = [
+    makeEngineer({ slug: "alpha", name: "Alpha" }),
+    makeEngineer({ slug: "beta", name: "Beta", globalMemoryEnabled: false }),
+  ];
+
+  // English flow: tab label, Engineers listed above Dreaming settings, real KnowledgeManagerDialog edit+save, scrollWrapper hidden, deep-link dismissal
+  const enCtx = mountTeamScreen({ locale: "en", engineers });
+  try {
+    enCtx.mounted.act(() => findPressableByText(enCtx.mounted.tree(), "Memory and Dreaming").props.onPress());
+
+    const renderedText = textOf(enCtx.mounted.tree());
+    assert.match(renderedText, /Alpha/);
+    assert.match(renderedText, /Beta/);
+
+    const sectionOrder = [];
+    findAll(enCtx.mounted.tree(), (node) => {
+      if (node.type === "SettingsSection" && textOf(node).includes("Alpha")) {
+        sectionOrder.push("engineers-memory-list");
+      } else if (node.type === "DreamSettingsCardStub") {
+        sectionOrder.push("dream-settings");
+      }
+      return false;
+    });
+    assert.deepEqual(sectionOrder, ["engineers-memory-list", "dream-settings"]);
+
+    // Click Alpha row -> opens real KnowledgeManagerDialog targeting global scope for @alpha
+    enCtx.mounted.act(() =>
+      findOne(
+        enCtx.mounted.tree(),
+        (n) => n.type === "Pressable" && textOf(n).includes("@alpha"),
+        "Alpha global memory row",
+      ).props.onPress(),
+    );
+    assert.deepEqual(enCtx.listQueries.at(-1), { scope: "global", engineerSlug: "alpha" });
+    assert.ok(findDialogCard(enCtx.mounted.tree()));
+
+    // Underlying screen scrollWrapper is hidden from assistive tech while wide overlay is open
+    const scrollWrapper = findOne(
+      enCtx.mounted.tree(),
+      (n) => n.type === "View" && n.props["aria-hidden"] === true && n.props.accessibilityElementsHidden === true,
+      "hidden scrollWrapper",
+    );
+    assert.equal(scrollWrapper.props.pointerEvents, "none");
+
+    // Real file open -> edit -> save inside the modal writes to Alpha's global memory.md
+    enCtx.mounted.act(() =>
+      findOne(
+        enCtx.mounted.tree(),
+        (n) => n.type === "Pressable" && textOf(n).includes("memory.md"),
+        "memory.md row",
+      ).props.onPress(),
+    );
+    const editorInput = findOne(
+      findDialogCard(enCtx.mounted.tree()),
+      (n) => n.type === "TextInput",
+      "memory.md editor TextInput",
+    );
+    enCtx.mounted.act(() => editorInput.props.onChangeText("Updated global note"));
+    await enCtx.mounted.actAsync(async () => {
+      findPressableByText(findDialogCard(enCtx.mounted.tree()), "Save").props.onPress();
+      await Promise.resolve();
+    });
+    assert.equal(enCtx.knowledgeWrites.length, 1);
+    assert.deepEqual(enCtx.knowledgeWrites[0].target, { scope: "global", engineerSlug: "alpha" });
+    assert.deepEqual(enCtx.knowledgeWrites[0].file, { kind: "memory" });
+    assert.equal(enCtx.knowledgeWrites[0].text, "Updated global note");
+
+    // Deep-link navigation to a project dismisses the open global knowledge modal
+    enCtx.mounted.rerender({
+      ...enCtx.baseProps,
+      params: { tab: "projects", projectPath: "/repo/app", requestId: "req_1" },
+    });
+    assert.equal(
+      findAll(enCtx.mounted.tree(), (n) => n.type === "View" && n.props?.role === "dialog").length,
+      0,
+    );
+
+    // Re-open the global knowledge modal, then navigate via params.tab WITHOUT projectPath -> modal also closes
+    enCtx.mounted.rerender({
+      ...enCtx.baseProps,
+      params: { tab: "memory", requestId: "req_2" },
+    });
+    enCtx.mounted.act(() =>
+      findPressableByA11yLabel(enCtx.mounted.tree(), "Manage global knowledge for Alpha").props.onPress(),
+    );
+    assert.equal(
+      findAll(enCtx.mounted.tree(), (n) => n.type === "View" && n.props?.role === "dialog").length,
+      1,
+    );
+    enCtx.mounted.rerender({
+      ...enCtx.baseProps,
+      params: { tab: "engineers", requestId: "req_3" },
+    });
+    assert.equal(
+      findAll(enCtx.mounted.tree(), (n) => n.type === "View" && n.props?.role === "dialog").length,
+      0,
+    );
+  } finally {
+    enCtx.mounted.unmount();
+  }
+
+  // Simplified Chinese localization check on third tab label
+  const zhCtx = mountTeamScreen({ locale: "zh-CN", engineers });
+  try {
+    const zhTab = findPressableByText(zhCtx.mounted.tree(), "记忆与整理");
+    zhCtx.mounted.act(() => zhTab.props.onPress());
+    assert.match(textOf(zhCtx.mounted.tree()), /Alpha/);
+    assert.match(textOf(zhCtx.mounted.tree()), /Beta/);
+  } finally {
+    zhCtx.mounted.unmount();
+  }
+
+  // Empty engineers state in Memory and Dreaming tab offers Create CTA
+  const emptyCtx = mountTeamScreen({ locale: "en", engineers: [] });
+  try {
+    emptyCtx.mounted.act(() => findPressableByText(emptyCtx.mounted.tree(), "Memory and Dreaming").props.onPress());
+    const memorySection = findOne(
+      emptyCtx.mounted.tree(),
+      (n) => n.type === "SettingsSection",
+      "Empty memory SettingsSection",
+    );
+    emptyCtx.mounted.act(() =>
+      findOne(memorySection, (n) => n.type === "Pressable", "Create Engineer CTA").props.onPress(),
+    );
+    assert.equal(emptyCtx.editorCalls.at(-1).open, true);
+  } finally {
+    emptyCtx.mounted.unmount();
+  }
+});
+
+test("KnowledgeManagerDialog renders noticeably larger than standard TeamDialog on wide screens and still mounts cleanly on compact/native hosts", () => {
+  const defaultHarness = createReactHarness();
+  const { TeamDialog } = loadRealTeamDialog(defaultHarness);
+  const stdMount = defaultHarness.mount(TeamDialog, {
+    title: "Standard Dialog",
+    open: true,
+    onRequestClose: () => {},
+    theme: createTestTheme(),
+    compact: false,
+    platform: "web",
+    children: null,
+  });
+
+  const kmCtx = setupKnowledgeHarness();
+  const { KnowledgeManagerDialog } = kmCtx.mod;
+  const kmWideMount = kmCtx.harness.mount(KnowledgeManagerDialog, {
+    open: true,
+    onRequestClose: () => {},
+    hostId: "local",
+    target: { scope: "global", engineerSlug: "fe" },
+    title: "Frontend · Global Knowledge",
+    theme: kmCtx.theme,
+    compact: false,
+    platform: "web",
+  });
+
+  const kmCompactCtx = setupKnowledgeHarness();
+  const kmCompactMount = kmCompactCtx.harness.mount(kmCompactCtx.mod.KnowledgeManagerDialog, {
+    open: true,
+    onRequestClose: () => {},
+    hostId: "local",
+    target: { scope: "global", engineerSlug: "fe" },
+    title: "Frontend · Global Knowledge",
+    theme: kmCompactCtx.theme,
+    compact: true,
+    platform: "ios",
+  });
+
+  try {
+    const stdStyle = flattenStyle(findDialogCard(stdMount.tree()).props.style);
+    const kmStyle = flattenStyle(findDialogCard(kmWideMount.tree()).props.style);
+
+    assert.ok(
+      kmStyle.maxWidth > stdStyle.maxWidth,
+      `Knowledge modal maxWidth (${kmStyle.maxWidth}) must be wider than standard TeamDialog (${stdStyle.maxWidth})`,
+    );
+    assert.equal(stdStyle.height, undefined);
+    assert.ok(kmStyle.height, "Knowledge modal must expand height on wide screens");
+
+    // Wide editor has a larger minimum height than compact/native editor
+    kmWideMount.act(() =>
+      findOne(kmWideMount.tree(), (n) => n.type === "Pressable" && textOf(n).includes("memory.md"), "wide memory.md row").props.onPress(),
+    );
+    const wideEditorStyle = flattenStyle(
+      findOne(findDialogCard(kmWideMount.tree()), (n) => n.type === "TextInput", "wide editor").props.style,
+    );
+
+    const nativeModal = findOne(kmCompactMount.tree(), (n) => n.type === "Modal", "compact native Modal");
+    assert.equal(nativeModal.props.open, true);
+    kmCompactMount.act(() =>
+      findOne(kmCompactMount.tree(), (n) => n.type === "Pressable" && textOf(n).includes("memory.md"), "compact memory.md row").props.onPress(),
+    );
+    const compactEditorStyle = flattenStyle(
+      findOne(kmCompactMount.tree(), (n) => n.type === "TextInput", "compact editor").props.style,
+    );
+
+    assert.ok(
+      wideEditorStyle.minHeight > compactEditorStyle.minHeight,
+      `Wide editor minHeight (${wideEditorStyle.minHeight}) must exceed compact minHeight (${compactEditorStyle.minHeight})`,
+    );
+  } finally {
+    stdMount.unmount();
+    kmWideMount.unmount();
+    kmCompactMount.unmount();
+  }
+});
+
+test("JournalView Load more clears loading state when page 1 refreshes while a pagination request is in flight", async () => {
+  const harness = createReactHarness();
+  const { reactNative, ui } = createBaseReactNativeStub();
+  const teamUi = loadRealTeamUi(harness);
+
+  let resolveLoadMore;
+  const loadMorePromise = new Promise((resolve) => {
+    resolveLoadMore = resolve;
+  });
+
+  const firstPageState = {
+    isLoading: false,
+    isFetching: false,
+    error: null,
+    dataUpdatedAt: 100,
+    data: {
+      entries: [
+        {
+          id: "entry_1",
+          at: 1700000000000,
+          source: "ui",
+          agentId: null,
+          files: [{ kind: "memory" }],
+          canUndo: true,
+        },
+      ],
+      nextCursor: "cursor_2",
+    },
+    refetch: async () => ({}),
+  };
+
+  const { JournalView } = transpileAndLoad("client/journal-view.tsx", {
+    react: harness.react,
+    "react/jsx-runtime": harness.jsxRuntime,
+    "react-native": reactNative,
+    "@getpaseo/plugin/client": {
+      useRpc: () => () => loadMorePromise,
+    },
+    "@getpaseo/plugin/client/ui": {
+      Icon: ui.Icon,
+      useToast: () => ({ show: () => {}, error: () => {} }),
+    },
+    "../shared/rpc": { journalListRpc: {} },
+    "./i18n": i18nStub,
+    "./knowledge-data": {
+      formatKnowledgeFileLabel,
+      getErrorMessage,
+      isConflictError,
+      knowledgeTargetSignature,
+      normalizeKnowledgeTarget,
+      useJournalEntry: () => ({
+        isLoading: false,
+        error: null,
+        data: {
+          entry: firstPageState.data.entries[0],
+          changes: [{ file: { kind: "memory" }, before: "a", after: "b" }],
+        },
+      }),
+      useJournalList: () => ({ ...firstPageState }),
+      useJournalUndo: () => ({ isPending: false, mutateAsync: async () => ({ journalId: "u1" }) }),
+    },
+    "./team-ui": teamUi,
+  });
+
+  const props = {
+    hostId: "local",
+    target: { scope: "global", engineerSlug: "fe" },
+    theme: createTestTheme(),
+    compact: false,
+    active: true,
+  };
+
+  const mounted = harness.mount(JournalView, props);
+  try {
+    // Trigger Load more -> button enters loading state
+    mounted.act(() => findPressableByText(mounted.tree(), "Load more").props.onPress());
+    assert.ok(findPressableByText(mounted.tree(), "Loading..."));
+
+    // Page 1 refreshes (dataUpdatedAt advances) while Load more RPC is still in flight
+    firstPageState.dataUpdatedAt = 200;
+    mounted.rerender({ ...props });
+
+    // In-flight Load more resolves late (stale) -> loading must NOT stay stuck true
+    await mounted.actAsync(async () => {
+      resolveLoadMore({ entries: [], nextCursor: null });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const loadMoreBtn = findPressableByText(mounted.tree(), "Load more");
+    assert.equal(loadMoreBtn.props.disabled, false, "Load more must not stay stuck disabled after stale refresh");
   } finally {
     mounted.unmount();
   }

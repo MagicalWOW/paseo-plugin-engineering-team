@@ -95,7 +95,7 @@ function listFilesRecursive(dir, base = dir) {
 }
 
 describe("paseo-engineer-design skill structure and invariants", () => {
-  test("folder layout, frontmatter, naming, and size limits comply with Agent Skills rules", () => {
+  test("folder layout, frontmatter, naming, and thin-router SKILL.md limits comply with Agent Skills rules", () => {
     assert.equal(existsSync(SKILL_MD_PATH), true, "Missing skills/paseo-engineer-design/SKILL.md");
 
     const allFiles = listFilesRecursive(SKILL_DIR);
@@ -109,10 +109,10 @@ describe("paseo-engineer-design skill structure and invariants", () => {
 
     const skillMd = normalizeLf(readFileSync(SKILL_MD_PATH, "utf8"));
     const lines = skillMd.split("\n");
-    assert.ok(lines.length <= 500, `SKILL.md exceeds 500 lines (${lines.length})`);
+    assert.ok(lines.length <= 150, `Thin-router SKILL.md should stay concise (${lines.length} lines)`);
     assert.ok(
-      Buffer.byteLength(skillMd, "utf8") <= 20_000,
-      `SKILL.md exceeds 20,000-byte token budget`,
+      Buffer.byteLength(skillMd, "utf8") <= 12_000,
+      `Thin-router SKILL.md exceeds compact byte budget`,
     );
 
     const fmMatch = skillMd.match(/^---\n([\s\S]*?)\n---\n/);
@@ -135,8 +135,8 @@ describe("paseo-engineer-design skill structure and invariants", () => {
     assert.doesNotMatch(description, /:\s/, "Unquoted single-line description must not contain ': '");
 
     assert.ok(compatibility && compatibility.length <= 500, "Compatibility field must fit within 500 chars");
+    assert.match(compatibility, /Requires.*subagent/i, "Compatibility must require subagent support");
 
-    // No "When to use" section in the body (must live in frontmatter description)
     const body = skillMd.slice(fmMatch[0].length);
     assert.doesNotMatch(body, /^##\s+when to use\b/im, "Body must not have a 'When to use' section");
   });
@@ -146,7 +146,12 @@ describe("paseo-engineer-design skill structure and invariants", () => {
     const refFiles = readdirSync(REF_DIR)
       .filter((f) => f.endsWith(".md"))
       .sort();
-    assert.ok(refFiles.length >= 3, "Expected reference files in references/");
+    assert.deepEqual(refFiles, [
+      "audit-and-rewrite.md",
+      "blind-review.md",
+      "role-authoring.md",
+      "team-design.md",
+    ]);
 
     for (const refFile of refFiles) {
       const relPath = `references/${refFile}`;
@@ -156,14 +161,12 @@ describe("paseo-engineer-design skill structure and invariants", () => {
       );
 
       const content = normalizeLf(readFileSync(path.join(REF_DIR, refFile), "utf8"));
-      // One level deep: reference files must not link to other files in references/
       assert.doesNotMatch(
         content,
         /references\/[a-z0-9._-]+\.md/i,
         `${relPath} must not chain to another reference file`,
       );
 
-      // TOC anchor parity for every reference file that includes a Contents section (required > 100 lines)
       const toc = extractMarkdownSection(content, /^Contents$/i);
       const lineCount = content.split("\n").length;
       if (lineCount > 100) {
@@ -189,13 +192,11 @@ describe("paseo-engineer-design skill structure and invariants", () => {
       }
     }
 
-    // Every references/... path mentioned in SKILL.md must exist
     for (const match of skillMd.matchAll(/references\/[a-z0-9._-]+\.md/gi)) {
       const target = path.join(SKILL_DIR, match[0]);
       assert.equal(existsSync(target), true, `SKILL.md references missing file "${match[0]}"`);
     }
 
-    // No backslash paths, no personal/project leakage, no runtime-specific subagent tool names
     const allFiles = listFilesRecursive(SKILL_DIR);
     for (const rel of allFiles) {
       const content = normalizeLf(readFileSync(path.join(SKILL_DIR, rel), "utf8"));
@@ -215,29 +216,41 @@ describe("paseo-engineer-design skill structure and invariants", () => {
         /\b(?:invoke_subagent|define_subagent|send_message|run_workflow)\b/,
         `${rel} must describe subagents generically, not via runtime-specific tool names`,
       );
+      assert.doesNotMatch(
+        content,
+        /\b300\s+words?\b/i,
+        `${rel} must not enforce a fabricated 300-word limit`,
+      );
+      assert.doesNotMatch(
+        content,
+        /paseo-engineers project (?:list|assign|set-instructions|unassign)/i,
+        `${rel} must stay strictly at the global Engineer level`,
+      );
+      assert.doesNotMatch(
+        content,
+        /UNVERIFIED BY BLIND REVIEWER|cold-read self-audit/i,
+        `${rel} must require subagents with no self-review fallback`,
+      );
     }
   });
 
-  test("documented Paseo constraints, canonical example, sibling trigger separation, and README link stay in parity", () => {
+  test("Paseo constraints, divergent/convergent model, canonical example, reserved commands, and sibling parity hold", () => {
     const skillMd = normalizeLf(readFileSync(SKILL_MD_PATH, "utf8"));
-    const calMd = normalizeLf(
-      readFileSync(path.join(REF_DIR, "challenge-calibration.md"), "utf8"),
-    );
+    const authoringMd = normalizeLf(readFileSync(path.join(REF_DIR, "role-authoring.md"), "utf8"));
+    const teamMd = normalizeLf(readFileSync(path.join(REF_DIR, "team-design.md"), "utf8"));
+    const auditMd = normalizeLf(readFileSync(path.join(REF_DIR, "audit-and-rewrite.md"), "utf8"));
+    const blindMd = normalizeLf(readFileSync(path.join(REF_DIR, "blind-review.md"), "utf8"));
 
-    // Core Paseo technical invariants match runtime
+    // Core Paseo technical invariants
     assert.ok(
-      skillMd.includes(`\`${ENGINEER_SLUG_REGEX.toString()}\``),
-      `SKILL.md must document exact ENGINEER_SLUG_REGEX (${ENGINEER_SLUG_REGEX})`,
+      authoringMd.includes(`\`${ENGINEER_SLUG_REGEX.toString()}\``),
+      `role-authoring.md must document exact ENGINEER_SLUG_REGEX (${ENGINEER_SLUG_REGEX})`,
     );
-    assert.ok(skillMd.includes("72 characters"), "SKILL.md must document the 72-character slash command truncation limit");
-    assert.ok(skillMd.includes("180 characters"), "SKILL.md must document the 180-character roster truncation limit");
+    assert.ok(skillMd.includes("72 characters"), "SKILL.md must document 72-char slash command limit");
+    assert.ok(skillMd.includes("180 characters"), "SKILL.md must document 180-char roster limit");
     assert.ok(skillMd.includes("## "), "SKILL.md must document the '##' heading parser gotcha");
-    assert.ok(
-      /independent subagent|fresh-context/i.test(skillMd),
-      "SKILL.md must require an independent fresh-context subagent challenge review",
-    );
 
-    // Verify the parser actually drops content after an unrecognized `##` heading (codifying the gotcha)
+    // Verify parser actually drops lines after an unrecognized `##` heading
     const brokenMd = [
       "---",
       "slug: test-role",
@@ -259,12 +272,10 @@ describe("paseo-engineer-design skill structure and invariants", () => {
     const parsedBroken = parseEngineerMarkdown(brokenMd, "test-role");
     assert.equal(parsedBroken.jobDescription, "Kept line.");
 
-    // Canonical Engineer example in challenge-calibration.md matches Step 4 format, parses cleanly
-    // through parseEngineerMarkdown when given YAML frontmatter, fits slash/roster limits, and
-    // avoids reserved slash commands.
-    const mdBlocks = extractFencedBlocks(calMd, "markdown");
-    assert.equal(mdBlocks.length, 1, "Expected 1 canonical markdown Engineer example in challenge-calibration.md");
-    const exampleBlock = mdBlocks[0];
+    // Canonical Engineer example in role-authoring.md parses strictly and has zero hedging
+    const mdBlocks = extractFencedBlocks(authoringMd, "markdown");
+    assert.equal(mdBlocks.length, 2, "Expected 1 template block + 1 canonical example block in role-authoring.md");
+    const exampleBlock = mdBlocks[1];
     const exName = exampleBlock.match(/^- \*\*Name\*\*:\s*(.+)$/m)?.[1]?.trim();
     const exSlug = exampleBlock.match(/^- \*\*Slug\*\*:\s*(.+)$/m)?.[1]?.trim();
     const exGuilds = (exampleBlock.match(/^- \*\*Guilds\*\*:\s*(.+)$/m)?.[1] ?? "")
@@ -273,7 +284,7 @@ describe("paseo-engineer-design skill structure and invariants", () => {
       .filter(Boolean);
     assert.ok(exName && exSlug, "Canonical example must declare Name and Slug");
     const bodyStart = exampleBlock.indexOf("\n## Goal\n");
-    assert.ok(bodyStart !== -1, "Canonical example must include '## Goal' matching Step 4");
+    assert.ok(bodyStart !== -1, "Canonical example must include '## Goal'");
     const exampleSections = exampleBlock.slice(bodyStart + 1);
     const wrappedMd = [
       "---",
@@ -287,69 +298,48 @@ describe("paseo-engineer-design skill structure and invariants", () => {
     ].join("\n");
     const parsedExample = parseEngineerMarkdown(wrappedMd);
     StrictEngineerSchema.parse(parsedExample);
-    assert.ok(parsedExample.goal && parsedExample.jobDescription && parsedExample.successCriteria && parsedExample.whenToCall && parsedExample.whatNotToDo);
-    assert.equal(
-      RESERVED_SLASH_COMMANDS.has(parsedExample.slug),
-      false,
-      "Canonical example slug must not collide with a reserved slash command",
-    );
     assert.ok(
-      `${parsedExample.name} - ${parsedExample.goal}`.length <= 72,
-      `Canonical example '${parsedExample.name} - ${parsedExample.goal}' exceeds 72 chars`,
+      parsedExample.goal &&
+        parsedExample.jobDescription &&
+        parsedExample.successCriteria &&
+        parsedExample.whenToCall &&
+        parsedExample.whatNotToDo,
     );
-    assert.ok(
-      parsedExample.whenToCall.length <= 180,
-      `Canonical example When to Call exceeds 180 chars (${parsedExample.whenToCall.length})`,
-    );
-    // Verify canonical example preserves all sections and contains zero hedging / escape hatches
-    assert.equal(
-      serializeEngineerMarkdown(parsedExample).includes("Benchmark runtime before and after"),
-      true,
-    );
+    assert.equal(RESERVED_SLASH_COMMANDS.has(parsedExample.slug), false);
+    assert.ok(`${parsedExample.name} - ${parsedExample.goal}`.length <= 72);
+    assert.ok(parsedExample.whenToCall.length <= 180);
+    assert.equal(serializeEngineerMarkdown(parsedExample).includes("Benchmark runtime before and after"), true);
     assert.doesNotMatch(
       exampleBlock,
       /\b(?:up to|until .*proves otherwise|confirm(?:ed)? clean|leave it untouched|where appropriate|strive for|allowed to|feels|non-trivial|speculative)\b/i,
-      "Canonical Engineer example must not contain hedging, strawmen, weak permissions, or escape hatches",
-    );
-    assert.doesNotMatch(
-      calMd,
-      /Reject requirements that force extra code/i,
-      "challenge-calibration.md must not contain over-specified requirement-rejection boilerplate",
-    );
-    assert.match(
-      calMd,
-      /Leave things unsaid/i,
-      "challenge-calibration.md must teach the virtue of restraint and leaving things unsaid",
+      "Canonical Engineer example must not contain hedging or escape hatches",
     );
 
-    // Core skill principles and reserved slash-command parity codified as invariants
-    const teamMd = normalizeLf(readFileSync(path.join(REF_DIR, "team-design.md"), "utf8"));
-    assert.ok(
-      /Product Owner/.test(teamMd) &&
-        /Test Architect/.test(teamMd) &&
-        /Code Optimizer/.test(teamMd) &&
-        /Developer/.test(teamMd),
-      "team-design.md must establish the 4-role adversarial core",
+    // Architectural & domain invariants from real test drives
+    assert.match(authoringMd, /Divergent/i);
+    assert.match(authoringMd, /Convergent/i);
+    assert.match(authoringMd, /1,500 words/i);
+    assert.match(authoringMd, /Leave things unsaid/i);
+    assert.match(authoringMd, /research.*modern best practices/i);
+    assert.doesNotMatch(
+      authoringMd,
+      /Cut your first working design in half/i,
+      "Divergent Developers must not be told to slash their own code in half",
     );
-    assert.match(
-      calMd,
-      /do NOT need to understand/i,
-      "challenge-calibration.md ruthless subagent prompt must forbid context/sympathy",
-    );
-    assert.match(
-      calMd,
-      /Do NOT inspect workspace files/i,
-      "challenge-calibration.md blind reviewer must forbid workspace inspection",
-    );
-    assert.match(
-      teamMd,
-      /Do NOT inspect workspace files/i,
-      "team-design.md blind roster reviewer must forbid workspace inspection",
-    );
+    assert.match(teamMd, /exclusively on the global/i);
+    assert.match(teamMd, /open loops/i);
+    assert.match(teamMd, /dedicated authoring subagent/i);
+    assert.match(auditMd, /Preserve the existing slug/i);
+    assert.match(blindMd, /1,500 words/i);
+    assert.match(blindMd, /Non-blocking notes/i);
+    assert.match(blindMd, /do NOT need to understand/i);
+    assert.match(blindMd, /Do NOT inspect workspace files/i);
+    assert.match(blindMd, /Subagents are mandatory/i);
+
+    // Reserved slash-command parity across role-authoring.md and blind-review.md
     for (const [label, text] of [
-      ["SKILL.md", skillMd],
-      ["references/challenge-calibration.md", calMd],
-      ["references/team-design.md", teamMd],
+      ["references/role-authoring.md", authoringMd],
+      ["references/blind-review.md", blindMd],
     ]) {
       for (const reserved of RESERVED_SLASH_COMMANDS) {
         assert.ok(
@@ -359,18 +349,12 @@ describe("paseo-engineer-design skill structure and invariants", () => {
       }
     }
 
-    // Sibling skill trigger separation and README documentation
+    // Sibling skill trigger separation and README link
     const siblingSkillMd = normalizeLf(readFileSync(SIBLING_SKILL_MD_PATH, "utf8"));
     const siblingDesc = siblingSkillMd.match(/^description:\s*(.+)$/m)?.[1] ?? "";
-    assert.ok(
-      siblingDesc.includes(SKILL_NAME),
-      `skills/paseo-engineers/SKILL.md description should reference ${SKILL_NAME} in its Not for clause`,
-    );
+    assert.ok(siblingDesc.includes(SKILL_NAME));
 
     const readme = normalizeLf(readFileSync(README_PATH, "utf8"));
-    assert.ok(
-      readme.includes(`skills/${SKILL_NAME}/`),
-      `README.md must link to skills/${SKILL_NAME}/`,
-    );
+    assert.ok(readme.includes(`skills/${SKILL_NAME}/`));
   });
 });

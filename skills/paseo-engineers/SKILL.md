@@ -1,6 +1,6 @@
 ---
 name: paseo-engineers
-description: Use when setting up, inspecting, or updating Paseo Engineers, guilds, model or profile settings, memory/skills toggles, or per-project team assignments (.paseo/engineers.json), even if the user only asks to configure their Paseo engineering team, add or rename an Engineer, or change a project's default Engineer. Not for messaging or calling active Engineers during a session, editing Engineer memory or skill files, or developing Paseo plugins.
+description: Use when setting up, inspecting, or updating Paseo Engineers, guilds, model or profile settings, memory/skills toggles, or per-project team assignments (.paseo/engineers.json), even if the user only asks to configure their Paseo engineering team, add or rename an Engineer, or change a project's default Engineer. Not for designing team structure or authoring and sharpening Engineer role descriptions (use paseo-engineer-design), messaging or calling active Engineers during a session, editing Engineer memory or skill files, or developing Paseo plugins.
 compatibility: Requires Node.js 20+ and the paseo-engineers CLI (on PATH, from an installed paseo-engineers Paseo plugin, or in a local checkout). Optional paseo CLI or Paseo MCP access for inspecting daemon profiles, providers, models, and registered projects.
 ---
 

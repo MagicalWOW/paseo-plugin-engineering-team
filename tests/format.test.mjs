@@ -803,3 +803,153 @@ test("malformed memory/skills booleans and _shared engineer slug are rejected", 
   assert.throws(() => parseCanonicalMarkdown("---\nslug: _shared\nname: Shared\n---\n", "_shared"), /Invalid engineer slug/);
   assert.throws(() => parseProjectTeam('{"version":1,"engineers":{"_shared":{"instructions":""}}}'), /Invalid engineer slug/);
 });
+
+test("arbitrary ## subheadings inside all five field bodies are preserved verbatim across parse and serialize", () => {
+  const eng = makeEngineer({
+    slug: "h2-body",
+    name: "H2 Body",
+    guilds: ["Core"],
+    goal: "Ship clean parsing.\n\n## Secondary Goal Note\n\nStill part of Goal.",
+    jobDescription: [
+      "## Architecture",
+      "",
+      "Own the core module.",
+      "",
+      "## Verification ##",
+      "",
+      "Run real tests.",
+      "",
+      "##   Edge   Cases",
+      "",
+      "Keep every line after an unrecognized H2.",
+    ].join("\n"),
+    successCriteria: [
+      "## Measurable Outcomes",
+      "",
+      "- Zero dropped lines.",
+      "- Exact round-trip.",
+    ].join("\n"),
+    whenToCall: "## Early Triggers\n\nBefore writing code.",
+    whatNotToDo: "## Hard Bans\n\nNever drop user sections.\n\n\\## Literal Escaped Non-Reserved",
+  });
+
+  const md = assertTripleRoundTrip(eng);
+
+  // Arbitrary ## subheadings are written cleanly with no backslash escaping.
+  assert.ok(md.includes("\n## Secondary Goal Note\n"));
+  assert.ok(md.includes("\n## Architecture\n"));
+  assert.ok(md.includes("\n## Verification ##\n"));
+  assert.ok(md.includes("\n## Measurable Outcomes\n"));
+  assert.ok(md.includes("\n## Early Triggers\n"));
+  assert.ok(md.includes("\n## Hard Bans\n"));
+  assert.ok(md.includes("\n\\## Literal Escaped Non-Reserved\n"));
+  assert.equal(md.includes("\\## Architecture"), false);
+  assert.equal(md.includes("\\\\## Literal Escaped Non-Reserved"), false);
+
+  // Unrecognized ## headings before the first recognized section remain ignored preamble.
+  const withPreamble = buildMd({
+    slug: "h2-preamble",
+    name: "H2 Preamble",
+    body: [
+      "# Ignored Title",
+      "",
+      "## Ignored Preamble Heading",
+      "",
+      "Preamble line.",
+      "",
+      "## Goal",
+      "",
+      "Real goal.",
+      "",
+      "## Inside Goal Subheading",
+      "",
+      "Kept inside goal.",
+    ],
+  });
+  assertTripleParse(
+    withPreamble,
+    "h2-preamble",
+    makeEngineer({
+      slug: "h2-preamble",
+      name: "H2 Preamble",
+      guilds: [],
+      goal: "Real goal.\n\n## Inside Goal Subheading\n\nKept inside goal.",
+      jobDescription: "",
+      whenToCall: "",
+      whatNotToDo: "",
+    }),
+  );
+});
+
+test("reserved ## section headings and literal backslash escapes inside field bodies round-trip losslessly", () => {
+  const eng = makeEngineer({
+    slug: "h2-reserved",
+    name: "H2 Reserved",
+    guilds: ["QA"],
+    goal: "Review specs.\n\n## Goal\nNested goal example.",
+    jobDescription: [
+      "Check all sections in a spec:",
+      "",
+      "## Goal",
+      "Spec goal line.",
+      "",
+      "##   JOB   DESCRIPTION   ###  ",
+      "Nested job description example.",
+      "",
+      "## Success Criteria",
+      "Nested criteria example.",
+      "",
+      "## When to Call ##",
+      "Nested when-to-call example.",
+      "",
+      "## What Not to Do",
+      "Nested ban example.",
+      "",
+      "\\## Goal",
+      "\\\\## What Not to Do",
+      "## Goal #not-a-closing-hash",
+      " ## Goal",
+      "```md",
+      "## Goal",
+      "\\## Goal",
+      "```",
+    ].join("\n"),
+    successCriteria: "## What Not to Do\nVerify nested headings survive.",
+    whenToCall: "## Job Description\nWhen editing markdown parsers.",
+    whatNotToDo: "## Success Criteria\nNever corrupt fields on reload.",
+  });
+
+  const md = assertTripleRoundTrip(eng);
+
+  // Reserved headings outside fences are backslash-escaped on disk; non-reserved and fenced lines stay untouched.
+  assert.ok(md.includes("\n\\## Goal\nSpec goal line."));
+  assert.ok(md.includes("\n\\##   JOB   DESCRIPTION   ###  \n"));
+  assert.ok(md.includes("\n\\## Success Criteria\nNested criteria example."));
+  assert.ok(md.includes("\n\\## When to Call ##\n"));
+  assert.ok(md.includes("\n\\## What Not to Do\nNested ban example."));
+  assert.ok(md.includes("\n\\\\## Goal\n"));
+  assert.ok(md.includes("\n\\\\\\## What Not to Do\n"));
+  assert.ok(md.includes("\n## Goal #not-a-closing-hash\n"));
+  assert.ok(md.includes("\n ## Goal\n"));
+  assert.ok(md.includes("```md\n## Goal\n\\## Goal\n```"));
+
+  // CRLF and lone CR inputs containing reserved headings also escape and round-trip cleanly.
+  const crlfEng = makeEngineer({
+    slug: "h2-crlf",
+    name: "H2 CRLF",
+    jobDescription: "Top line.\r\n## Goal\r\nAfter CRLF.\r## What Not to Do\rAfter CR.",
+    whatNotToDo: "Keep separate.",
+  });
+  const crlfMd = serializeCanonicalMarkdown(crlfEng);
+  for (const [, parse] of PARSERS) {
+    assert.deepEqual(
+      parse(crlfMd, "h2-crlf"),
+      makeEngineer({
+        slug: "h2-crlf",
+        name: "H2 CRLF",
+        jobDescription: "Top line.\n## Goal\nAfter CRLF.\n## What Not to Do\nAfter CR.",
+        whatNotToDo: "Keep separate.",
+      }),
+    );
+  }
+});

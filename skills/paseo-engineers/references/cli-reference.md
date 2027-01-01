@@ -216,7 +216,7 @@ When implementing UI features, fixing layout bugs, or reviewing UX flows.
 Do not modify backend schemas without coordinating first.
 ```
 
-Serialization notes: `globalMemoryEnabled` and `globalSkillsEnabled` are written in frontmatter only when explicitly set. `## Goal`, `## Job Description`, `## When to Call`, and `## What Not to Do` are always written on disk (heading only when empty). Only `## Success Criteria` is omitted from disk when empty. All empty sections are omitted from the injected session prompt.
+Serialization notes: `globalMemoryEnabled` and `globalSkillsEnabled` are written in frontmatter only when explicitly set. `## Goal`, `## Job Description`, `## When to Call`, and `## What Not to Do` are always written on disk (heading only when empty). Only `## Success Criteria` is omitted from disk when empty. Arbitrary `##` subheadings inside field bodies are preserved verbatim; un-fenced lines matching one of the five reserved `##` section headings are backslash-escaped on disk (for example `\## Goal`) and unescaped on parse. All empty sections are omitted from the injected session prompt.
 
 Project team JSON (`<project>/.paseo/engineers.json`):
 

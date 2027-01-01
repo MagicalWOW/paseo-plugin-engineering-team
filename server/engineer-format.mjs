@@ -613,6 +613,64 @@ function matchSectionHeading(heading) {
   }
 }
 
+// Matches an ATX `##` heading with optional leading backslash escapes and optional CommonMark closing `#`s.
+const SECTION_HEADING_LINE_REGEX = /^(\\*)##[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$/;
+const FENCE_OPEN_REGEX = /^[ ]{0,3}(`{3,}|~{3,})(.*)$/;
+const FENCE_CLOSE_REGEX = /^[ ]{0,3}(`{3,}|~{3,})[ \t]*$/;
+
+function updateFenceState(line, activeFence) {
+  if (activeFence) {
+    const closeMatch = line.match(FENCE_CLOSE_REGEX);
+    if (
+      closeMatch &&
+      closeMatch[1][0] === activeFence.char &&
+      closeMatch[1].length >= activeFence.len
+    ) {
+      return { insideFence: true, nextFence: null };
+    }
+    return { insideFence: true, nextFence: activeFence };
+  }
+
+  const openMatch = line.match(FENCE_OPEN_REGEX);
+  if (openMatch) {
+    const marker = openMatch[1];
+    const info = openMatch[2] ?? "";
+    // Per CommonMark, backtick fence info strings cannot contain backticks.
+    if (marker[0] === "~" || !info.includes("`")) {
+      return {
+        insideFence: true,
+        nextFence: { char: marker[0], len: marker.length },
+      };
+    }
+  }
+
+  return { insideFence: false, nextFence: null };
+}
+
+function normalizeBodySection(value) {
+  return String(value ?? "").replace(/\r\n?/g, "\n").trim();
+}
+
+function escapeSectionBody(content) {
+  if (!content) return "";
+  let activeFence = null;
+  return content
+    .split("\n")
+    .map((line) => {
+      const { insideFence, nextFence } = updateFenceState(line, activeFence);
+      activeFence = nextFence;
+      if (insideFence) {
+        return line;
+      }
+      const match = line.match(SECTION_HEADING_LINE_REGEX);
+      if (match && matchSectionHeading(match[2] ?? "")) {
+        return `\\${line}`;
+      }
+      return line;
+    })
+    .join("\n");
+}
+
 function parseBodySections(body) {
   const sections = {
     goal: [],
@@ -626,40 +684,29 @@ function parseBodySections(body) {
   let activeFence = null;
 
   for (const line of body.split("\n")) {
-    if (activeFence) {
+    const { insideFence, nextFence } = updateFenceState(line, activeFence);
+    activeFence = nextFence;
+
+    if (insideFence) {
       if (currentSection) {
         sections[currentSection].push(line);
       }
-      const closeMatch = line.match(/^[ ]{0,3}(`{3,}|~{3,})[ \t]*$/);
-      if (
-        closeMatch &&
-        closeMatch[1][0] === activeFence.char &&
-        closeMatch[1].length >= activeFence.len
-      ) {
-        activeFence = null;
-      }
       continue;
     }
 
-    const openMatch = line.match(/^[ ]{0,3}(`{3,}|~{3,})(.*)$/);
-    if (openMatch) {
-      const marker = openMatch[1];
-      const info = openMatch[2] ?? "";
-      // Per CommonMark, backtick fence info strings cannot contain backticks.
-      if (marker[0] === "~" || !info.includes("`")) {
-        activeFence = { char: marker[0], len: marker.length };
+    const headingMatch = line.match(SECTION_HEADING_LINE_REGEX);
+    if (headingMatch) {
+      const matchedSection = matchSectionHeading(headingMatch[2] ?? "");
+      if (matchedSection) {
+        if ((headingMatch[1] ?? "").length === 0) {
+          currentSection = matchedSection;
+          continue;
+        }
         if (currentSection) {
-          sections[currentSection].push(line);
+          sections[currentSection].push(line.slice(1));
         }
         continue;
       }
-    }
-
-    // Per CommonMark ATX headings: optional closing sequence of `#` preceded by whitespace.
-    const headingMatch = line.match(/^##[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$/);
-    if (headingMatch) {
-      currentSection = matchSectionHeading(headingMatch[1] ?? "");
-      continue;
     }
 
     if (currentSection) {
@@ -832,13 +879,13 @@ export function serializeEngineerMarkdown(value) {
 
   lines.push("---");
 
-  const successCriteria = String(value.successCriteria ?? "").trim();
+  const successCriteria = normalizeBodySection(value.successCriteria);
   const sectionBlocks = [
-    ["Goal", String(value.goal ?? "").trim()],
-    ["Job Description", String(value.jobDescription ?? "").trim()],
+    ["Goal", normalizeBodySection(value.goal)],
+    ["Job Description", normalizeBodySection(value.jobDescription)],
     ...(successCriteria.length > 0 ? [["Success Criteria", successCriteria]] : []),
-    ["When to Call", String(value.whenToCall ?? "").trim()],
-    ["What Not to Do", String(value.whatNotToDo ?? "").trim()],
+    ["When to Call", normalizeBodySection(value.whenToCall)],
+    ["What Not to Do", normalizeBodySection(value.whatNotToDo)],
   ];
 
   for (const [heading, content] of sectionBlocks) {
@@ -846,7 +893,7 @@ export function serializeEngineerMarkdown(value) {
     lines.push(`## ${heading}`);
     if (content.length > 0) {
       lines.push("");
-      lines.push(content);
+      lines.push(escapeSectionBody(content));
     }
   }
 

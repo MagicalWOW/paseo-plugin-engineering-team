@@ -948,6 +948,44 @@ test("buildEngineerRolePrompt includes Success Criteria right after Job Descript
   assert.equal(parsed.successCriteria, "");
 });
 
+test("saveEngineer, getEngineer, and buildEngineerRolePrompt preserve full fields containing ## subheadings", async () => {
+  const env = await createTempEnv("paseo-engineers-h2-fields-");
+  try {
+    const input = makeEngineer({
+      slug: "markdown-heavy",
+      name: "Markdown Heavy",
+      guilds: ["Core"],
+      goal: "Preserve headings.\n\n## Goal Details\nKeep goal complete.",
+      jobDescription: [
+        "Lead architecture.",
+        "",
+        "## Core Principles",
+        "- Keep all sections intact.",
+        "",
+        "## Goal",
+        "Even reserved heading names stay inside Job Description.",
+      ].join("\n"),
+      successCriteria: "## Exit Checks\n- Every line renders in the prompt.",
+      whenToCall: "## Trigger Matrix\nWhen editing markdown definitions.",
+      whatNotToDo: "## Forbidden Shortcuts\nNever truncate after ##.",
+    });
+
+    await saveEngineer(input);
+    invalidateEngineersCache();
+    const reloaded = await getEngineer("markdown-heavy");
+    assert.deepEqual(reloaded, input);
+
+    const rolePrompt = buildEngineerRolePrompt(reloaded, "");
+    assert.ok(rolePrompt.includes(`### Goal\n\n${input.goal}`));
+    assert.ok(rolePrompt.includes(`### Job Description\n\n${input.jobDescription}`));
+    assert.ok(rolePrompt.includes(`### Success Criteria\n\n${input.successCriteria}`));
+    assert.ok(rolePrompt.includes(`### When to Call\n\n${input.whenToCall}`));
+    assert.ok(rolePrompt.includes(`### What Not to Do\n\n${input.whatNotToDo}`));
+  } finally {
+    await env.cleanup();
+  }
+});
+
 test("buildTeamRosterPrompt and formatAttributedMessage include steering and anti-queue collaboration guidance", () => {
   const antiQueuePattern = /(?:never|not|avoid|don't|do not|instead of|rather than)[^.\n]*\bqueu(?:e|ed|ing|eing)\b/i;
   const fe = makeEngineer({ slug: "fe", name: "Frontend", guilds: ["UX"] });

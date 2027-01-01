@@ -231,6 +231,11 @@ describe("paseo-engineer-design skill structure and invariants", () => {
         /UNVERIFIED BY BLIND REVIEWER|cold-read self-audit/i,
         `${rel} must require subagents with no self-review fallback`,
       );
+      assert.doesNotMatch(
+        content,
+        /\bDocument Architect\b/,
+        `${rel} must use "Documentation Architect", not "Document Architect"`,
+      );
     }
   });
 
@@ -318,7 +323,7 @@ describe("paseo-engineer-design skill structure and invariants", () => {
         parsedExample.whatNotToDo,
     );
     assert.equal(RESERVED_SLASH_COMMANDS.has(parsedExample.slug), false);
-    assert.ok(`${parsedExample.name} - ${parsedExample.goal}`.length <= 72);
+    assert.ok(parsedExample.goal.length <= 180);
     assert.ok(parsedExample.whenToCall.length <= 180);
     assert.equal(serializeEngineerMarkdown(parsedExample).includes("Benchmark runtime before and after"), true);
     assert.doesNotMatch(
@@ -341,9 +346,21 @@ describe("paseo-engineer-design skill structure and invariants", () => {
     assert.match(teamMd, /exclusively on the global/i);
     assert.match(teamMd, /open loops/i);
     assert.match(teamMd, /dedicated authoring subagent/i);
+    assert.match(authoringMd, /AGENTS\.md/);
+    assert.match(authoringMd, /role-specific project instructions/i);
+    assert.match(authoringMd, /Documentation Architect/);
+    assert.match(teamMd, /Documentation Architect/);
+    assert.match(teamMd, /Who knows to call whom/i);
     assert.match(auditMd, /Preserve the existing slug/i);
     assert.match(blindMd, /1,500 words/i);
     assert.match(blindMd, /Non-blocking notes/i);
+    assert.match(blindMd, /blow the user away/i);
+    assert.match(blindMd, /positively as well as negatively/i);
+    assert.doesNotMatch(
+      blindMd,
+      />\s*72\s*chars/i,
+      "blind-review.md must allow Goal up to 180 chars instead of failing at 72 chars",
+    );
     assert.match(blindMd, /do NOT need to understand/i);
     assert.match(blindMd, /Do NOT inspect workspace files/i);
     assert.match(blindMd, /Subagents are mandatory/i);

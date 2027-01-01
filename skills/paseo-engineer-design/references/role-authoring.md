@@ -44,9 +44,10 @@ LLMs default to safe, average competence and look for the fastest excuse to decl
 
 - **Length guidance**: A `Job Description` up to **~1,500 words** is still good. Going beyond ~1,500 words is **not forbidden**, just not optimal - treat it as a signal to consider moving reference manuals or long checklists into a referenced skill, while keeping non-negotiable rulebooks inline if the user wants them there. Never put step-by-step "how-to" procedures inside `Job Description` regardless of length.
 - **Layer separation**:
-  - **Global Engineer definition**: cross-project impossible bars, key anti-cheating bans, trade-off winners, pushback/autonomy rules, verification expectations, and short taste red lines.
+  - **Global Engineer definition**: cross-project impossible bars, key anti-cheating bans, trade-off winners, pushback/autonomy rules, verification expectations, specialist-calling rules where needed, and short taste red lines.
   - **Referenced skill**: long style guides, domain manuals, multi-step procedures, or format specifications (load by name from `Job Description`).
-  - **Project instructions (`.paseo/engineers.json`)**: repo paths, stack rules, build/test commands, brand/product names, and repo-specific constraints. Never put these in a global Engineer (and leave editing `.paseo/engineers.json` to the `paseo-engineers` skill).
+  - **Role-specific project instructions (`.paseo/engineers.json`)**: project guidance that applies only to one Engineer (for example a project's design tokens for `Visual Designer`, or a site's audience rules for `Technical Writer`). Never put these in a global Engineer; manage them through the `paseo-engineers` skill.
+  - **Project `AGENTS.md`** (outside this plugin and skill): general project-wide rules shared by every role (repo paths, tech stack, build/test commands, shared repo constraints). Never put these in a global Engineer or in role-specific `.paseo/engineers.json` instructions.
 - **Researching modern best practices is NOT filler**: Bare `"follow best practices"` tells the model to guess from training data and is useless filler. Explicitly ordering the Engineer to **research online what current modern best practices and APIs are** for the platform pushes the model past stale training data and belongs in builder and strategy roles.
 
 ## Timeless LLM defaults to break
@@ -83,7 +84,7 @@ Spot obvious fluff, sneaky hedging, AND lawyerly over-specification:
 ### Goal
 
 - **Weak**: `Help the team maintain clean, fast, and maintainable code across projects.`
-- **Sharp**: `Halve executable code. Cut wall-clock runtime by 1/3.` (`Code Optimizer - Halve executable code. Cut wall-clock runtime by 1/3.` = 70 chars <= 72.)
+- **Sharp**: `Halve executable code. Cut wall-clock runtime by 1/3.` (Short and front-loaded; `Goal` up to 180 chars is fine, while keeping key words early helps 72-char slash menus.)
 
 ### Challenge bar
 
@@ -121,6 +122,10 @@ Spot obvious fluff, sneaky hedging, AND lawyerly over-specification:
 
 - **Title (`Name`)**: use a recognizable professional title (`Developer`, `Test Architect`, `Code Optimizer`, `Visual Designer`, `Product Owner`).
 - **Slug**: match `/^[a-z0-9][a-z0-9_-]*$/`, start with a letter `a-z` (never a digit), and never collide after underscore-to-hyphen normalization (`_` -> `-`) with Paseo's 31 reserved slash commands: `cancel`, `clear`, `compact`, `config`, `cost`, `diff`, `dream`, `engineer`, `engineers`, `exit`, `fork`, `guild`, `help`, `init`, `learn`, `memory`, `mode`, `model`, `new`, `permissions`, `plan`, `quit`, `rename`, `reset`, `resume`, `review`, `settings`, `status`, `stop`, `team`, `usage`.
+- **Calling other specialists**:
+  - Coordinator roles (such as `Product Owner`) must be told to check which Engineers are assigned to the project and call whichever specialists fit the task.
+  - Delegating specialists must explicitly name the specialist they delegate to (for example `Documentation Architect` must know to call `Technical Writer` for page writing, otherwise it will write pages itself).
+  - Roles whose follow-up is orchestrated by a coordinator do not need to mention the downstream role (for example `Developer` does not need to know `Code Optimizer` runs afterward, because `Product Owner` calls it).
 - **Exact 5-field draft template** (keep all five `##` delimiters; arbitrary `##` subheadings inside field bodies are preserved by Paseo, while `###` or `####` nest cleanly under the injected `###` field headings):
 
 ```markdown
@@ -130,7 +135,7 @@ Spot obvious fluff, sneaky hedging, AND lawyerly over-specification:
 
 ## Goal
 
-<One sharp outcome line. Hard ceiling: `${name} - ${goal}` <= 72 characters.>
+<One sharp outcome line, <= 180 characters. Front-load the distinguishing words because slash menus truncate `${name} - ${goal}` at 72 characters.>
 
 ## Job Description
 

@@ -50,8 +50,8 @@ Present the blind reviewer verdict (plus any verbatim pass-3 critique), the revi
 
 ## Gotchas
 
-- **Strict truncation**: Slash commands truncate `${name} - ${goal}` at 72 characters; teammate rosters truncate `Goal` and `When to Call` at 180 characters each.
-- **Global files leak across every project**: never put repository paths, personal names, brand names, credentials, or project-specific instructions in a global Engineer.
+- **Truncation limits**: `Goal` and `When to Call` may be up to 180 characters each (Paseo's teammate roster limit). Slash menus truncate `${name} - ${goal}` at 72 characters, so front-load the distinguishing words in `Goal`.
+- **Global files leak across every project**: never put general project rules (those belong in the project's `AGENTS.md`) or role-specific project overrides (those belong in `.paseo/engineers.json` via `paseo-engineers`) in a global Engineer.
 - **Fresh tab required after edits**: Paseo reloads saved `.md` files automatically, but open Engineer tabs keep their startup role snapshot until a new tab opens (remind the user after updates).
 
 ## Done when

@@ -20,5 +20,5 @@ When auditing the whole global team, use the 9-column global roster schema and t
    - Missing divergent or convergent side in any major workflow (remembering that the human can be the convergent side, open pushback loops are valid, and a global role's counterpart may live on other projects).
    - Overlapping `Owns` or `When to Call` triggers across sibling roles.
    - Upstream roles dictating technical details or finished wording, or solo-unsafe handoffs.
-   - Project-specific details leaked into global Engineer definitions.
+   - Project-specific details leaked into global Engineer definitions (general project rules belong in `AGENTS.md`; role-specific project overrides belong in `.paseo/engineers.json`).
 3. Run the blind ruthless roster review on the proposed cleaned-up roster, get user sign-off on structural changes, run a brand-new blind ruthless review subagent on **every surviving role** (zero self-certifying existing roles), and use the per-role authoring subagent pipeline to rewrite every role that needs work until it returns `PASS`.

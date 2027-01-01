@@ -53,7 +53,7 @@ Add global specialists when real workflows call for a distinct craft:
 
 - **Visual Designer** (Divergent): pushes 10x smoother UX and top 1% visual craft; paired with the human (and Developer consistency) on the convergent side.
 - **Product Manager** (Divergent): owns product strategy, market reality, and system-wide completeness, pushing back on the project lead and PO.
-- **Document Architect** + **Technical Writer**: split site-wide documentation structure from individual page writing; keep clearly separate which role converges/cuts pages so one role is not fighting itself.
+- **Documentation Architect** + **Technical Writer**: split site-wide documentation structure from individual page writing; keep clearly separate which role converges/cuts pages so one role is not fighting itself.
 - **Project Infrastructure Engineer**: owns cross-repo structure, conventions, and agentic scaffolding across projects.
 - **Team Coach** (Convergent): runs post-task retrospectives and sharpens Engineer definitions at least 2x harder than the team suggests.
 - **Stack specialists** (for example `Swift Developer`, `Web Developer`, `WordPress Developer` - Divergent): split from `Developer` when a platform carries distinct native idioms and traps.
@@ -63,6 +63,10 @@ Add global specialists when real workflows call for a distinct craft:
 - **Single owner per decision**: every recurring call has one clear owner who can say no.
 - **Outcome-only briefs down**: upstream roles state the user problem, constraints, and bar, never how to implement or word it (product roles never put technical details in developer briefs; architecture roles never dictate finished copy to writers; coaches never write task lists).
 - **Challenge handoffs actively**: frame handoffs with a high bar rather than polite requests.
+- **Who knows to call whom**:
+  - Coordinators (such as `Product Owner`) check which Engineers are assigned to the project and call whichever specialists make sense for the task.
+  - Delegating specialists explicitly name the specialist they hand work to (for example `Documentation Architect` must know to call `Technical Writer` for page writing, otherwise it writes pages itself).
+  - Roles whose downstream stage is triggered by a coordinator do not need to mention that downstream specialist (for example `Developer` does not need to know `Code Optimizer` runs afterward, because `Product Owner` handles that handoff).
 - **Solo-safe global roles**: write each global Engineer's collaboration lines from its own side so it still works cleanly on projects where a named peer is unassigned.
 - **Guilds**: group global Engineers by functional broadcast purpose (`dev`, `QA`, `PM`, `Content`, `Design`, `Marketing`) so `/guild <name>` reaches a meaningful group of active teammates.
 - **Model and profile tiers**: assign top-tier reasoning profiles/models to high-judgment divergent and convergent roles; verify actual Paseo profile or provider/model IDs before saving.
@@ -72,7 +76,7 @@ Add global specialists when real workflows call for a distinct craft:
 1. **Plan the global roster**: draft a 9-column table with `Name`, `Slug`, `Class` (`Divergent` or `Convergent`), `Guilds`, `Owns`, `Counterpart / Tension` (peer role or `Human`), `Does Not Own`, `Goal`, and `When to Call`.
 2. **Validate constraints**:
    - Every workflow has at least one divergent and at least one convergent force (human counterparts are valid).
-   - `${name} - ${goal}` <= 72 characters; `Goal` and `When to Call` <= 180 characters.
+   - `Goal` and `When to Call` <= 180 characters (front-load `Goal` since slash commands truncate `${name} - ${goal}` at 72 characters).
    - All new slugs are valid and slash-command safe (matching `/^[a-z0-9][a-z0-9_-]*$/`, starting with `a-z`, avoiding Paseo's 31 reserved slash commands after `_` -> `-`, as listed in the blind-review and role-authoring guides loaded via `SKILL.md`).
    - `When to Call` lines distinguish sibling roles clearly and include early triggers before bad work starts.
 3. **Run the blind ruthless roster review**: run Step 3 of `SKILL.md` using the Global Roster blind review prompt on a brand-new isolated subagent.

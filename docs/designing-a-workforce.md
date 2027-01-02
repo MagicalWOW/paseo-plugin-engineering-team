@@ -44,7 +44,7 @@ An *open loop* leaves one side of the tension with you or with a coordinator ins
 
 For software delivery, start with four global Workers. The core has two divergent roles and two convergent roles, and it covers a request from intake to verified code.
 
-If you start with the three-Worker quickstart in [`README.md`](../README.md), with a Project Manager as default coordinator, a Developer, and a combined Tester/Code Optimizer, the natural next step as project complexity grows is to split verification into separate Test Architect and Code Optimizer roles and use a Product Owner as the default receiver.
+If you start with the three-Worker quickstart in [`README.md`](../README.md), with a Project Manager as default coordinator, a Developer, and a Code Optimizer handling tests and code reduction, the natural next step as project complexity grows is to split verification into separate Test Architect and Code Optimizer roles and use a Product Owner as the default receiver.
 
 | Worker | Direction | What the Worker owns |
 | --- | --- | --- |
@@ -116,9 +116,9 @@ In a workspace, `/team` messages every active Worker in a team. Between Workers,
 
 ### Match model tiers to judgment
 
-Assign model or Agent Profile tiers by the judgment the role requires. High-judgment divergent and convergent roles need your strongest reasoning tier, because they frame problems, invent solutions, or reject plausible but weak work. Narrow roles with a tight checklist and a stable format can often run on a faster or lower-cost tier.
+Assign model tiers by the judgment the role requires. High-judgment divergent and convergent roles need your strongest reasoning tier, because they frame problems, invent solutions, or reject plausible but weak work. Narrow roles with a tight checklist and a stable format can often run on a faster or lower-cost tier.
 
-Before you save a Worker, verify the Agent Profile name, or the provider and model identifiers, in Paseo. A plausible name that does not exist on the host does not route as you expect. Recheck the tier after real tasks: promote a Worker that keeps missing subtle defects, and move routine work down a tier only when quality stays steady without extra review.
+Before you save a Worker, verify the provider and model in Paseo. A plausible name that does not exist on the host does not route as you expect. Recheck the tier after real tasks: promote a Worker that keeps missing subtle defects, and move routine work down a tier only when quality stays steady without extra review.
 
 ## Build and grow your workforce
 

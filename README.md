@@ -32,7 +32,7 @@ Confirm that `factory` shows `running` in the plugin list. When prompted, allow 
 
 ## Quickstart: run a three-Worker workflow
 
-Configure an agent provider in Paseo before you start. The workflow uses three Workers: a Project Manager who coordinates the work, a Developer who implements it, and a Code Optimizer who tests and reviews the result.
+The workflow uses three Workers: a Project Manager who coordinates the work, a Developer who implements it, and a Code Optimizer who tests and reviews the result.
 
 ### Create the three Workers
 
@@ -41,17 +41,17 @@ Follow these steps to create a Project Manager Worker, a Developer Worker, and a
 1. In the sidebar, select **Factory Workforce**.
 2. Select **New Worker**.
 3. Enter `Project Manager` as the name. The handle shows as `@project-manager`.
-4. Select a Paseo Agent Profile or a provider and model.
-5. Enter a goal such as `Take a feature request, call @developer to implement it, and call @code-optimizer to test and review the work`.
+4. Select a provider and model.
+5. Enter a goal such as `Take a feature request, work with the whole team to implement it properly`.
 6. Select **Create Worker**.
 7. Repeat steps 2 through 6 to create a second Worker named `Developer` (handle `@developer`), with a goal such as `Research modern best practices for the target platform or framework. Implement the requested change following those best practices`.
-8. Repeat steps 2 through 6 to create a third Worker named `Code Optimizer` (handle `@code-optimizer`), with a goal such as `Test the changes and review the code for correctness, maintainability, and performance. Cite the file and line for each finding`.
+8. Repeat steps 2 through 6 to create a third Worker named `Code Optimizer` (handle `@code-optimizer`), with a goal such as `Create efficient tests for the changes and reduce the code size without sacrificing functionality or compacting code.`.
 
 ### Assign all three Workers to a project
 
 To assign all three Workers to your project:
 
-1. On the **Factory** screen, select **Projects**.
+1. On the **Factory Workforce** screen, select **Projects**.
 2. Select your project.
 3. Switch on **Project Manager**, **Developer**, and **Code Optimizer**.
 4. Select the star next to **Project Manager** to make Project Manager the default for new workspaces.
@@ -78,7 +78,7 @@ You define Workers globally, then assign a subset to each project. A project wor
 
 To assign Workers to a project:
 
-1. On the **Factory** screen, select **Projects**.
+1. On the **Factory Workforce** screen, select **Projects**.
 2. Select a project.
 3. Switch on the Workers that belong to that project.
 4. Select the star next to one Worker to set the default for new workspaces, normally a coordination role such as Project Manager.
@@ -128,7 +128,7 @@ Each Worker keeps knowledge in two scopes:
 
 | Scope | Location | What it holds |
 | --- | --- | --- |
-| Global | `~/.paseo/factory/memory/<slug>/` | Techniques and decisions that apply across projects on this host |
+| Global | `~/.paseo/factory/memory/<slug>/` | Techniques and decisions that apply across projects |
 | Project | `<project>/.paseo-factory/workers/<slug>/` | Local conventions, decisions, and rationale for one repository |
 
 Each scope has a `memory.md` file for facts, a `decisions.md` file for choices and rationale, and a `decisions-archive.md` file for archived decisions. Larger topics are in `memory/<topic>.md` files. Project memory takes precedence when global and project notes conflict. Factory instructs Workers to put uncertain cases in project memory and to keep global notes reusable.
@@ -184,7 +184,7 @@ Global definitions stay on the daemon host. Sharing project assignments alone do
 
 Renaming or deleting a Worker does not update project assignments or knowledge folders. A deleted handle can remain in `.paseo-factory/config.json` and in `workers/<slug>/` folders until you remove it. Unassigning a Worker from a project also leaves `<project>/.paseo-factory/workers/<slug>/` on disk.
 
-Keep credentials and secrets out of Worker definitions, memory, skills, and project files. Paseo sends prompts and tool results to the configured model provider, including role text, team details, enabled memory and decisions, skill metadata, messages, and files that agents read.
+Keep credentials and secrets out of Worker definitions, memory, skills, and project files. Paseo sends prompts and tool results to the configured model provider.
 
 Factory can also read project and session metadata and launch or message agents. Read project files before you trust or share them, and add `.paseo-factory/` to `.gitignore` if project notes are personal.
 
@@ -215,7 +215,7 @@ node scripts/factory.mjs project list --project <project-path> --json
 
 See the [CLI reference](skills/paseo-factory/references/cli-reference.md) for all commands, options, and JSON output shapes. For an agent that supports skills, make the full skill folders available, including their `references/` directories:
 
-- [paseo-factory](skills/paseo-factory/): configures Workers, Teams, model or profile settings, and memory and skills toggles, plus `.paseo-factory/config.json` assignments through the CLI. Use the in-session `factory_*` tools for live collaboration with active Workers.
+- [paseo-factory](skills/paseo-factory/): configures Workers, Teams, model settings, and memory and skills toggles, plus `.paseo-factory/config.json` assignments through the CLI. Use the in-session `factory_*` tools for live collaboration with active Workers.
 - [paseo-factory-worker-design](skills/paseo-factory-worker-design/) (Beta): guides workforce design and Worker definition writing, with an independent review step. The skill is in Beta, so you must review and edit its output before you save it.
 
 ## Set up a software factory

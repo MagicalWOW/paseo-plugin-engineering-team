@@ -72,11 +72,7 @@ You can also start consolidation yourself:
 
 ### Choose the Dreaming Model
 
-Under **Dreaming Model** in **Memory and Dreaming**, choose which model runs consolidation:
-
-- **Inherit worker model (default)** uses the Worker’s own model.
-- **Paseo Agent Profile** uses a profile that you select.
-- **Custom provider & model** uses a provider and model that you select.
+Under **Dreaming Model** in **Memory and Dreaming**, choose which model runs consolidation. By default, dreaming inherits the Worker’s model. You can also select a provider and model.
 
 The setting applies when Factory consolidates memory and archives old decisions. Dreaming sends the memory and decisions to the selected provider. Choose a model that you already trust with the content in that scope.
 

@@ -1,16 +1,14 @@
 # Factory
 
-Factory adds a reusable specialist workforce to Paseo.
+Factory adds a reusable specialist Bot workforce to Paseo.
 
 ## What Factory does
 
-Factory turns Paseo into a software factory. You define specialist Workers once, assign them to projects, and call them in any workspace on the host.
+Factory turns Paseo into a software factory. You define specialist Workers once, assign them to projects, and call them in any workspace.
 
-A Worker is a reusable specialist role. Each Worker stores its role instructions, boundaries, and either an Agent Profile or custom provider, model, mode, and thinking settings. You write that context once instead of repeating it in every new tab and repository.
+A Worker is a reusable specialist role. Each Worker stores its role instructions, boundaries, and provider and model settings. You write that context once instead of repeating it in every new workspace and repository.
 
-Workers behave like always-on bots. A Product Owner, a Developer, a Code Optimizer, and a Test Architect can stay defined and ready to work, and you or another Worker can call them by name. Each Worker keeps its own memory, decisions, and skills, so it learns from finished work and improves across projects.
-
-One reviewer Worker can check accessibility in a web app and breaking changes in an API. The role stays the same, and you set each project's conventions in project memory, decisions, and skills.
+Workers behave like always-on bots. A Product Owner, a Developer, and a Test Architect can stay defined and ready to work. Each Worker keeps its own memory, decisions, and skills, so it learns from finished work and improves across projects.
 
 ## How it works
 
@@ -24,11 +22,11 @@ Expand a Worker row to control that assignment. You can turn project memory and 
 
 ### Persistent memory and dreaming
 
-Each Worker keeps memory in two scopes. Global memory contains knowledge that applies across projects on this host. Project memory contains conventions and choices for one repository. Project memory takes precedence when the two scopes conflict.
+Each Worker keeps memory in two scopes. Global memory contains knowledge that applies across projects. Project memory contains conventions and choices for one repository. Project memory takes precedence when the two scopes conflict.
 
 Each scope stores facts in `memory.md` and choices with their reasons in `decisions.md`. Older decisions move to `decisions-archive.md`, and larger topics go into `memory/<topic>.md` files. Each active file is limited to 200 lines or 24,000 bytes.
 
-When a file grows past its limit, a helper agent consolidates it. This consolidation is called dreaming. Dreaming runs automatically, or you can start it with `/dream` for the project scope and `/dream global` for the global scope. You choose the model for consolidation under Dreaming Model, and you can review and undo each change in the Undo history.
+When a file grows past its limit, a helper dreaming agent consolidates it. Dreaming runs automatically, or you can start it with `/dream` for the project scope and `/dream global` for the global scope. You choose the model for consolidation under Dreaming Model, and you can review and undo each change in the Undo history.
 
 Open Memory and Dreaming > Worker Global Memory > Manage Knowledge to review and edit a Worker's global memory, decisions, skills, and history.
 
@@ -42,7 +40,7 @@ Worker context loads when a tab starts. If role instructions, memory, or skills 
 
 ### Starting and messaging Workers
 
-In a workspace, use the Workers pill in the composer to filter Workers by team, switch to an open tab, or start a Worker without sending a message. The Workers popover in the workspace header and the Factory workspace panel list the assigned Workers and their open tabs. In either surface, you can start or message a Worker, or focus its open tab.
+On a phone, open New workspace, select a project, and select the Worker field. Select an assigned Worker or None (standard session). The field appears only for projects with assigned Workers.
 
 You can also address Workers directly in a message. Enter `@developer Fix the failing test` to send a task to that Worker. The first message opens a tab, and follow-up messages reach the active tab in that workspace.
 
@@ -50,23 +48,21 @@ Use `/worker <name>` to start or message a Worker, for example `/worker develope
 
 Workers call each other with the `factory_call` tool. The calling workspace and the target workspace must each belong to a registered Paseo project. Factory enforces the project roster, so a Worker cannot call a specialist outside the assigned workforce for a project. A call messages an active tab by default. When you need a separate tab, set `forceNew`.
 
-On a phone, open New workspace, select a project, and select the Worker field. Select an assigned Worker or None (standard session). The field appears only for projects with assigned Workers.
-
 ### Example flow
 
 Follow these steps to run an autonomous three-Worker workflow in one project:
 
-1. Create a Project Manager Worker as the coordinator, a Developer Worker, and a Code Optimizer Worker that covers testing and code review. Give each Worker its own Agent Profile or provider and model.
+1. Create three Workers, and select a provider and model for each one. Create a Project Manager (`@project-manager`) that takes a feature request and works with the whole team to implement it properly. Create a Developer (`@developer`) that researches modern best practices for the target platform or framework and implements the requested change following those best practices. Create a Code Optimizer (`@code-optimizer`) that creates efficient tests for the changes and reduces code size without sacrificing functionality or compacting code.
 2. In Factory Workforce > Projects, assign all three Workers to one project.
 3. Star Project Manager as the default for new workspaces.
 4. Open a workspace for that project and confirm that Project Manager is selected.
 5. Send Project Manager a feature request.
-6. Project Manager coordinates the rest on its own. It calls `@developer` to implement the change, and then calls `@code-optimizer` to test and review the result.
+6. Project Manager coordinates the rest automatically. It calls `@developer` to implement the change, and then calls `@code-optimizer` to test and optimize the result.
 7. Continue in the open tabs.
 
 ## Setup
 
-Use Paseo 0.21.2 or later with plugins enabled and a configured agent provider or Agent Profile. Factory needs no extra service, API key, or build step. It is tested with the web client and a Linux daemon, and its interface follows the Paseo app language setting in English and Simplified Chinese.
+Use Paseo 0.21.2 or later with plugins enabled and a configured provider and model. Factory needs no extra service, API key, or build step. It is tested with the web client and a Linux daemon, and its interface follows the Paseo app language setting in English and Simplified Chinese.
 
 See the [README on GitHub](https://github.com/PressWOW/paseo-plugin-factory) for install commands, workforce guides, and CLI usage.
 
@@ -78,9 +74,9 @@ On [factory.presswow.com](https://factory.presswow.com), you can book Stefanie H
 
 Before you enable Factory, review these capabilities, storage paths, and limits:
 
-- Factory runs with the permissions of the connected Paseo host and daemon. It reads projects, workspaces, agent sessions, providers, and Agent Profiles, and it can start and message agents on that daemon.
+- Factory runs with the permissions of the connected Paseo host and daemon. It reads projects, workspaces, agent sessions, and providers, and it can start and message agents on that daemon.
 - Worker calls and memory consolidation can incur provider charges. Dreaming uses the Dreaming Model that you configure, or the Worker's own model when you keep the default setting.
 - The daemon stores global Workers, memory, and skills under `~/.paseo/factory/`, and dreaming settings and change history under `~/.paseo/plugin-data/factory/`. Global data does not sync across hosts.
 - Factory stores project assignments in `.paseo-factory/config.json` and project memory, decisions, and skills in `.paseo-factory/workers/`. Before you share or commit these files, review them, because agents read them in each new session.
-- Paseo sends prompts and tool results to your configured provider. They can include role instructions, the project roster, enabled memory and decisions, skill descriptions and paths, files that agents read, and messages. Keep secrets out of prompts, memory, and skills.
+- Paseo sends prompts and tool results to your configured provider. Keep secrets out of prompts, memory, and skills.
 - You control memory and skills for each Worker and project, and you can mute global memory for a project. Renaming or deleting a Worker can leave references to the old handle in project assignments and messages.

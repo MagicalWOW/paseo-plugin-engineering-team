@@ -10,11 +10,11 @@ This page covers global Worker definitions. It assumes that you know which role 
 
 In the Worker editor, the **Identity** section holds **Name \*** and **Handle (@slug) \***. The **Role & Guidance** section holds the five role fields. The editor also shows **Teams**, **Model & Provider**, and **Memory & Skills**. This page covers **Name**, **Handle (@slug)**, **Teams**, and the five role fields.
 
-![Worker editor showing Identity, Role & Guidance populated with the Code Optimizer definition, Model & Provider, and Memory & Skills sections](images/worker-editor-fields.png)
+![Worker editor showing Identity, Role & Guidance populated with the Optimizer definition, Model & Provider, and Memory & Skills sections](images/worker-editor-fields.png)
 
 ### Name, Handle, and Teams
 
-Use a recognizable professional title for **Name**, such as Code Optimizer, Developer, or Test Architect. A clear title helps teammates pick the right Worker from a roster. It also gives the model a useful starting point, because the title carries expectations about the work.
+Use a recognizable professional title for **Name**, such as Optimizer, Developer, or Tester. A clear title helps teammates pick the right Worker from a roster. It also gives the model a useful starting point, because the title carries expectations about the work.
 
 Factory stores the handle in **Handle (@slug)**. The slug must match `/^[a-z0-9][a-z0-9_-]*$/`. It must start with a lowercase letter or a number, and it can contain lowercase letters, numbers, hyphens, and underscores.
 
@@ -53,15 +53,15 @@ Models default to the first passable answer. They also tend to accept the framin
 Decide first whether the role is divergent or convergent:
 
 - *Divergent* Workers create, explore, and expand. Product Owners, Developers, Designers, and Writers belong here. Their bar pushes for originality, range, and craft.
-- *Convergent* Workers reduce, simplify, and verify. Code Optimizers and Test Architects belong here. Their bar pushes for less code, faster runs, and proof that core behavior still works.
+- *Convergent* Workers reduce, simplify, and verify. Optimizers and Testers belong here. Their bar pushes for less code, faster runs, and proof that core behavior still works.
 
-Keep the two classes apart. Do not ask a Developer to halve its own output as a standing order. That job belongs to the Code Optimizer that reviews the work afterward. A Worker that must create and cut at the same time usually does both timidly.
+Keep the two classes apart. Do not ask a Developer to halve its own output as a standing order. That job belongs to the Optimizer that reviews the work afterward. A Worker that must create and cut at the same time usually does both timidly.
 
 ### Set a demanding bar and block the obvious shortcut
 
-Name a concrete outcome that is beyond the first passable answer. “Cut 50% of actual executable code and improve runtime speed by 1/3” gives a Code Optimizer somewhere real to aim. “Improve performance where appropriate” gives it nowhere to go.
+Name a concrete outcome that is beyond the first passable answer. “Cut 50% of actual executable code and improve runtime speed by 1/3” gives an Optimizer somewhere real to aim. “Improve performance where appropriate” gives it nowhere to go.
 
-Pair the bar with the one or two shortcuts the model uses first. For a Code Optimizer, that means stating “Simplify, never compact.” For a Designer, it can mean “Never trade usability for aesthetics.”
+Pair the bar with the one or two shortcuts the model uses first. For an Optimizer, that means stating “Simplify, never compact.” For a Designer, it can mean “Never trade usability for aesthetics.”
 
 Leave out soft escape hatches. Words such as “up to”, “where appropriate”, and “or confirm clean and leave untouched” give the model a reason to stop early. If you state a hard bar, let the Worker report honestly when it cannot reach the bar on a given task. That report is useful information. A built-in excuse is not.
 
@@ -69,7 +69,7 @@ Leave out soft escape hatches. Words such as “up to”, “where appropriate�
 
 Use short second-person orders and skip corporate padding. “Research current APIs before coding” works better than a paragraph about commitment to quality. One point per sentence helps the model keep each order separate.
 
-Skip technique lists and role basics. A title such as Test Architect already carries baseline knowledge, so lines such as “write clean code” and “handle edge cases” add length without adding direction. Tell the Worker which outcome you want, and let it choose the method.
+Skip technique lists and role basics. A title such as Tester already carries baseline knowledge, so lines such as “write clean code” and “handle edge cases” add length without adding direction. Tell the Worker which outcome you want, and let it choose the method.
 
 “Follow best practices” is empty, because the model fills it in from training memory. If a builder or strategy role needs current knowledge, order it to research current APIs and current practice online before it acts. That order turns a vague slogan into a checkable behavior.
 
@@ -113,8 +113,8 @@ Note the pattern in the sharp column. Each line names an outcome, a number, or a
 
 The following example shows a convergent Worker with all five fields filled in:
 
-- **Name**: Code Optimizer
-- **Handle (@slug)**: `code-optimizer`
+- **Name**: Optimizer
+- **Handle (@slug)**: `optimizer`
 - **Teams**: QA
 
 **Goal**

@@ -32,11 +32,11 @@ Confirm that `factory` shows `running` in the plugin list. When prompted, allow 
 
 ## Quickstart: run a three-Worker workflow
 
-The workflow uses three Workers: a Project Manager who coordinates the work, a Developer who implements it, and a Code Optimizer who tests and reviews the result.
+The workflow uses three Workers: a Project Manager who coordinates the work, a Developer who implements it, and an Optimizer who tests and reviews the result.
 
 ### Create the three Workers
 
-Follow these steps to create a Project Manager Worker, a Developer Worker, and a Code Optimizer Worker:
+Follow these steps to create a Project Manager Worker, a Developer Worker, and an Optimizer Worker:
 
 1. In the sidebar, select **Factory Workforce**.
 2. Select **New Worker**.
@@ -45,7 +45,7 @@ Follow these steps to create a Project Manager Worker, a Developer Worker, and a
 5. Enter a goal such as `Take a feature request, work with the whole team to implement it properly`.
 6. Select **Create Worker**.
 7. Repeat steps 2 through 6 to create a second Worker named `Developer` (handle `@developer`), with a goal such as `Research modern best practices for the target platform or framework. Implement the requested change following those best practices`.
-8. Repeat steps 2 through 6 to create a third Worker named `Code Optimizer` (handle `@code-optimizer`), with a goal such as `Create efficient tests for the changes and reduce the code size without sacrificing functionality or compacting code.`.
+8. Repeat steps 2 through 6 to create a third Worker named `Optimizer` (handle `@optimizer`), with a goal such as `Create efficient tests for the changes and reduce the code size without sacrificing functionality or compacting code.`.
 
 ### Assign all three Workers to a project
 
@@ -53,7 +53,7 @@ To assign all three Workers to your project:
 
 1. On the **Factory Workforce** screen, select **Projects**.
 2. Select your project.
-3. Switch on **Project Manager**, **Developer**, and **Code Optimizer**.
+3. Switch on **Project Manager**, **Developer**, and **Optimizer**.
 4. Select the star next to **Project Manager** to make Project Manager the default for new workspaces.
 5. Select **Save changes**.
 
@@ -64,7 +64,7 @@ To run the three-Worker workflow in a workspace:
 1. Open a workspace for that project. Select the Project Manager from the dropdown, if not already selected.
 2. Send the new feature request you want to get implemented.
 
-Project Manager coordinates the rest automatically. Project Manager calls `@developer` to implement the feature, then calls `@code-optimizer` to test and review Developer’s changes.
+Project Manager coordinates the rest automatically. Project Manager calls `@developer` to implement the feature, then calls `@optimizer` to test and review Developer’s changes.
 
 The first message opens a Worker tab. Follow-up messages go to the active Worker tab in that workspace. 
 

@@ -8,7 +8,7 @@ Factory turns Paseo into a software factory. You define specialist Workers once,
 
 A Worker is a reusable specialist role. Each Worker stores its role instructions, boundaries, and provider and model settings. You write that context once instead of repeating it in every new workspace and repository.
 
-Workers behave like always-on bots. A Product Owner, a Developer, and a Test Architect can stay defined and ready to work. Each Worker keeps its own memory, decisions, and skills, so it learns from finished work and improves across projects.
+Workers behave like always-on bots. A Product Owner, a Developer, and a Tester can stay defined and ready to work. Each Worker keeps its own memory, decisions, and skills, so it learns from finished work and improves across projects.
 
 ## How it works
 
@@ -52,12 +52,12 @@ Workers call each other with the `factory_call` tool. The calling workspace and 
 
 Follow these steps to run an autonomous three-Worker workflow in one project:
 
-1. Create three Workers, and select a provider and model for each one. Create a Project Manager (`@project-manager`) that takes a feature request and works with the whole team to implement it properly. Create a Developer (`@developer`) that researches modern best practices for the target platform or framework and implements the requested change following those best practices. Create a Code Optimizer (`@code-optimizer`) that creates efficient tests for the changes and reduces code size without sacrificing functionality or compacting code.
+1. Create three Workers, and select a provider and model for each one. Create a Project Manager (`@project-manager`) that takes a feature request and works with the whole team to implement it properly. Create a Developer (`@developer`) that researches modern best practices for the target platform or framework and implements the requested change following those best practices. Create an Optimizer (`@optimizer`) that creates efficient tests for the changes and reduces code size without sacrificing functionality or compacting code.
 2. In Factory Workforce > Projects, assign all three Workers to one project.
 3. Star Project Manager as the default for new workspaces.
 4. Open a workspace for that project and confirm that Project Manager is selected.
 5. Send Project Manager a feature request.
-6. Project Manager coordinates the rest automatically. It calls `@developer` to implement the change, and then calls `@code-optimizer` to test and optimize the result.
+6. Project Manager coordinates the rest automatically. It calls `@developer` to implement the change, and then calls `@optimizer` to test and optimize the result.
 7. Continue in the open tabs.
 
 ## Setup

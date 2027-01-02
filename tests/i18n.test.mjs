@@ -543,7 +543,6 @@ test("index.client.tsx, real workspace-header-factory.tsx, and slash commands re
 
     const nonCjkLabels = new Set([
       "screen.title",
-      "sidebar.title",
       "panel.title",
       "headerButton.title",
       "slash.dream.argumentHint",

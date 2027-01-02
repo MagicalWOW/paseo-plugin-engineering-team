@@ -28,6 +28,7 @@ import {
 } from "./shared/types";
 
 const FACTORY_TITLE = messages.message("nav.factory");
+const FACTORY_WORKFORCE_TITLE = messages.message("nav.factoryWorkforce");
 
 function FactorySidebarItem({
   currentScreen,
@@ -84,7 +85,7 @@ export default function contribute(client: PluginClientContext) {
   cleanups.push(
     client.addSidebarHeaderItem({
       id: "factory",
-      title: FACTORY_TITLE,
+      title: FACTORY_WORKFORCE_TITLE,
       Component: FactorySidebarItem,
     }),
   );

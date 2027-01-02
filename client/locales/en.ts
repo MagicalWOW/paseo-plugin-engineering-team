@@ -1,6 +1,7 @@
 export const en = {
   nav: {
     factory: "Factory",
+    factoryWorkforce: "Factory Workforce",
     general: "General",
     workers: "Workers",
     contextDrift: "Context drift",

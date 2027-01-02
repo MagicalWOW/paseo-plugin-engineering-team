@@ -1,139 +1,226 @@
-# Paseo Engineers
+# Factory
 
-Paseo Engineers is a Paseo plugin for defining reusable specialist Engineers with their own models or Agent Profiles. Assign them to projects with persistent memory and skills, then call them across workspaces by @mention, guild, or `engineers_call`. For example, the same reviewer can check accessibility in a web app and watch for breaking changes in an API, with memory and skills that fit each project.
+Factory is a Paseo plugin that runs a software factory of reusable specialist Workers. You define each Worker once, with its own role, model, memory, and skills. The Worker then works across multiple projects like an always-on bot, ready in every workspace without repeating the specialist context.
 
-![Headline “Give each agent a name and a job”, three steps (define a role, assign to a project, call @reviewer), and a workspace view routing an @reviewer message to the Reviewer tab](https://raw.githubusercontent.com/PressWOW/paseo-plugin-engineering-team/main/assets/hero-en.png)
+You assign your Workforce to projects, call them by `@mention`, team, or your agents call each other with `factory_call`, and let them keep what they learn in global and project memory. Over time, Workers consolidate growing notes through dreaming and keep improving across sessions.
 
 ## Install
 
-Use Paseo 0.21.2 or later with plugins enabled. Like other Paseo plugins, this code runs unsandboxed. Review the source before trusting it.
+Use Paseo `0.21.2` or later with plugins enabled. Like other Paseo plugins, Factory runs unsandboxed on the daemon host. Read the source before you trust it.
 
-Run the following commands to install the plugin from npm and verify that it appears in the plugin list:
+Run the following commands to install Factory from npm and list the installed plugins:
 
 ```sh
-paseo plugin add npm:@presswow/paseo-engineers
+paseo plugin add npm:@presswow/factory
 paseo plugin ls
 ```
 
-Or install from Git and check the plugin list (the daemon needs access to GitHub for this option):
+Or install Factory from Git. The daemon needs access to GitHub for this option:
 
 ```sh
-paseo plugin add git:PressWOW/paseo-plugin-engineering-team
+paseo plugin add git:PressWOW/paseo-plugin-factory
 paseo plugin ls
 ```
 
-Confirm that `paseo-engineers` shows `running`. When prompted, allow the plugin in your client. To install a specific Git revision, run `paseo plugin add git:PressWOW/paseo-plugin-engineering-team --ref <commit-sha>`, replacing `<commit-sha>` with the commit SHA you want. The plugin uses the host libraries in Paseo and needs no separate build or API key.
+To install a specific Git revision, replace `<commit-sha>` with the commit SHA you want:
 
-## Try a code review
+```sh
+paseo plugin add git:PressWOW/paseo-plugin-factory --ref <commit-sha>
+```
 
-Before you start, configure an agent provider in Paseo.
+Confirm that `factory` shows `running` in the plugin list. When prompted, allow the plugin in your client. Factory uses the host libraries in Paseo and needs no separate build or API key.
 
-To create a Reviewer Engineer and run a code review, follow these steps:
+## Quickstart: run a three-Worker workflow
 
-1. In the sidebar, select **Engineering Team** > **New Engineer**.
-2. Enter “Reviewer” as the name. The handle shows as `@reviewer`.
-3. Select an Agent Profile or a configured provider and model, then enter a goal such as “Find correctness issues and missing tests. Cite the file and line for each finding.” Select **Create Engineer**.
-4. In **Projects**, select a project and switch on Reviewer.
+Configure an agent provider in Paseo before you start. The workflow uses three Workers: a Project Manager who coordinates the work, a Developer who implements it, and a Code Optimizer who tests and reviews the result.
+
+### Create the three Workers
+
+Follow these steps to create a Project Manager Worker, a Developer Worker, and a Code Optimizer Worker:
+
+1. In the sidebar, select **Factory Workforce**.
+2. Select **New Worker**.
+3. Enter `Project Manager` as the name. The handle shows as `@project-manager`.
+4. Select a Paseo Agent Profile or a provider and model.
+5. Enter a goal such as `Take a feature request, call @developer to implement it, and call @code-optimizer to test and review the work`.
+6. Select **Create Worker**.
+7. Repeat steps 2 through 6 to create a second Worker named `Developer` (handle `@developer`), with a goal such as `Research modern best practices for the target platform or framework. Implement the requested change following those best practices`.
+8. Repeat steps 2 through 6 to create a third Worker named `Code Optimizer` (handle `@code-optimizer`), with a goal such as `Test the changes and review the code for correctness, maintainability, and performance. Cite the file and line for each finding`.
+
+### Assign all three Workers to a project
+
+To assign all three Workers to your project:
+
+1. On the **Factory** screen, select **Projects**.
+2. Select your project.
+3. Switch on **Project Manager**, **Developer**, and **Code Optimizer**.
+4. Select the star next to **Project Manager** to make Project Manager the default for new workspaces.
 5. Select **Save changes**.
-6. In a workspace for that project, send `@reviewer Check the staged changes`. The timeline shows the routing result. The first call opens a tab, and follow-up messages go to the active Reviewer in that workspace.
 
-You can also use `/engineer reviewer` or the workspace team panel. Short commands such as `/reviewer` are available when the name is free. To reach several active Engineers together, group them into a guild and send a message such as `/guild qa Check the release candidate`.
+### Run the workflow
 
-## Build a project team
+To run the three-Worker workflow in a workspace:
 
-Build the team from roles you define yourself. For each role, write a goal, responsibilities, success criteria, and guidance on when to call it, then select a model or Agent Profile.
+1. Open a workspace for that project. Select the Project Manager from the dropdown, if not already selected.
+2. Send the new feature request you want to get implemented.
 
-Start small: create a developer to reproduce and resolve an issue and a tester to check regressions, then add product or coordination roles for larger features.
+Project Manager coordinates the rest automatically. Project Manager calls `@developer` to implement the feature, then calls `@code-optimizer` to test and review Developer’s changes.
 
-Select **Engineering Team** > **Projects** and select a project. Switch on the Engineers you want, then open an Engineer row to choose which memory and skills that Engineer can use in that project. Star one Engineer to make it the default for new workspaces, then select **Save changes**.
+The first message opens a Worker tab. Follow-up messages go to the active Worker tab in that workspace. 
 
-![One Reviewer role defined once and assigned to each project, with Project Memory and Decisions, Project Skills, and Global Memory and Decisions switches and a starred default Engineer on the project roster](https://raw.githubusercontent.com/PressWOW/paseo-plugin-engineering-team/main/assets/showcase-assignments-en.png)
+Workforce design takes more thought than this quickstart covers. For guidance about roles and teams, see [Guides](#guides).
 
-On a phone, open **New workspace**, select a project, and select **Engineer** to choose an assigned Engineer or **None (standard session)**. Send a message to start the first chat with that choice. An empty workspace has no initial chat, and the **Engineer** field appears only for projects with assigned Engineers.
+## Build a project workforce and collaborate
 
-![Phone New workspace screen with the Engineer picker, the default Reviewer selected, and the first message addressed to @reviewer](https://raw.githubusercontent.com/PressWOW/paseo-plugin-engineering-team/main/assets/showcase-mobile-en.png)
+You define Workers globally, then assign a subset to each project. A project workforce can be small, such as one Developer and one Reviewer, or larger, with product, testing, and coordination roles. You choose which Workers each project uses.
 
-In a workspace, in the composer bar, select **Engineers** to filter by guild, switch to an open tab, or start an Engineer without sending a message. Use the main composer for requests such as `@test-architect Check the search regression`. The workspace team panel also supports direct messages.
+### Assign Workers to a project
 
-To start an Engineer from an agent, use `engineers_call`. The calling workspace and the target workspace must each belong to a registered Paseo project, and both projects must assign the same Engineer. The built-in `create_agent` labels in Paseo alone cannot start an Engineer.
+To assign Workers to a project:
 
-Providers that support system instructions receive the role when the tab opens. For other providers, the plugin sends the role as a follow-up to your first message. If the provider queues messages, it may answer before it receives the role.
+1. On the **Factory** screen, select **Projects**.
+2. Select a project.
+3. Switch on the Workers that belong to that project.
+4. Select the star next to one Worker to set the default for new workspaces, normally a coordination role such as Project Manager.
+5. Select **Save changes**.
 
-![Workspace collaboration showing an @reviewer message routed to the already-open Reviewer tab, with the reviewer reply and the assigned Engineers panel](https://raw.githubusercontent.com/PressWOW/paseo-plugin-engineering-team/main/assets/showcase-collaboration-en.png)
+![Project workforce assignment showing one Worker assigned to projects with memory and skills switches and a starred default](https://raw.githubusercontent.com/PressWOW/paseo-plugin-factory/main/assets/showcase-assignments-en.png)
 
-## How Engineers remember
+### Start a Worker in a new workspace
 
-An Engineer can maintain its own notes while it works. A new tab receives the enabled notes and decisions for that Engineer, and the previous tab can stay closed. Each Engineer keeps notes in two scopes:
+The **Worker** field on the new workspace screen appears only for projects with assigned Workers. To start a Worker in a new workspace on a desktop computer or mobile device:
 
-| Scope | What the Engineer keeps | Example for a Test Architect |
+1. Open **New workspace**.
+2. Select a project.
+3. Select **Worker**, then choose an assigned Worker or **None (standard session)**.
+4. Send a message to start the first chat. An empty workspace has no initial chat.
+
+![Mobile New workspace screen with the Worker picker and the default Worker selected](https://raw.githubusercontent.com/PressWOW/paseo-plugin-factory/main/assets/showcase-mobile-en.png)
+
+### Work with Workers in a workspace
+
+Factory adds three collaboration surfaces to a workspace:
+
+- The composer **Workers** pill filters Workers by team, switches to an open tab, or starts a Worker without sending a message.
+- The workspace header **Workers** popover lists assigned Workers and teams, focuses or starts tabs, and sends quick messages.
+- The **Factory** workspace panel lists assigned Workers, shows active tabs, and sends direct messages.
+
+From the Command Center, **Open Factory** opens the global Factory screen. **Open Workspace Factory** opens the workspace panel.
+
+You can also address Workers from the main composer:
+
+- `@developer` messages one Worker by handle.
+- `/worker <handle> [<message>]` starts or messages a Worker or a team.
+- `/team <team> <message>` messages all active Workers in a team.
+- `/<handle>` starts or messages the Worker with that handle when no other command uses that name. For example, `/developer` opens the Developer Worker.
+
+Workers can call other Workers with `factory_call`. The calling workspace and the target workspace must each belong to a registered Paseo project. Factory enforces the project roster, so a Worker cannot call a specialist who is outside the assigned workforce for a project. The built-in `create_agent` tool alone cannot start a Worker.
+
+![Workspace collaboration showing an @mention routed to an open Worker tab beside the workspace Factory panel](https://raw.githubusercontent.com/PressWOW/paseo-plugin-factory/main/assets/showcase-collaboration-en.png)
+
+## How Workers learn and improve
+
+Workers keep memory as they work. A new tab receives the memory for that Worker, so knowledge is available across sessions without reopening old tabs.
+
+### Global and project scopes
+
+Each Worker keeps knowledge in two scopes:
+
+| Scope | Location | What it holds |
 | --- | --- | --- |
-| Global | Techniques that apply across projects on this host | Use a controllable clock to test retry delays. |
-| Project | Local conventions, decisions, and their rationale | This app must work offline, so test search with the network disabled. |
+| Global | `~/.paseo/factory/memory/<slug>/` | Techniques and decisions that apply across projects on this host |
+| Project | `<project>/.paseo-factory/workers/<slug>/` | Local conventions, decisions, and rationale for one repository |
 
-Project guidance takes precedence when the two conflict. The plugin instructs Engineers to put uncertain cases in project memory and keep global notes reusable. You can mute global memory for a project or turn off project memory without deleting the files.
+Each scope has a `memory.md` file for facts, a `decisions.md` file for choices and rationale, and a `decisions-archive.md` file for archived decisions. Larger topics are in `memory/<topic>.md` files. Project memory takes precedence when global and project notes conflict. Factory instructs Workers to put uncertain cases in project memory and to keep global notes reusable.
 
-Each scope has a `memory.md` file for facts and a `decisions.md` file for choices and their rationale. If either exceeds 200 lines or 24,000 bytes after a turn, the plugin can start a helper agent to consolidate it. Run `/dream` for the project or `/dream global` for the global scope, and review changes in the journal, where you can undo any entry. The helper uses a configured model and may incur charges.
+You can edit these files in the UI. On the **Memory and Dreaming** tab, the **Worker Global Memory** section lists all defined Workers. Select **Manage Knowledge** on any Worker to open the knowledge manager for global memory, decisions, skills, dreaming, and undo history. In the knowledge manager, you can review diffs in **History** and select **Undo** to revert a change.
 
-Use `/learn [project|global] [instructions]` to capture a repeatable workflow as a skill in project or global scope. Project Skills take precedence over Global Skills. Start a fresh tab to load updated context.
+![Knowledge manager showing global and project memory with the Memory and Dreaming tab and undo history](https://raw.githubusercontent.com/PressWOW/paseo-plugin-factory/main/assets/showcase-knowledge-en.png)
 
-On the **Memory and Dreaming** tab, the **Engineer Global Memory** section lists all defined Engineers above **Dreaming Model**. Select **Manage Knowledge** on any Engineer to review and edit its global memory, decisions, skills, dreaming, and undo history directly, without opening each Engineer’s edit dialog.
+### Dreaming
 
-![Global memory and project memory side by side showing project precedence, with the Memory and Dreaming tab active beside a Project chip for /learn offline-search-checklist, and Memory and Dreaming · History showing consolidation and /learn journal entries each with an Undo button](https://raw.githubusercontent.com/PressWOW/paseo-plugin-engineering-team/main/assets/showcase-knowledge-en.png)
+Dreaming consolidates memory and decisions when files grow too large. If `memory.md` or `decisions.md` exceeds 200 lines or 24,000 bytes after a turn, Factory can start a helper agent to consolidate the file. Automatic dreaming aims for 120 to 140 lines and at most 16,800 bytes. From an active Worker tab, you can also run `/dream` for the project scope or `/dream global` for the global scope.
+
+The helper uses the **Dreaming Model** that you configure on the **Memory and Dreaming** tab. You can inherit the Worker model or select a provider and model. Every dreaming run writes to the change journal, and you can undo it from **History**.
+
+After you change a Worker, memory, or skills, open a fresh tab so the next session loads the updated context. Open tabs keep their startup snapshot.
+
+### Skills and context drift
+
+From a Worker tab, use `/learn [project|global] [instructions]` to capture a repeatable workflow as a skill in project or global scope. Workers can also manage skills with the `factory_skill_manage` tool. Project Skills take precedence over Global Skills.
+
+When a Worker’s role, memory, or skills change after a tab starts, the composer shows the **Context changed · Start fresh** pill. Select the pill to start a fresh session with the updated context. Opening a fresh tab also clears the drift state.
+
+## Guides
+
+The following guides cover workforce design, Worker definitions, and memory in depth:
+
+- [Designing a workforce](https://github.com/PressWOW/paseo-plugin-factory/blob/main/docs/designing-a-workforce.md): how to assemble a global workforce, pair divergent and convergent roles, and use teams.
+- [Writing Worker definitions](https://github.com/PressWOW/paseo-plugin-factory/blob/main/docs/writing-worker-definitions.md): how to write and audit the five Worker fields, with weak and sharp examples.
+- [Memory, dreaming, and skills](https://github.com/PressWOW/paseo-plugin-factory/blob/main/docs/memory-dreaming-and-skills.md): how global and project memory interact, how dreaming and undo work, and how Factory detects context drift.
 
 ## Storage and privacy
 
-The daemon stores global data on its host:
+In the paths in this section, `<slug>` is the Worker handle without `@`. The daemon stores global data on its host:
 
 | What | Location |
 | --- | --- |
-| Engineer definitions | `~/.paseo/paseo-engineers/engineers/<slug>.md` |
-| Global memory and decisions | `~/.paseo/paseo-engineers/memory/<slug>/` |
-| Global skills | `~/.paseo/paseo-engineers/skills/<slug>/` |
-| Dreaming settings, dream state, and change journal | `~/.paseo/plugin-data/paseo-engineers/` |
+| Worker definitions | `~/.paseo/factory/workers/<slug>.md` |
+| Global memory and decisions | `~/.paseo/factory/memory/<slug>/` |
+| Global skills | `~/.paseo/factory/skills/<slug>/` |
+| Dreaming settings, dream state, and change journal | `~/.paseo/plugin-data/factory/` |
 
-Set `PASEO_ENGINEERS_DIR` to use a different Engineers directory, `PASEO_HOME` to move the base Paseo directory, or `PASEO_ENGINEERS_DATA_DIR` for the operational data directory.
+Set `PASEO_FACTORY_DIR` to override the global Workers directory (`~/.paseo/factory/workers`, with global memory and skills alongside its parent directory), `PASEO_HOME` to move the base Paseo directory, or `PASEO_FACTORY_DATA_DIR` to override the operational data directory.
 
-Each repository stores its project data under `.paseo/`:
+Each project stores its data under `.paseo-factory/`:
 
 | What | Location |
 | --- | --- |
-| Team assignments and knowledge and skills settings | `<project>/.paseo/engineers.json` |
-| Project memory and decisions | `<project>/.paseo/engineers/<slug>/memory.md`, `decisions.md`, `decisions-archive.md`, `memory/<topic>.md` |
-| Project skills | `<project>/.paseo/engineers/<slug>/skills/` |
+| Project assignments and toggles | `<project>/.paseo-factory/config.json` |
+| Project memory, decisions, archive, and topics | `<project>/.paseo-factory/workers/<slug>/` (`memory.md`, `decisions.md`, `decisions-archive.md`, `memory/<topic>.md`) |
+| Project skills | `<project>/.paseo-factory/workers/<slug>/skills/` |
 
-Global definitions stay on the daemon host. Sharing project assignments alone does not create the corresponding Engineers on another host. Renaming or deleting an Engineer can leave references to its old handle in assignments and knowledge folders.
+Global definitions stay on the daemon host. Sharing project assignments alone does not create the corresponding Workers on another host. At runtime, Paseo reads `<worktree>/.paseo-factory/config.json` first and falls back to `<main-repo>/.paseo-factory/config.json` only when the worktree file does not exist.
 
-Review project files before trusting them or sharing them. If these notes are personal, ignore `.paseo/` in Git. The plugin can read project and session metadata and launch or message agents. Paseo sends prompts and tool results to the configured model provider, including role text, team details, enabled memory and decisions, skill metadata, messages, and files that agents read. Keep credentials out of this material.
+Renaming or deleting a Worker does not update project assignments or knowledge folders. A deleted handle can remain in `.paseo-factory/config.json` and in `workers/<slug>/` folders until you remove it. Unassigning a Worker from a project also leaves `<project>/.paseo-factory/workers/<slug>/` on disk.
+
+Keep credentials and secrets out of Worker definitions, memory, skills, and project files. Paseo sends prompts and tool results to the configured model provider, including role text, team details, enabled memory and decisions, skill metadata, messages, and files that agents read.
+
+Factory can also read project and session metadata and launch or message agents. Read project files before you trust or share them, and add `.paseo-factory/` to `.gitignore` if project notes are personal.
 
 ## Optional CLI and agent skills
 
-Installing the Paseo plugin does not add a `paseo-engineers` command to your shell. To use the CLI, run it on the daemon host with Node.js 20 or later and the same environment variables (`PASEO_HOME`, `PASEO_ENGINEERS_DIR`) as the daemon.
+Installing the Paseo plugin does not add a `factory` shell command. To use the CLI, run it on the daemon host with Node.js 20 or later and the same environment variables as the daemon.
 
-Run the following commands to invoke the CLI directly from the published npm package with `npx`. Replace `<project-path>` with your repository path:
-
-```sh
-npx @presswow/paseo-engineers list --json
-npx @presswow/paseo-engineers project list --project <project-path> --json
-```
-
-To add `paseo-engineers` to your `PATH`, install the package globally and run the command directly:
+To list defined Workers and project assignments as JSON from the published npm package with `npx`, run the following commands. Replace `<project-path>` with your repository path:
 
 ```sh
-npm install -g @presswow/paseo-engineers
-paseo-engineers list --json
+npx @presswow/factory list --json
+npx @presswow/factory project list --project <project-path> --json
 ```
 
-You can also run the CLI from a Git checkout of this repository, replacing `<project-path>` with your repository path:
+To add `factory` to your `PATH`, install the package globally:
 
 ```sh
-node scripts/paseo-engineers.mjs list --json
-node scripts/paseo-engineers.mjs project list --project <project-path> --json
+npm install -g @presswow/factory
+factory list --json
 ```
 
-See the [CLI reference](skills/paseo-engineers/references/cli-reference.md) for all commands, options, and JSON output shapes. For an agent that supports skills, make the full skill folders available, including their `references/` directories:
+To list defined Workers and project assignments as JSON from a Git checkout of this repository, run the following commands. Replace `<project-path>` with your repository path:
 
-- [paseo-engineers](skills/paseo-engineers/): configures Engineers, guilds, model or profile settings, memory and skills toggles, and `.paseo/engineers.json` assignments through the CLI. Use the in-session Engineer tools for live collaboration.
-- [paseo-engineer-design](skills/paseo-engineer-design/) (Beta): guides humans through designing a global Paseo engineering team, writing sharp Engineer role definitions, and auditing or sharpening existing roles with an independent challenge review. Output requires human review and editing.
+```sh
+node scripts/factory.mjs list --json
+node scripts/factory.mjs project list --project <project-path> --json
+```
+
+See the [CLI reference](skills/paseo-factory/references/cli-reference.md) for all commands, options, and JSON output shapes. For an agent that supports skills, make the full skill folders available, including their `references/` directories:
+
+- [paseo-factory](skills/paseo-factory/): configures Workers, Teams, model or profile settings, and memory and skills toggles, plus `.paseo-factory/config.json` assignments through the CLI. Use the in-session `factory_*` tools for live collaboration with active Workers.
+- [paseo-factory-worker-design](skills/paseo-factory-worker-design/) (Beta): guides workforce design and Worker definition writing, with an independent review step. The skill is in Beta, so you must review and edit its output before you save it.
+
+## Set up a software factory
+
+If you want help setting up a software factory for your team or project in Paseo, go to [factory.presswow.com](https://factory.presswow.com). On this site, you can book Stefanie Hetjens (the plugin author) to set up your software factory so you can run it yourself afterward, or have her run it for you.
 
 ## Development
 

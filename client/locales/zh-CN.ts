@@ -5,6 +5,7 @@ type Resource = PluginTranslations["resources"]["en"];
 export const zhCN: Resource = {
   nav: {
     factory: "Factory",
+    factoryWorkforce: "Factory 团队成员",
     general: "常规",
     workers: "专员",
     contextDrift: "上下文变更",

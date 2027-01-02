@@ -1,11 +1,11 @@
 import * as fs from "node:fs/promises";
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import {
-  getDefaultProjectEngineerSlug,
-  type ProjectTeamSummary,
+  getDefaultProjectWorkerSlug,
+  type ProjectWorkforceSummary,
 } from "../shared/types";
 import { canonicalizeExistingPath, type PaseoProject } from "./project-binding";
-import { readProjectTeam } from "./storage";
+import { readProjectWorkforce } from "./storage";
 
 type PaseoApi = PluginHandlerContext["paseo"];
 
@@ -32,7 +32,7 @@ function getErrorCode(error: unknown): string | null {
 async function mapWithConcurrency<T, R>(
   items: readonly T[],
   limit: number,
-  worker: (item: T, index: number) => Promise<R>,
+  run: (item: T, index: number) => Promise<R>,
 ): Promise<R[]> {
   const results = new Array<R>(items.length);
   if (items.length === 0) return results;
@@ -46,20 +46,20 @@ async function mapWithConcurrency<T, R>(
       while (nextIndex < items.length) {
         const currentIndex = nextIndex;
         nextIndex += 1;
-        results[currentIndex] = await worker(items[currentIndex]!, currentIndex);
+        results[currentIndex] = await run(items[currentIndex]!, currentIndex);
       }
     }),
   );
   return results;
 }
 
-async function summarizeProject(project: PaseoProject): Promise<ProjectTeamSummary> {
+async function summarizeProject(project: PaseoProject): Promise<ProjectWorkforceSummary> {
   const projectPath = project.projectRootPath ?? "";
   const make = (
-    status: ProjectTeamSummary["status"],
+    status: ProjectWorkforceSummary["status"],
     assignedCount: number | null = null,
     defaultSlug: string | null = null,
-  ): ProjectTeamSummary => ({
+  ): ProjectWorkforceSummary => ({
     projectId: project.projectId,
     projectPath,
     assignedCount,
@@ -81,12 +81,12 @@ async function summarizeProject(project: PaseoProject): Promise<ProjectTeamSumma
   if (!canonicalRoot) return make("unavailable");
 
   try {
-    const result = await readProjectTeam(canonicalRoot, undefined, { throwOnIoError: true });
+    const result = await readProjectWorkforce(canonicalRoot, undefined, { throwOnIoError: true });
     if (result.parseError) return make("invalid");
     return make(
       "ok",
-      Object.keys(result.config.engineers).length,
-      getDefaultProjectEngineerSlug(result.config),
+      Object.keys(result.config.workers).length,
+      getDefaultProjectWorkerSlug(result.config),
     );
   } catch (error) {
     const code = getErrorCode(error);
@@ -95,13 +95,13 @@ async function summarizeProject(project: PaseoProject): Promise<ProjectTeamSumma
 }
 
 /**
- * Summarize `.paseo/engineers.json` team assignments across all registered
+ * Summarize `.paseo-factory/config.json` workforce assignments across all registered
  * Paseo projects with bounded parallelism and per-project error isolation.
  */
 export async function listProjectSummaries(
   paseo: PaseoApi,
   options?: { concurrency?: number },
-): Promise<ProjectTeamSummary[]> {
+): Promise<ProjectWorkforceSummary[]> {
   const { projects } = await paseo.projects.list();
   return mapWithConcurrency(
     projects,

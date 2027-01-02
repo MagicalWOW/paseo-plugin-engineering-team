@@ -18,31 +18,31 @@ import {
 } from "../client/knowledge-data.ts";
 import { PluginTranslationRuntime } from "../node_modules/@getpaseo/plugin/dist/client/translations.js";
 import {
-  buildDuplicateEngineer,
-  ENGINEER_SLUG_REGEX,
-  getDefaultProjectEngineerSlug,
-  INITIAL_ENGINEER_METADATA_KEY,
-  engineerGuildSlugs,
+  buildDuplicateWorker,
+  WORKER_SLUG_REGEX,
+  getDefaultProjectWorkerSlug,
+  INITIAL_WORKER_METADATA_KEY,
+  workerTeamSlugs,
   isGlobalMemoryEnabled,
   isGlobalMemoryIncluded,
   isGlobalSkillsEnabled,
   isProjectMemoryEnabled,
   isProjectSkillsEnabled,
-  normalizeGuilds,
+  normalizeTeams,
   ROUTING_TIMELINE_KIND,
   ROUTING_TIMELINE_VERSION,
   RoutingTimelineDataSchema,
   slugify,
 } from "../shared/types.ts";
-import { makeEngineer } from "./helpers/mock-paseo.mjs";
+import { makeWorker } from "./helpers/mock-paseo.mjs";
 import {
   createBaseReactNativeStub,
   createReactHarness,
   createTestTheme,
   findNodes as findAll,
   hostTag,
-  loadTeamDialog,
-  loadTeamUi,
+  loadFactoryDialog,
+  loadFactoryUi,
   textOf,
   transpileAndLoad,
 } from "./helpers/react-harness.mjs";
@@ -50,15 +50,15 @@ import {
 const i18nStub = {
   messages,
   defaultEnglishT,
-  useTeamTranslation: () => ({ locale: "en", t: defaultEnglishT }),
+  useFactoryTranslation: () => ({ locale: "en", t: defaultEnglishT }),
 };
 
-function loadRealTeamDialog(harness) {
-  return loadTeamDialog(harness.react, harness.jsxRuntime, i18nStub);
+function loadRealFactoryDialog(harness) {
+  return loadFactoryDialog(harness.react, harness.jsxRuntime, i18nStub);
 }
 
-function loadRealTeamUi(harness) {
-  return loadTeamUi(harness.react, harness.jsxRuntime, i18nStub);
+function loadRealFactoryUi(harness) {
+  return loadFactoryUi(harness.react, harness.jsxRuntime, i18nStub);
 }
 
 function findOne(root, predicate, description = "node") {
@@ -110,7 +110,7 @@ function findBackdrop(root) {
       node.type === "Pressable" &&
       node.props?.accessible === false &&
       node.props?.["aria-hidden"] === true,
-    "TeamDialog backdrop Pressable",
+    "FactoryDialog backdrop Pressable",
   );
 }
 
@@ -118,7 +118,7 @@ function findOverlayRoot(root) {
   return findOne(
     root,
     (node) => node.type === "View" && typeof node.props?.onKeyDown === "function",
-    "TeamDialog overlayRoot View with onKeyDown",
+    "FactoryDialog overlayRoot View with onKeyDown",
   );
 }
 
@@ -126,7 +126,7 @@ function findDialogCard(root) {
   return findOne(
     root,
     (node) => node.type === "View" && node.props?.role === "dialog",
-    "TeamDialog dialogCard View",
+    "FactoryDialog dialogCard View",
   );
 }
 
@@ -158,7 +158,7 @@ function sleep(ms) {
 // 1. Settings screen registration (index.client.tsx)
 // ---------------------------------------------------------------------------
 
-test("index.client.tsx registers General settings screen that opens engineering-team on press only and cleans up", async () => {
+test("index.client.tsx registers General settings screen that opens factory on press only and cleans up", async () => {
   const harness = createReactHarness();
   const { ui } = createBaseReactNativeStub();
   const registrations = [];
@@ -194,24 +194,24 @@ test("index.client.tsx registers General settings screen that opens engineering-
       SettingsSection: ui.SettingsSection,
       SidebarRow: ui.SidebarRow,
     },
-    "./client/composer-engineer-picker": { createComposerEngineerPicker: () => () => null },
+    "./client/composer-worker-picker": { createComposerWorkerPicker: () => () => null },
     "./client/context-drift-notice": { createContextDriftPill: () => () => null },
     "./client/host-data": {
-      createTeamSyncHub: () => ({
+      createFactorySyncHub: () => ({
         dispose() {
           syncHubDisposed = true;
         },
       }),
-      withTeamSyncHub: (_hub, Comp) => Comp,
+      withFactorySyncHub: (_hub, Comp) => Comp,
     },
     "./client/i18n": i18nStub,
     "./client/project-context-store": { NewWorkspaceProjectTracker: () => null },
     "./client/routing-timeline-item": { createRoutingTimelineItem: () => () => null },
-    "./client/slash-commands": { registerTeamSlashCommands: () => () => {} },
-    "./client/team-composer-pill": { createTeamComposerPill: () => () => null },
-    "./client/team-screen": { TeamScreen: () => null },
-    "./client/team-workspace-panel": { TeamWorkspacePanel: () => null },
-    "./client/workspace-header-team": { registerWorkspaceTeamHeaderButtons: () => () => {} },
+    "./client/slash-commands": { registerFactorySlashCommands: () => () => {} },
+    "./client/workforce-composer-pill": { createWorkforceComposerPill: () => () => null },
+    "./client/factory-screen": { FactoryScreen: () => null },
+    "./client/factory-workspace-panel": { FactoryWorkspacePanel: () => null },
+    "./client/workspace-header-factory": { registerWorkspaceFactoryHeaderButtons: () => () => {} },
     "./shared/types": {
       ROUTING_TIMELINE_KIND,
       ROUTING_TIMELINE_VERSION,
@@ -229,7 +229,7 @@ test("index.client.tsx registers General settings screen that opens engineering-
   assert.equal(settingsSpec.id, "general");
   assert.equal(runtime.resolve(settingsSpec.title, "en"), "General");
   assert.equal(runtime.resolve(settingsSpec.title, "zh-CN"), "常规");
-  assert.equal(settingsSpec.icon, "Users");
+  assert.equal(settingsSpec.icon, "Factory");
   assert.equal(typeof settingsSpec.Component, "function");
   runtime.dispose();
 
@@ -239,13 +239,13 @@ test("index.client.tsx registers General settings screen that opens engineering-
     assert.deepEqual(openScreenCalls, []);
 
     const section = findOne(mounted.tree(), (n) => n.type === "SettingsSection", "SettingsSection");
-    assert.equal(section.props.title, "Engineering Team");
+    assert.equal(section.props.title, "Factory");
     const card = findOne(section, (n) => n.type === "SettingsCard", "SettingsCard");
     const action = findOne(card, (n) => n.type === "SettingsAction", "SettingsAction");
-    assert.equal(action.props.actionLabel, "Open Engineering Team");
+    assert.equal(action.props.actionLabel, "Open Factory");
 
     mounted.act(() => action.props.onPress());
-    assert.deepEqual(openScreenCalls, [{ screenId: "engineering-team" }]);
+    assert.deepEqual(openScreenCalls, [{ screenId: "factory" }]);
   } finally {
     mounted.unmount();
   }
@@ -256,17 +256,17 @@ test("index.client.tsx registers General settings screen that opens engineering-
 });
 
 // ---------------------------------------------------------------------------
-// 2. TeamDialog & DiscardConfirmation (client/team-dialog.tsx)
+// 2. FactoryDialog & DiscardConfirmation (client/factory-dialog.tsx)
 // ---------------------------------------------------------------------------
 
-test("TeamDialog wide overlay handles visibility, dismissal events, Escape guards, and focus re-run", async () => {
+test("FactoryDialog wide overlay handles visibility, dismissal events, Escape guards, and focus re-run", async () => {
   const harness = createReactHarness();
-  const { TeamDialog, DiscardConfirmation } = loadRealTeamDialog(harness);
+  const { FactoryDialog, DiscardConfirmation } = loadRealFactoryDialog(harness);
   const theme = createTestTheme();
   let closeCalls = 0;
 
   const baseProps = {
-    title: "Edit Engineer",
+    title: "Edit Worker",
     subtitle: "@frontend",
     open: false,
     suspended: false,
@@ -280,7 +280,7 @@ test("TeamDialog wide overlay handles visibility, dismissal events, Escape guard
     footer: harness.jsxRuntime.jsx(hostTag("Text"), { children: "Footer content" }),
   };
 
-  const mounted = harness.mount(TeamDialog, baseProps);
+  const mounted = harness.mount(FactoryDialog, baseProps);
   try {
     assert.equal(mounted.tree(), null);
 
@@ -293,7 +293,7 @@ test("TeamDialog wide overlay handles visibility, dismissal events, Escape guard
     assert.equal(backdrop.props.tabIndex, -1);
     const dialogCard = findDialogCard(mounted.tree());
     assert.equal(dialogCard.props["aria-modal"], true);
-    assert.equal(dialogCard.props["aria-label"], "Edit Engineer");
+    assert.equal(dialogCard.props["aria-label"], "Edit Worker");
     const contentScroll = findOne(mounted.tree(), (n) => n.type === "ScrollView", "ScrollView");
     assert.equal(contentScroll.key, "content");
     assert.match(textOf(mounted.tree()), /Body content/);
@@ -368,18 +368,18 @@ test("TeamDialog wide overlay handles visibility, dismissal events, Escape guard
   }
 });
 
-test("TeamDialog compact/native modal routes onOpenChange(false) and keys Modal.Content on confirmation", () => {
+test("FactoryDialog compact/native modal routes onOpenChange(false) and keys Modal.Content on confirmation", () => {
   for (const hostLayout of [
     { compact: true, platform: "web" },
     { compact: false, platform: "ios" },
   ]) {
     const harness = createReactHarness();
-    const { TeamDialog, DiscardConfirmation } = loadRealTeamDialog(harness);
+    const { FactoryDialog, DiscardConfirmation } = loadRealFactoryDialog(harness);
     const theme = createTestTheme();
     let closeCalls = 0;
 
     const baseProps = {
-      title: "Project Team",
+      title: "Project Workforce",
       subtitle: "/repo/app",
       open: true,
       suspended: false,
@@ -393,7 +393,7 @@ test("TeamDialog compact/native modal routes onOpenChange(false) and keys Modal.
       footer: harness.jsxRuntime.jsx(hostTag("Text"), { children: "Form footer" }),
     };
 
-    const mounted = harness.mount(TeamDialog, baseProps);
+    const mounted = harness.mount(FactoryDialog, baseProps);
     try {
       const modal = findOne(mounted.tree(), (n) => n.type === "Modal", "Modal");
       const content = findOne(modal, (n) => n.type === "Modal.Content", "Modal.Content");
@@ -452,7 +452,7 @@ test("TeamDialog compact/native modal routes onOpenChange(false) and keys Modal.
 
 test("DiscardConfirmation renders optional Save button and honors saveDisabled and busy guards", () => {
   const harness = createReactHarness();
-  const { DiscardConfirmation } = loadRealTeamDialog(harness);
+  const { DiscardConfirmation } = loadRealFactoryDialog(harness);
   const theme = createTestTheme();
   let keeps = 0;
   let discards = 0;
@@ -536,14 +536,14 @@ test("DiscardConfirmation renders optional Save button and honors saveDisabled a
 });
 
 // ---------------------------------------------------------------------------
-// 3. EngineerEditorModal & isEngineerDraftDirty (client/engineer-editor.tsx)
+// 3. WorkerEditorModal & isWorkerDraftDirty (client/worker-editor.tsx)
 // ---------------------------------------------------------------------------
 
-function setupEngineerEditorHarness() {
+function setupWorkerEditorHarness() {
   const harness = createReactHarness();
   const { reactNative, ui } = createBaseReactNativeStub();
-  const teamDialog = loadRealTeamDialog(harness);
-  const teamUi = loadRealTeamUi(harness);
+  const factoryDialog = loadRealFactoryDialog(harness);
+  const factoryUi = loadRealFactoryUi(harness);
   const toasts = { show: [], error: [] };
   const saveState = {
     isPending: false,
@@ -555,7 +555,7 @@ function setupEngineerEditorHarness() {
   const controlsQuery = { data: { controls: [], effectiveOptions: {} }, isLoading: false };
   const knowledgeDialogProps = [];
 
-  const mod = transpileAndLoad("client/engineer-editor.tsx", {
+  const mod = transpileAndLoad("client/worker-editor.tsx", {
     react: harness.react,
     "react/jsx-runtime": harness.jsxRuntime,
     "react-native": reactNative,
@@ -574,10 +574,10 @@ function setupEngineerEditorHarness() {
       }),
     },
     "../shared/types": {
-      ENGINEER_SLUG_REGEX,
+      WORKER_SLUG_REGEX,
       isGlobalMemoryEnabled,
       isGlobalSkillsEnabled,
-      normalizeGuilds,
+      normalizeTeams,
       slugify,
     },
     "./host-data": {
@@ -590,7 +590,7 @@ function setupEngineerEditorHarness() {
       useProviderControls: () => controlsQuery,
       useProviderModels: () => emptyQuery,
       useProviderModes: () => emptyQuery,
-      useSaveEngineer: () => saveState,
+      useSaveWorker: () => saveState,
     },
     "./i18n": i18nStub,
     "./knowledge-manager": {
@@ -599,8 +599,8 @@ function setupEngineerEditorHarness() {
         return harness.jsxRuntime.jsx(hostTag("KnowledgeManagerDialogStub"), props);
       },
     },
-    "./team-dialog": teamDialog,
-    "./team-ui": teamUi,
+    "./factory-dialog": factoryDialog,
+    "./factory-ui": factoryUi,
   });
 
   return {
@@ -623,18 +623,18 @@ function toggleGlobalMemorySection(mounted) {
   );
 }
 
-test("isEngineerDraftDirty checks all fields, normalized guilds, providerOptions order, effective global flags, and guildInput", () => {
-  const { mod } = setupEngineerEditorHarness();
-  const { isEngineerDraftDirty } = mod;
+test("isWorkerDraftDirty checks all fields, normalized teams, providerOptions order, effective global flags, and teamInput", () => {
+  const { mod } = setupWorkerEditorHarness();
+  const { isWorkerDraftDirty } = mod;
 
-  const base = makeEngineer({
-    guilds: ["UX", "QA"],
+  const base = makeWorker({
+    teams: ["UX", "QA"],
     providerOptions: { alpha: 1, beta: "fast", flag: true, empty: null },
   });
 
-  assert.equal(isEngineerDraftDirty(base, { ...base, guilds: [...base.guilds], providerOptions: { ...base.providerOptions } }), false);
-  assert.equal(isEngineerDraftDirty(base, base, "   "), false);
-  assert.equal(isEngineerDraftDirty(base, base, "dev"), true);
+  assert.equal(isWorkerDraftDirty(base, { ...base, teams: [...base.teams], providerOptions: { ...base.providerOptions } }), false);
+  assert.equal(isWorkerDraftDirty(base, base, "   "), false);
+  assert.equal(isWorkerDraftDirty(base, base, "dev"), true);
 
   // Every persisted scalar field in custom mode triggers dirty and reverts cleanly
   const customFieldChanges = [
@@ -652,53 +652,53 @@ test("isEngineerDraftDirty checks all fields, normalized guilds, providerOptions
     ["thinkingOptionId", "high"],
   ];
   for (const [field, value] of customFieldChanges) {
-    assert.equal(isEngineerDraftDirty({ ...base, [field]: value }, base), true, `Expected dirty for ${field}`);
-    assert.equal(isEngineerDraftDirty({ ...base, [field]: base[field] }, base), false, `Expected clean after reverting ${field}`);
+    assert.equal(isWorkerDraftDirty({ ...base, [field]: value }, base), true, `Expected dirty for ${field}`);
+    assert.equal(isWorkerDraftDirty({ ...base, [field]: base[field] }, base), false, `Expected clean after reverting ${field}`);
   }
 
   // Inactive model-mode fields are ignored; active profile agentProfileId is checked
-  assert.equal(isEngineerDraftDirty({ ...base, agentProfileId: "prof_1" }, base), false);
+  assert.equal(isWorkerDraftDirty({ ...base, agentProfileId: "prof_1" }, base), false);
   const profileBase = { ...base, modelConfigMode: "profile", agentProfileId: "prof_0" };
-  assert.equal(isEngineerDraftDirty({ ...profileBase, agentProfileId: "prof_1" }, profileBase), true);
-  assert.equal(isEngineerDraftDirty({ ...profileBase, agentProfileId: "prof_0" }, profileBase), false);
-  assert.equal(isEngineerDraftDirty({ ...profileBase, provider: "claude" }, profileBase), false);
-  assert.equal(isEngineerDraftDirty({ ...profileBase, model: "sonnet-4" }, profileBase), false);
-  assert.equal(isEngineerDraftDirty({ ...profileBase, modeId: "plan" }, profileBase), false);
-  assert.equal(isEngineerDraftDirty({ ...profileBase, thinkingOptionId: "high" }, profileBase), false);
+  assert.equal(isWorkerDraftDirty({ ...profileBase, agentProfileId: "prof_1" }, profileBase), true);
+  assert.equal(isWorkerDraftDirty({ ...profileBase, agentProfileId: "prof_0" }, profileBase), false);
+  assert.equal(isWorkerDraftDirty({ ...profileBase, provider: "claude" }, profileBase), false);
+  assert.equal(isWorkerDraftDirty({ ...profileBase, model: "sonnet-4" }, profileBase), false);
+  assert.equal(isWorkerDraftDirty({ ...profileBase, modeId: "plan" }, profileBase), false);
+  assert.equal(isWorkerDraftDirty({ ...profileBase, thinkingOptionId: "high" }, profileBase), false);
   assert.equal(
-    isEngineerDraftDirty({ ...profileBase, providerOptions: { alpha: 999 } }, profileBase),
+    isWorkerDraftDirty({ ...profileBase, providerOptions: { alpha: 999 } }, profileBase),
     false,
   );
 
   // successCriteria undefined === ""
   assert.equal(
-    isEngineerDraftDirty({ ...base, successCriteria: undefined }, { ...base, successCriteria: "" }),
+    isWorkerDraftDirty({ ...base, successCriteria: undefined }, { ...base, successCriteria: "" }),
     false,
   );
 
-  // Guild normalization preserves first-seen display casing (re-cased duplicate is clean, casing change is dirty)
-  assert.equal(isEngineerDraftDirty({ ...base, guilds: [" UX ", "ux", "QA"] }, base), false);
-  assert.equal(isEngineerDraftDirty({ ...base, guilds: [" ux ", "UX", "qa"] }, base), true);
-  assert.equal(isEngineerDraftDirty({ ...base, guilds: ["QA", "UX"] }, base), true);
-  assert.equal(isEngineerDraftDirty({ ...base, guilds: ["UX"] }, base), true);
+  // Team normalization preserves first-seen display casing (re-cased duplicate is clean, casing change is dirty)
+  assert.equal(isWorkerDraftDirty({ ...base, teams: [" UX ", "ux", "QA"] }, base), false);
+  assert.equal(isWorkerDraftDirty({ ...base, teams: [" ux ", "UX", "qa"] }, base), true);
+  assert.equal(isWorkerDraftDirty({ ...base, teams: ["QA", "UX"] }, base), true);
+  assert.equal(isWorkerDraftDirty({ ...base, teams: ["UX"] }, base), true);
 
   // providerOptions key-order independence and explicit undefined ignored
   assert.equal(
-    isEngineerDraftDirty(
+    isWorkerDraftDirty(
       { ...base, providerOptions: { flag: true, empty: null, beta: "fast", alpha: 1, ignored: undefined } },
       base,
     ),
     false,
   );
   assert.equal(
-    isEngineerDraftDirty(
+    isWorkerDraftDirty(
       { ...base, providerOptions: { ...base.providerOptions, alpha: 2 } },
       base,
     ),
     true,
   );
   assert.equal(
-    isEngineerDraftDirty(
+    isWorkerDraftDirty(
       { ...base, providerOptions: { ...base.providerOptions, extra: false } },
       base,
     ),
@@ -706,25 +706,25 @@ test("isEngineerDraftDirty checks all fields, normalized guilds, providerOptions
   );
 
   // Effective global memory/skills flags: undefined === true, false !== true
-  assert.equal(isEngineerDraftDirty({ ...base, globalMemoryEnabled: true }, { ...base, globalMemoryEnabled: undefined }), false);
-  assert.equal(isEngineerDraftDirty({ ...base, globalMemoryEnabled: false }, { ...base, globalMemoryEnabled: undefined }), true);
-  assert.equal(isEngineerDraftDirty({ ...base, globalSkillsEnabled: true }, { ...base, globalSkillsEnabled: undefined }), false);
-  assert.equal(isEngineerDraftDirty({ ...base, globalSkillsEnabled: false }, { ...base, globalSkillsEnabled: true }), true);
+  assert.equal(isWorkerDraftDirty({ ...base, globalMemoryEnabled: true }, { ...base, globalMemoryEnabled: undefined }), false);
+  assert.equal(isWorkerDraftDirty({ ...base, globalMemoryEnabled: false }, { ...base, globalMemoryEnabled: undefined }), true);
+  assert.equal(isWorkerDraftDirty({ ...base, globalSkillsEnabled: true }, { ...base, globalSkillsEnabled: undefined }), false);
+  assert.equal(isWorkerDraftDirty({ ...base, globalSkillsEnabled: false }, { ...base, globalSkillsEnabled: true }), true);
 });
 
-test("EngineerEditorModal create and duplicate modes guard dirty drafts, guildInput, and global flags without flagging UI-only state", () => {
-  const ctx = setupEngineerEditorHarness();
-  const { EngineerEditorModal } = ctx.mod;
+test("WorkerEditorModal create and duplicate modes guard dirty drafts, teamInput, and global flags without flagging UI-only state", () => {
+  const ctx = setupWorkerEditorHarness();
+  const { WorkerEditorModal } = ctx.mod;
   const openChanges = [];
-  const existingGuilds = ["UX"];
+  const existingTeams = ["UX"];
   const existingSlugs = ["existing"];
 
   const baseProps = {
     open: true,
     onOpenChange: (next) => openChanges.push(next),
-    engineer: null,
+    worker: null,
     initialDraft: null,
-    existingGuilds,
+    existingTeams,
     existingSlugs,
     hostId: "local",
     theme: ctx.theme,
@@ -732,7 +732,7 @@ test("EngineerEditorModal create and duplicate modes guard dirty drafts, guildIn
     platform: "web",
   };
 
-  const mounted = ctx.harness.mount(EngineerEditorModal, baseProps);
+  const mounted = ctx.harness.mount(WorkerEditorModal, baseProps);
   try {
     // Clean create closes directly via Cancel
     mounted.act(() => findPressableByText(mounted.tree(), "Cancel").props.onPress());
@@ -741,8 +741,8 @@ test("EngineerEditorModal create and duplicate modes guard dirty drafts, guildIn
 
     // UI-only disclosure toggle & empty-submit validation error do NOT mark dirty
     toggleGlobalMemorySection(mounted);
-    mounted.act(() => findPressableByText(mounted.tree(), "Create Engineer").props.onPress());
-    assert.match(textOf(mounted.tree()), /Engineer name is required\./);
+    mounted.act(() => findPressableByText(mounted.tree(), "Create Worker").props.onPress());
+    assert.match(textOf(mounted.tree()), /Worker name is required\./);
     mounted.act(() => findBackdrop(mounted.tree()).props.onPress());
     assert.deepEqual(openChanges, [false]);
     openChanges.length = 0;
@@ -773,19 +773,19 @@ test("EngineerEditorModal create and duplicate modes guard dirty drafts, guildIn
     assert.deepEqual(openChanges, [false]);
     openChanges.length = 0;
 
-    // Uncommitted guildInput guards close; clearing returns to clean
-    const guildPlaceholder = "Add guild(s), e.g. UX, FrontendDev";
-    mounted.act(() => findTextInputByPlaceholder(mounted.tree(), guildPlaceholder).props.onChangeText("QA"));
+    // Uncommitted teamInput guards close; clearing returns to clean
+    const teamPlaceholder = "Add team(s), e.g. UX, FrontendDev";
+    mounted.act(() => findTextInputByPlaceholder(mounted.tree(), teamPlaceholder).props.onChangeText("QA"));
     mounted.act(() => findPressableByA11yLabel(mounted.tree(), "Close").props.onPress());
     assert.match(textOf(mounted.tree()), /Discard unsaved changes\?/);
     mounted.act(() => findPressableByText(mounted.tree(), "Keep editing").props.onPress());
-    mounted.act(() => findTextInputByPlaceholder(mounted.tree(), guildPlaceholder).props.onChangeText("  "));
+    mounted.act(() => findTextInputByPlaceholder(mounted.tree(), teamPlaceholder).props.onChangeText("  "));
     mounted.act(() => findPressableByText(mounted.tree(), "Cancel").props.onPress());
     assert.deepEqual(openChanges, [false]);
     openChanges.length = 0;
 
     // Duplicate mode: clean immediately after open, guards after edit, Discard closes
-    const dupDraft = makeEngineer({ slug: "existing-copy", name: "Existing Copy" });
+    const dupDraft = makeWorker({ slug: "existing-copy", name: "Existing Copy" });
     mounted.rerender({ ...baseProps, open: false });
     mounted.rerender({ ...baseProps, open: true, initialDraft: dupDraft });
     mounted.act(() => findOverlayRoot(mounted.tree()).props.onKeyDown(makeEscapeEvent().event));
@@ -803,19 +803,19 @@ test("EngineerEditorModal create and duplicate modes guard dirty drafts, guildIn
   }
 });
 
-test("EngineerEditorModal edit mode handles validation/RPC errors, busy guard, nested knowledge suspension, save success, and reopen reset", async () => {
-  const ctx = setupEngineerEditorHarness();
-  const { EngineerEditorModal } = ctx.mod;
+test("WorkerEditorModal edit mode handles validation/RPC errors, busy guard, nested knowledge suspension, save success, and reopen reset", async () => {
+  const ctx = setupWorkerEditorHarness();
+  const { WorkerEditorModal } = ctx.mod;
   const openChanges = [];
-  const engineer = makeEngineer({ slug: "fe", name: "Frontend" });
+  const worker = makeWorker({ slug: "fe", name: "Frontend" });
   const savedPayloads = [];
 
   const baseProps = {
     open: true,
     onOpenChange: (next) => openChanges.push(next),
-    engineer,
+    worker,
     initialDraft: null,
-    existingGuilds: ["UX"],
+    existingTeams: ["UX"],
     existingSlugs: ["fe", "other"],
     hostId: "local",
     theme: ctx.theme,
@@ -823,7 +823,7 @@ test("EngineerEditorModal edit mode handles validation/RPC errors, busy guard, n
     platform: "web",
   };
 
-  const mounted = ctx.harness.mount(EngineerEditorModal, baseProps);
+  const mounted = ctx.harness.mount(WorkerEditorModal, baseProps);
   try {
     // Nested KnowledgeManagerDialog suspends parent and ignores dismissal
     toggleGlobalMemorySection(mounted);
@@ -868,12 +868,12 @@ test("EngineerEditorModal edit mode handles validation/RPC errors, busy guard, n
     ctx.saveState.isPending = false;
     mounted.rerender({ ...baseProps });
 
-    // RPC error returns to form preserving draft and guildInput
-    const guildPlaceholder = "Add guild(s), e.g. UX, FrontendDev";
+    // RPC error returns to form preserving draft and teamInput
+    const teamPlaceholder = "Add team(s), e.g. UX, FrontendDev";
     ctx.saveState.mutateAsync = async () => {
       throw new Error("disk full");
     };
-    mounted.act(() => findTextInputByPlaceholder(mounted.tree(), guildPlaceholder).props.onChangeText("Infra"));
+    mounted.act(() => findTextInputByPlaceholder(mounted.tree(), teamPlaceholder).props.onChangeText("Infra"));
     mounted.act(() => findPressableByText(mounted.tree(), "Cancel").props.onPress());
     await mounted.actAsync(async () => {
       findPressableByText(mounted.tree(), "Save & close").props.onPress();
@@ -882,10 +882,10 @@ test("EngineerEditorModal edit mode handles validation/RPC errors, busy guard, n
     });
     assert.match(textOf(mounted.tree()), /disk full/);
     assert.equal(ctx.toasts.error.at(-1), "disk full");
-    assert.equal(findTextInputByPlaceholder(mounted.tree(), guildPlaceholder).props.value, "Infra");
+    assert.equal(findTextInputByPlaceholder(mounted.tree(), teamPlaceholder).props.value, "Infra");
     assert.deepEqual(openChanges, []);
 
-    // Save success merges pending guildInput and closes directly
+    // Save success merges pending teamInput and closes directly
     ctx.saveState.mutateAsync = async (payload) => {
       savedPayloads.push(payload);
       return payload;
@@ -897,7 +897,7 @@ test("EngineerEditorModal edit mode handles validation/RPC errors, busy guard, n
       await Promise.resolve();
     });
     assert.equal(savedPayloads.length, 1);
-    assert.deepEqual(savedPayloads[0].engineer.guilds, ["UX", "Infra"]);
+    assert.deepEqual(savedPayloads[0].worker.teams, ["UX", "Infra"]);
     assert.deepEqual(openChanges, [false]);
   } finally {
     mounted.unmount();
@@ -911,32 +911,32 @@ test("EngineerEditorModal edit mode handles validation/RPC errors, busy guard, n
 function setupProjectAssignmentHarness(initialConfig) {
   const harness = createReactHarness();
   const { reactNative, ui } = createBaseReactNativeStub();
-  const teamDialog = loadRealTeamDialog(harness);
-  const teamUi = loadRealTeamUi(harness);
+  const factoryDialog = loadRealFactoryDialog(harness);
+  const factoryUi = loadRealFactoryUi(harness);
   const toasts = { show: [], error: [] };
   const knowledgeDialogProps = [];
 
-  const engineersData = {
-    engineers: [
-      makeEngineer({ slug: "fe", name: "Frontend", guilds: ["UX"] }),
-      makeEngineer({ slug: "be", name: "Backend", guilds: ["API"] }),
+  const workersData = {
+    workers: [
+      makeWorker({ slug: "fe", name: "Frontend", teams: ["UX"] }),
+      makeWorker({ slug: "be", name: "Backend", teams: ["API"] }),
     ],
   };
   const projectsData = [{ id: "prj_1", name: "Demo App", path: "/repo/app" }];
   const projectRefs = [{ id: "prj_1", hostId: "local" }];
 
   const state = {
-    projectTeamQuery: {
+    projectWorkforceQuery: {
       data: {
-        config: initialConfig ?? { version: 1, engineers: { fe: {} } },
-        configPath: "/repo/app/.paseo/engineers.json",
+        config: initialConfig ?? { version: 1, workers: { fe: {} } },
+        configPath: "/repo/app/.paseo-factory/config.json",
         exists: true,
       },
       error: null,
       isLoading: false,
       refetch: async () => {},
     },
-    saveProjectTeam: {
+    saveProjectWorkforce: {
       isPending: false,
       async mutateAsync(payload) {
         return { config: payload.config };
@@ -944,7 +944,7 @@ function setupProjectAssignmentHarness(initialConfig) {
     },
   };
 
-  const engineersQuery = { data: engineersData, isLoading: false };
+  const workersQuery = { data: workersData, isLoading: false };
   const projectsQuery = { data: projectsData, isLoading: false };
   const summariesQuery = { data: { summaries: [] }, isLoading: false, isFetching: false, error: null };
 
@@ -974,11 +974,11 @@ function setupProjectAssignmentHarness(initialConfig) {
     },
     "./host-data": {
       getErrorMessage,
-      useEngineersList: () => engineersQuery,
+      useWorkersQuery: () => workersQuery,
       useProjectsList: () => projectsQuery,
       useProjectSummaries: () => summariesQuery,
-      useProjectTeam: () => state.projectTeamQuery,
-      useSaveProjectTeam: () => state.saveProjectTeam,
+      useProjectWorkforceQuery: () => state.projectWorkforceQuery,
+      useSaveProjectWorkforce: () => state.saveProjectWorkforce,
     },
     "./i18n": i18nStub,
     "./knowledge-manager": {
@@ -987,10 +987,10 @@ function setupProjectAssignmentHarness(initialConfig) {
         return harness.jsxRuntime.jsx(hostTag("KnowledgeManagerDialogStub"), props);
       },
     },
-    "./team-dialog": {
-      DiscardConfirmation: teamDialog.DiscardConfirmation,
+    "./factory-dialog": {
+      DiscardConfirmation: factoryDialog.DiscardConfirmation,
     },
-    "./team-ui": teamUi,
+    "./factory-ui": factoryUi,
   });
 
   const hostProps = {
@@ -1005,7 +1005,7 @@ function setupProjectAssignmentHarness(initialConfig) {
 test("ProjectAssignmentEditor unified list, inline collapsed settings, search, orphan removal, default star, and save preservation", async () => {
   const ctx = setupProjectAssignmentHarness({
     version: 1,
-    engineers: {
+    workers: {
       fe: { projectSkillsEnabled: false },
       ghost: {},
     },
@@ -1013,7 +1013,7 @@ test("ProjectAssignmentEditor unified list, inline collapsed settings, search, o
   const { ProjectAssignmentEditor } = ctx.mod;
   const saved = [];
   let closeCalls = 0;
-  ctx.state.saveProjectTeam.mutateAsync = async (payload) => {
+  ctx.state.saveProjectWorkforce.mutateAsync = async (payload) => {
     saved.push(payload);
     return { config: payload.config };
   };
@@ -1027,7 +1027,7 @@ test("ProjectAssignmentEditor unified list, inline collapsed settings, search, o
     },
   });
   try {
-    const searchPlaceholder = "Search by name, handle or guild";
+    const searchPlaceholder = "Search by name, handle or team";
     const getRowSwitches = () =>
       findAll(mounted.tree(), (n) => n.type === "Switch").map((s) => [s.props.accessibilityLabel, s.props.value]);
     const getAssignSwitch = (name) =>
@@ -1049,13 +1049,13 @@ test("ProjectAssignmentEditor unified list, inline collapsed settings, search, o
     assert.ok(findPressableByA11yLabel(mounted.tree(), "Set Frontend as default for new workspaces"));
     assert.equal(findAll(mounted.tree(), (n) => n.props?.accessibilityLabel === "Project settings for Backend").length, 0);
 
-    // Search filters by guild, handle, and empty match, then restores order.
+    // Search filters by team, handle, and empty match, then restores order.
     mounted.act(() => findTextInputByPlaceholder(mounted.tree(), searchPlaceholder).props.onChangeText("api"));
     assert.deepEqual(getRowSwitches(), [["Assign Backend to project", false]]);
     mounted.act(() => findTextInputByPlaceholder(mounted.tree(), searchPlaceholder).props.onChangeText("@fe"));
     assert.deepEqual(getRowSwitches(), [["Assign Frontend to project", true]]);
     mounted.act(() => findTextInputByPlaceholder(mounted.tree(), searchPlaceholder).props.onChangeText("zzz"));
-    assert.match(textOf(mounted.tree()), /No matching Engineers\./);
+    assert.match(textOf(mounted.tree()), /No matching Workers\./);
     mounted.act(() => findTextInputByPlaceholder(mounted.tree(), searchPlaceholder).props.onChangeText(""));
     assert.deepEqual(getRowSwitches(), [
       ["Assign Frontend to project", true],
@@ -1088,7 +1088,7 @@ test("ProjectAssignmentEditor unified list, inline collapsed settings, search, o
     assert.equal(
       findAll(expandedCard, (n) => n.type === "TextInput").length,
       0,
-      "Expanded assigned Engineer card must not contain any project instructions TextInput",
+      "Expanded assigned Worker card must not contain any project instructions TextInput",
     );
     assert.equal(findSettingsSwitchByLabel(mounted.tree(), "Project Memory & Decisions").props.value, true);
     assert.equal(findSettingsSwitchByLabel(mounted.tree(), "Project Skills").props.value, false);
@@ -1114,13 +1114,13 @@ test("ProjectAssignmentEditor unified list, inline collapsed settings, search, o
     assert.equal(findSettingsSwitchByLabel(mounted.tree(), "Project Skills").props.value, false);
     assert.equal(findSettingsSwitchByLabel(mounted.tree(), "Global Memory & Decisions").props.value, false);
 
-    // Off/on restores default when no other engineer holds it.
+    // Off/on restores default when no other worker holds it.
     mounted.act(() => getAssignSwitch("Backend").props.onValueChange(false));
     mounted.act(() => getAssignSwitch("Backend").props.onValueChange(true));
     assert.ok(findPressableByA11yLabel(mounted.tree(), "Clear Backend as default for new workspaces"));
     mounted.act(() => findPressableByA11yLabel(mounted.tree(), "Set Frontend as default for new workspaces").props.onPress());
 
-    mounted.act(() => findPressableByA11yLabel(mounted.tree(), "Remove unknown engineer @ghost").props.onPress());
+    mounted.act(() => findPressableByA11yLabel(mounted.tree(), "Remove unknown worker @ghost").props.onPress());
 
     await mounted.actAsync(async () => {
       findPressableByText(mounted.tree(), "Save changes").props.onPress();
@@ -1133,7 +1133,7 @@ test("ProjectAssignmentEditor unified list, inline collapsed settings, search, o
         projectPath: "/repo/app",
         config: {
           version: 1,
-          engineers: {
+          workers: {
             fe: {
               default: true,
               projectSkillsEnabled: false,
@@ -1193,7 +1193,7 @@ test("ProjectAssignmentEditor guards dirty close via Cancel/Back, tracks onNavig
     assert.equal(closeCalls, 3);
 
     // Save error preserves draft; busy blocks Cancel and Back; Save & close succeeds.
-    ctx.state.saveProjectTeam.mutateAsync = async () => {
+    ctx.state.saveProjectWorkforce.mutateAsync = async () => {
       throw new Error("write denied");
     };
     mounted.act(() => findSettingsSwitchByLabel(mounted.tree(), "Project Skills").props.onValueChange(false));
@@ -1207,17 +1207,17 @@ test("ProjectAssignmentEditor guards dirty close via Cancel/Back, tracks onNavig
     assert.equal(findSettingsSwitchByLabel(mounted.tree(), "Project Skills").props.value, false);
     assert.equal(closeCalls, 3);
 
-    ctx.state.saveProjectTeam.isPending = true;
+    ctx.state.saveProjectWorkforce.isPending = true;
     mounted.rerender({ ...baseProps });
     assert.equal(blockedHistory.at(-1), true);
     mounted.act(() => findPressableByText(mounted.tree(), "Cancel").props.onPress());
     mounted.act(() => findPressableByA11yLabel(mounted.tree(), "Back to projects").props.onPress());
     assert.equal(closeCalls, 3);
-    ctx.state.saveProjectTeam.isPending = false;
+    ctx.state.saveProjectWorkforce.isPending = false;
     mounted.rerender({ ...baseProps });
 
     const saved = [];
-    ctx.state.saveProjectTeam.mutateAsync = async (payload) => {
+    ctx.state.saveProjectWorkforce.mutateAsync = async (payload) => {
       saved.push(payload);
       return { config: payload.config };
     };
@@ -1228,7 +1228,7 @@ test("ProjectAssignmentEditor guards dirty close via Cancel/Back, tracks onNavig
       await Promise.resolve();
     });
     assert.equal(saved.length, 1);
-    assert.equal(saved[0].config.engineers.fe.projectSkillsEnabled, false);
+    assert.equal(saved[0].config.workers.fe.projectSkillsEnabled, false);
     assert.equal(closeCalls, 4);
 
     // Nested Manage Knowledge hides editor, blocks navigation, and survives suspended toggle.
@@ -1250,10 +1250,10 @@ test("ProjectAssignmentEditor guards dirty close via Cancel/Back, tracks onNavig
   }
 
   // parseError: initially broken closes cleanly; local edit + refetch parseError omits Save & close.
-  const brokenCtx = setupProjectAssignmentHarness({ version: 1, engineers: {} });
-  brokenCtx.state.projectTeamQuery.data = {
-    config: { version: 1, engineers: {} },
-    configPath: "/repo/app/.paseo/engineers.json",
+  const brokenCtx = setupProjectAssignmentHarness({ version: 1, workers: {} });
+  brokenCtx.state.projectWorkforceQuery.data = {
+    config: { version: 1, workers: {} },
+    configPath: "/repo/app/.paseo-factory/config.json",
     exists: true,
     parseError: "Unexpected token }",
   };
@@ -1281,11 +1281,11 @@ test("ProjectAssignmentEditor guards dirty close via Cancel/Back, tracks onNavig
   try {
     raceMount.act(() => findPressableByA11yLabel(raceMount.tree(), "Project settings for Frontend").props.onPress());
     raceMount.act(() => findSettingsSwitchByLabel(raceMount.tree(), "Project Skills").props.onValueChange(false));
-    raceCtx.state.projectTeamQuery = {
-      ...raceCtx.state.projectTeamQuery,
+    raceCtx.state.projectWorkforceQuery = {
+      ...raceCtx.state.projectWorkforceQuery,
       data: {
-        config: { version: 1, engineers: {} },
-        configPath: "/repo/app/.paseo/engineers.json",
+        config: { version: 1, workers: {} },
+        configPath: "/repo/app/.paseo-factory/config.json",
         exists: true,
         parseError: "Broken JSON during edit",
       },
@@ -1311,8 +1311,8 @@ test("ProjectAssignmentEditor guards dirty close via Cancel/Back, tracks onNavig
 function setupKnowledgeHarness() {
   const harness = createReactHarness();
   const { reactNative, ui } = createBaseReactNativeStub();
-  const teamDialog = loadRealTeamDialog(harness);
-  const teamUi = loadRealTeamUi(harness);
+  const factoryDialog = loadRealFactoryDialog(harness);
+  const factoryUi = loadRealFactoryUi(harness);
   const toasts = { show: [], error: [] };
 
   const fileContents = new Map([
@@ -1415,8 +1415,8 @@ function setupKnowledgeHarness() {
       },
       useKnowledgeWrite: () => state.writeMutation,
     },
-    "./team-dialog": teamDialog,
-    "./team-ui": teamUi,
+    "./factory-dialog": factoryDialog,
+    "./factory-ui": factoryUi,
   });
 
   return {
@@ -1602,7 +1602,7 @@ test("KnowledgeManagerDialog end-to-end dismissal, save/conflict/error flows, co
       closeCalls += 1;
     },
     hostId: "local",
-    target: { scope: "global", engineerSlug: "fe" },
+    target: { scope: "global", workerSlug: "fe" },
     title: "Frontend · Global Knowledge",
     theme: ctx.theme,
     compact: false,
@@ -1821,7 +1821,7 @@ test("KnowledgeManagerDialog end-to-end dismissal, save/conflict/error flows, co
   // Embedded non-modal KnowledgeManager (no dialog prop)
   const embeddedMount = ctx.harness.mount(KnowledgeManager, {
     hostId: "local",
-    target: { scope: "global", engineerSlug: "fe" },
+    target: { scope: "global", workerSlug: "fe" },
     theme: ctx.theme,
     compact: false,
   });
@@ -1873,10 +1873,10 @@ test("KnowledgeManagerDialog end-to-end dismissal, save/conflict/error flows, co
 });
 
 // ---------------------------------------------------------------------------
-// 6. TeamSwitcherPopover (client/team-composer-pill.tsx)
+// 6. WorkforceSwitcherPopover (client/workforce-composer-pill.tsx)
 // ---------------------------------------------------------------------------
 
-test("TeamSwitcherPopover hides mentions/chatbox, puts guild filters above Engineers, switches active tabs, and starts idle with startOnly", async () => {
+test("WorkforceSwitcherPopover hides mentions/chatbox, puts team filters above Workers, switches active tabs, and starts idle with startOnly", async () => {
   const harness = createReactHarness();
   const { reactNative, ui } = createBaseReactNativeStub();
   const layoutCalls = { focus: [], open: [] };
@@ -1885,7 +1885,7 @@ test("TeamSwitcherPopover hides mentions/chatbox, puts guild filters above Engin
   let capturedPopover = null;
   let resolveStart;
 
-  const teamUi = loadRealTeamUi(harness);
+  const factoryUi = loadRealFactoryUi(harness);
 
   const makeInst = (agentId, status) => ({
     agentId,
@@ -1897,26 +1897,26 @@ test("TeamSwitcherPopover hides mentions/chatbox, puts guild filters above Engin
   });
 
   const feEntry = {
-    engineer: makeEngineer({ slug: "fe", name: "Frontend", guilds: ["UX"] }),
+    worker: makeWorker({ slug: "fe", name: "Frontend", teams: ["UX"] }),
     activeInstances: [makeInst("agent_fe_1", "idle")],
   };
   const qaEntry = {
-    engineer: makeEngineer({ slug: "qa", name: "QA Lead", guilds: ["QA"] }),
+    worker: makeWorker({ slug: "qa", name: "QA Lead", teams: ["QA"] }),
     activeInstances: [makeInst("agent_qa_1", "running"), makeInst("agent_qa_2", "idle")],
   };
   const beEntry = {
-    engineer: makeEngineer({ slug: "be", name: "Backend", guilds: ["API"] }),
+    worker: makeWorker({ slug: "be", name: "Backend", teams: ["API"] }),
     activeInstances: [],
   };
-  const teamState = {
+  const workforceState = {
     data: {
       workspaceId: "ws_1",
       projectPath: "/repo/app",
       assigned: [feEntry, qaEntry, beEntry],
-      guilds: [
-        { name: "UX", slug: "ux", engineerSlugs: ["fe"], activeCount: 1 },
-        { name: "QA", slug: "qa", engineerSlugs: ["qa"], activeCount: 2 },
-        { name: "API", slug: "api", engineerSlugs: ["be"], activeCount: 0 },
+      teams: [
+        { name: "UX", slug: "ux", workerSlugs: ["fe"], activeCount: 1 },
+        { name: "QA", slug: "qa", workerSlugs: ["qa"], activeCount: 2 },
+        { name: "API", slug: "api", workerSlugs: ["be"], activeCount: 0 },
       ],
     },
     isLoading: false,
@@ -1939,7 +1939,7 @@ test("TeamSwitcherPopover hides mentions/chatbox, puts guild filters above Engin
     },
   };
 
-  const { createTeamComposerPill, formatActiveInstanceStatus } = transpileAndLoad("client/team-composer-pill.tsx", {
+  const { createWorkforceComposerPill, formatActiveInstanceStatus } = transpileAndLoad("client/workforce-composer-pill.tsx", {
     react: harness.react,
     "react/jsx-runtime": harness.jsxRuntime,
     "react-native": reactNative,
@@ -1950,31 +1950,31 @@ test("TeamSwitcherPopover hides mentions/chatbox, puts guild filters above Engin
       ScrollView: ui.ScrollView,
       useToast: () => ({ show: () => {}, error: () => {} }),
     },
-    "../shared/types": { engineerGuildSlugs },
+    "../shared/types": { workerTeamSlugs },
     "./host-data": {
       getErrorMessage: (e) => (e instanceof Error ? e.message : String(e)),
-      useStartOrMessageEngineer: () => ({
+      useStartOrMessageWorker: () => ({
         isPending: false,
         mutateAsync: (payload) => {
           startCalls.push(payload);
           return new Promise((resolve) => { resolveStart = resolve; });
         },
       }),
-      useWorkspaceTeam: () => teamState,
-      withTeamSyncHub: (_hub, Comp) => Comp,
+      useWorkspaceWorkforceQuery: () => workforceState,
+      withFactorySyncHub: (_hub, Comp) => Comp,
     },
     "./i18n": i18nStub,
-    "./team-ui": teamUi,
+    "./factory-ui": factoryUi,
   });
 
-  const Pill = createTeamComposerPill({}, {});
+  const Pill = createWorkforceComposerPill({}, {});
   const pillMount = harness.mount(Pill, {
     workspaceId: "ws_1",
     openPopover: (Comp) => { capturedPopover = Comp; },
   });
   try {
     const pillNode = findOne(pillMount.tree(), (n) => n.type === "ComposerPill", "ComposerPill");
-    assert.equal(pillNode.props.label, "Engineers · 3");
+    assert.equal(pillNode.props.label, "Workers · 3");
     pillMount.act(() => pillNode.props.onPress());
   } finally {
     pillMount.unmount();
@@ -2023,25 +2023,25 @@ test("TeamSwitcherPopover hides mentions/chatbox, puts guild filters above Engin
     assert.match(textOf(findPressableByA11yLabel(mounted.tree(), "Switch to QA Lead #2")), /current/);
     mounted.rerender(baseProps);
 
-    // 2. Guild filters sit above Engineers and reconcile if selected guild is removed.
-    assert.ok(initialText.indexOf("Guilds") < initialText.indexOf("Engineers (3)"));
-    mounted.act(() => findPressableByA11yLabel(mounted.tree(), "Filter by guild UX").props.onPress());
-    assert.match(textOf(mounted.tree()), /Engineers in UX \(1\)/);
+    // 2. Team filters sit above Workers and reconcile if selected team is removed.
+    assert.ok(initialText.indexOf("Teams") < initialText.indexOf("Workers (3)"));
+    mounted.act(() => findPressableByA11yLabel(mounted.tree(), "Filter by team UX").props.onPress());
+    assert.match(textOf(mounted.tree()), /Workers in UX \(1\)/);
     assert.ok(findPressableByA11yLabel(mounted.tree(), "Switch to Frontend"));
     assert.equal(findAll(mounted.tree(), (n) => n.props?.accessibilityLabel === "Start Backend").length, 0);
     assert.equal(findAll(mounted.tree(), (n) => n.props?.accessibilityLabel === "Switch to QA Lead").length, 0);
-    mounted.act(() => findPressableByA11yLabel(mounted.tree(), "Filter by guild UX").props.onPress());
-    assert.match(textOf(mounted.tree()), /Engineers \(3\)/);
+    mounted.act(() => findPressableByA11yLabel(mounted.tree(), "Filter by team UX").props.onPress());
+    assert.match(textOf(mounted.tree()), /Workers \(3\)/);
 
-    mounted.act(() => findPressableByA11yLabel(mounted.tree(), "Filter by guild API").props.onPress());
+    mounted.act(() => findPressableByA11yLabel(mounted.tree(), "Filter by team API").props.onPress());
     assert.ok(findPressableByA11yLabel(mounted.tree(), "Start Backend"));
-    mounted.act(() => findPressableByA11yLabel(mounted.tree(), "Show all Engineers").props.onPress());
-    assert.match(textOf(mounted.tree()), /Engineers \(3\)/);
+    mounted.act(() => findPressableByA11yLabel(mounted.tree(), "Show all Workers").props.onPress());
+    assert.match(textOf(mounted.tree()), /Workers \(3\)/);
 
-    mounted.act(() => findPressableByA11yLabel(mounted.tree(), "Filter by guild UX").props.onPress());
-    teamState.data = { ...teamState.data, guilds: teamState.data.guilds.filter((g) => g.slug !== "ux") };
+    mounted.act(() => findPressableByA11yLabel(mounted.tree(), "Filter by team UX").props.onPress());
+    workforceState.data = { ...workforceState.data, teams: workforceState.data.teams.filter((g) => g.slug !== "ux") };
     mounted.rerender(baseProps);
-    assert.match(textOf(mounted.tree()), /Engineers \(3\)/);
+    assert.match(textOf(mounted.tree()), /Workers \(3\)/);
 
     // 3. Switch to existing visible tab (focus only) and hidden collapsed tab (reveal + focus).
     mounted.act(() => findPressableByA11yLabel(mounted.tree(), "Switch to Frontend").props.onPress());
@@ -2058,14 +2058,14 @@ test("TeamSwitcherPopover hides mentions/chatbox, puts guild filters above Engin
     assert.equal(startCalls.length, 0);
     assert.equal(closeCalls, 2);
 
-    // 4. Start idle engineer without message (startOnly: true), dedup double-click, reveal + focus + close.
+    // 4. Start idle worker without message (startOnly: true), dedup double-click, reveal + focus + close.
     const startBtn = findPressableByA11yLabel(mounted.tree(), "Start Backend");
     mounted.act(() => {
       startBtn.props.onPress();
       startBtn.props.onPress();
     });
     assert.deepEqual(startCalls, [
-      { workspaceId: "ws_1", engineerSlug: "be", startOnly: true, source: "ui" },
+      { workspaceId: "ws_1", workerSlug: "be", startOnly: true, source: "ui" },
     ]);
     assert.equal("message" in startCalls[0], false);
 
@@ -2078,8 +2078,8 @@ test("TeamSwitcherPopover hides mentions/chatbox, puts guild filters above Engin
       resolveStart({
         action: "started",
         agentId: "agent_be_new",
-        engineerSlug: "be",
-        engineerName: "Backend",
+        workerSlug: "be",
+        workerName: "Backend",
         workspaceId: "ws_1",
       });
       await Promise.resolve();
@@ -2096,7 +2096,7 @@ test("TeamSwitcherPopover hides mentions/chatbox, puts guild filters above Engin
   }
 
   let trailingPresses = 0;
-  const rowMount = harness.mount(teamUi.EngineerTeamRow, {
+  const rowMount = harness.mount(factoryUi.WorkerRow, {
     theme: createTestTheme(),
     name: "Frontend",
     subtitle: "@fe · open",
@@ -2118,7 +2118,7 @@ test("TeamSwitcherPopover hides mentions/chatbox, puts guild filters above Engin
   }
 });
 
-test("compact New workspace selects assigned Engineers, respects None, and resets by project", async () => {
+test("compact New workspace selects assigned Workers, respects None, and resets by project", async () => {
   const harness = createReactHarness();
   const workspace = {
     host: { id: "host" },
@@ -2131,7 +2131,7 @@ test("compact New workspace selects assigned Engineers, respects None, and reset
       }
     },
   };
-  const teams = {
+  const workforces = {
     one: { dev: { default: true }, qa: {}, missing: {} },
     two: { qa: { default: true } },
     empty: { missing: {} },
@@ -2141,20 +2141,21 @@ test("compact New workspace selects assigned Engineers, respects None, and reset
     "react/jsx-runtime": harness.jsxRuntime,
     "@getpaseo/plugin/client": { useNewWorkspace: () => workspace },
     "@getpaseo/plugin/client/ui": { Select: hostTag("Select") },
-    "../shared/types": { getDefaultProjectEngineerSlug, INITIAL_ENGINEER_METADATA_KEY },
+    "../shared/types": { getDefaultProjectWorkerSlug, INITIAL_WORKER_METADATA_KEY },
     "./host-data": {
-      useProjectsList: () => ({ data: Object.keys(teams).map((id) => ({ id, path: id })) }),
-      useProjectTeam: (path) => ({ data: { config: { engineers: teams[path] } } }),
-      useEngineersList: () => ({
-        data: { engineers: ["dev", "qa", "unassigned"].map((slug) => ({ slug, name: slug })) },
+      EMPTY_SELECT_VALUE,
+      useProjectsList: () => ({ data: Object.keys(workforces).map((id) => ({ id, path: id })) }),
+      useProjectWorkforceQuery: (path) => ({ data: { config: { workers: workforces[path] } } }),
+      useWorkersQuery: () => ({
+        data: { workers: ["dev", "qa", "unassigned"].map((slug) => ({ slug, name: slug })) },
       }),
     },
     "./i18n": i18nStub,
   });
   const props = { layout: { compact: true } };
   const mounted = harness.mount(NewWorkspaceProjectTracker, props);
-  const picker = () => findOne(mounted.tree(), (node) => node.type === "Select", "Engineer").props;
-  const selected = () => workspace.metadata[INITIAL_ENGINEER_METADATA_KEY];
+  const picker = () => findOne(mounted.tree(), (node) => node.type === "Select", "Worker").props;
+  const selected = () => workspace.metadata[INITIAL_WORKER_METADATA_KEY];
   try {
     assert.equal(mounted.tree(), null);
     workspace.project = { id: "one" };
@@ -2162,9 +2163,9 @@ test("compact New workspace selects assigned Engineers, respects None, and reset
     mounted.flush();
     assert.deepEqual(picker().options.map(({ value }) => value), ["__none__", "dev", "qa"]);
     assert.equal(picker().value, "dev");
-    assert.deepEqual(selected(), { engineerSlug: "dev", projectId: "one" });
+    assert.deepEqual(selected(), { workerSlug: "dev", projectId: "one" });
     await mounted.actAsync(() => picker().onValueChange({ value: "qa" }));
-    assert.deepEqual(selected(), { engineerSlug: "qa", projectId: "one" });
+    assert.deepEqual(selected(), { workerSlug: "qa", projectId: "one" });
     await mounted.actAsync(() => picker().onValueChange({ value: "__none__" }));
     mounted.rerender(props);
     assert.equal(picker().value, "__none__");
@@ -2173,7 +2174,7 @@ test("compact New workspace selects assigned Engineers, respects None, and reset
     await mounted.actAsync(() => picker().onValueChange({ value: "dev" }));
     workspace.project = { id: "two" };
     mounted.rerender(props);
-    assert.deepEqual(selected(), { engineerSlug: "qa", projectId: "two" });
+    assert.deepEqual(selected(), { workerSlug: "qa", projectId: "two" });
     assert.deepEqual(picker().options.map(({ value }) => value), ["__none__", "qa"]);
     workspace.project = { id: "empty" };
     mounted.rerender(props);
@@ -2204,9 +2205,9 @@ function flattenStyle(styleProp) {
   return out;
 }
 
-test("EngineerEditorModal omits guild helper text, orders Guilds (assigned -> existing -> input), and supports Global Skills switch across create and edit", async () => {
-  const ctx = setupEngineerEditorHarness();
-  const { EngineerEditorModal } = ctx.mod;
+test("WorkerEditorModal omits team helper text, orders Teams (assigned -> existing -> input), and supports Global Skills switch across create and edit", async () => {
+  const ctx = setupWorkerEditorHarness();
+  const { WorkerEditorModal } = ctx.mod;
   const savedPayloads = [];
   ctx.saveState.mutateAsync = async (payload) => {
     savedPayloads.push(payload);
@@ -2214,12 +2215,12 @@ test("EngineerEditorModal omits guild helper text, orders Guilds (assigned -> ex
   };
 
   // 1. Create mode: Global Skills defaults ON, toggling OFF marks dirty and saves globalSkillsEnabled: false
-  const createMount = ctx.harness.mount(EngineerEditorModal, {
+  const createMount = ctx.harness.mount(WorkerEditorModal, {
     open: true,
     onOpenChange: () => {},
-    engineer: null,
+    worker: null,
     initialDraft: null,
-    existingGuilds: ["QA", "Dev"],
+    existingTeams: ["QA", "Dev"],
     existingSlugs: [],
     hostId: "local",
     theme: ctx.theme,
@@ -2242,23 +2243,23 @@ test("EngineerEditorModal omits guild helper text, orders Guilds (assigned -> ex
     const nameInput = findAll(identitySection, (n) => n.type === "TextInput")[0];
     createMount.act(() => nameInput.props.onChangeText("Reviewer"));
     await createMount.actAsync(async () => {
-      findPressableByText(createMount.tree(), "Create Engineer").props.onPress();
+      findPressableByText(createMount.tree(), "Create Worker").props.onPress();
       await Promise.resolve();
     });
     assert.equal(savedPayloads.length, 1);
-    assert.equal(savedPayloads[0].engineer.globalSkillsEnabled, false);
+    assert.equal(savedPayloads[0].worker.globalSkillsEnabled, false);
   } finally {
     createMount.unmount();
   }
 
-  // 2. Edit mode: Global Skills false -> toggle ON persists true; Guilds has no hint and renders Assigned -> Existing -> Input
+  // 2. Edit mode: Global Skills false -> toggle ON persists true; Teams has no hint and renders Assigned -> Existing -> Input
   savedPayloads.length = 0;
-  const editMount = ctx.harness.mount(EngineerEditorModal, {
+  const editMount = ctx.harness.mount(WorkerEditorModal, {
     open: true,
     onOpenChange: () => {},
-    engineer: makeEngineer({ slug: "fe", name: "Frontend", guilds: ["QA"], globalSkillsEnabled: false }),
+    worker: makeWorker({ slug: "fe", name: "Frontend", teams: ["QA"], globalSkillsEnabled: false }),
     initialDraft: null,
-    existingGuilds: ["QA", "Dev", "Design"],
+    existingTeams: ["QA", "Dev", "Design"],
     existingSlugs: ["fe"],
     hostId: "local",
     theme: ctx.theme,
@@ -2271,29 +2272,29 @@ test("EngineerEditorModal omits guild helper text, orders Guilds (assigned -> ex
     assert.equal(editGlobalSkillsSwitch.props.value, false);
     editMount.act(() => editGlobalSkillsSwitch.props.onValueChange(true));
 
-    const guildsSection = findOne(
+    const teamsSection = findOne(
       editMount.tree(),
-      (n) => n.type === "SettingsSection" && n.props.title === "Guilds",
-      "Guilds SettingsSection",
+      (n) => n.type === "SettingsSection" && n.props.title === "Teams",
+      "Teams SettingsSection",
     );
-    assert.equal(guildsSection.props.hint, undefined, "Guilds section must not render a helper hint");
+    assert.equal(teamsSection.props.hint, undefined, "Teams section must not render a helper hint");
     assert.equal(
-      textOf(guildsSection).includes("Tag guilds to message active members with @guild."),
+      textOf(teamsSection).includes("Tag teams to message active members with @team."),
       false,
-      "Removed guild helper text must not appear on Engineer edit page",
+      "Removed team helper text must not appear on Worker edit page",
     );
 
-    // Already-assigned guild ("QA") is excluded from clickable existing-guild pills
-    const guildButtons = findAll(guildsSection, (n) => n.type === "Pressable");
+    // Already-assigned team ("QA") is excluded from clickable existing-team pills
+    const teamButtons = findAll(teamsSection, (n) => n.type === "Pressable");
     assert.equal(
-      guildButtons.some((btn) => textOf(btn).trim() === "QA"),
+      teamButtons.some((btn) => textOf(btn).trim() === "QA"),
       false,
-      "Already-assigned guild must not appear in Existing guilds quick-assign row",
+      "Already-assigned team must not appear in Existing teams quick-assign row",
     );
 
     const orderedControls = [];
-    findAll(guildsSection, (node) => {
-      if (node.type === "Pressable" && node.props.accessibilityLabel === "Remove guild QA") {
+    findAll(teamsSection, (node) => {
+      if (node.type === "Pressable" && node.props.accessibilityLabel === "Remove team QA") {
         orderedControls.push("assigned");
       } else if (node.type === "Pressable" && textOf(node).trim() === "Dev") {
         orderedControls.push("existing");
@@ -2305,35 +2306,35 @@ test("EngineerEditorModal omits guild helper text, orders Guilds (assigned -> ex
     assert.deepEqual(
       orderedControls,
       ["assigned", "existing", "input"],
-      "Guilds section must render in order: Assigned guilds -> Existing guilds -> New guild input",
+      "Teams section must render in order: Assigned teams -> Existing teams -> New team input",
     );
 
-    // Click existing guild pill "Dev", type a brand-new guild "Platform" + Add, remove "QA", and save
-    editMount.act(() => findPressableByText(guildsSection, "Dev").props.onPress());
-    assert.ok(findPressableByA11yLabel(editMount.tree(), "Remove guild Dev"));
-    const guildInputNode = findOne(
-      findOne(editMount.tree(), (n) => n.type === "SettingsSection" && n.props.title === "Guilds", "Guilds section"),
+    // Click existing team pill "Dev", type a brand-new team "Platform" + Add, remove "QA", and save
+    editMount.act(() => findPressableByText(teamsSection, "Dev").props.onPress());
+    assert.ok(findPressableByA11yLabel(editMount.tree(), "Remove team Dev"));
+    const teamInputNode = findOne(
+      findOne(editMount.tree(), (n) => n.type === "SettingsSection" && n.props.title === "Teams", "Teams section"),
       (n) => n.type === "TextInput",
-      "New guild TextInput",
+      "New team TextInput",
     );
-    editMount.act(() => guildInputNode.props.onChangeText("Platform"));
+    editMount.act(() => teamInputNode.props.onChangeText("Platform"));
     editMount.act(() => findPressableByText(editMount.tree(), "Add").props.onPress());
-    assert.ok(findPressableByA11yLabel(editMount.tree(), "Remove guild Platform"));
-    editMount.act(() => findPressableByA11yLabel(editMount.tree(), "Remove guild QA").props.onPress());
+    assert.ok(findPressableByA11yLabel(editMount.tree(), "Remove team Platform"));
+    editMount.act(() => findPressableByA11yLabel(editMount.tree(), "Remove team QA").props.onPress());
     await editMount.actAsync(async () => {
       findPressableByText(editMount.tree(), "Save changes").props.onPress();
       await Promise.resolve();
     });
     assert.equal(savedPayloads.length, 1);
-    assert.deepEqual(savedPayloads[0].engineer.guilds, ["Dev", "Platform"]);
-    assert.equal(savedPayloads[0].engineer.globalSkillsEnabled, true);
+    assert.deepEqual(savedPayloads[0].worker.teams, ["Dev", "Platform"]);
+    assert.equal(savedPayloads[0].worker.globalSkillsEnabled, true);
   } finally {
     editMount.unmount();
   }
 });
 
-test("TeamScreen 'Memory and Dreaming' tab (en + zh-CN) lists Engineers above Dreaming settings and opens the real global KnowledgeManagerDialog end to end", async () => {
-  function mountTeamScreen({ locale = "en", engineers = [] } = {}) {
+test("FactoryScreen 'Memory and Dreaming' tab (en + zh-CN) lists Workers above Dreaming settings and opens the real global KnowledgeManagerDialog end to end", async () => {
+  function mountFactoryScreen({ locale = "en", workers = [] } = {}) {
     const harness = createReactHarness();
     const { reactNative, ui } = createBaseReactNativeStub();
     const runtime = new PluginTranslationRuntime({
@@ -2343,13 +2344,13 @@ test("TeamScreen 'Memory and Dreaming' tab (en + zh-CN) lists Engineers above Dr
     const locI18n = {
       messages,
       defaultEnglishT,
-      useTeamTranslation: () => ({
+      useFactoryTranslation: () => ({
         locale: runtime.locale,
         t: (key, ...args) => runtime.t(messages, key, ...args),
       }),
     };
-    const teamUi = loadTeamUi(harness.react, harness.jsxRuntime, locI18n);
-    const teamDialog = loadTeamDialog(harness.react, harness.jsxRuntime, locI18n);
+    const factoryUi = loadFactoryUi(harness.react, harness.jsxRuntime, locI18n);
+    const factoryDialog = loadFactoryDialog(harness.react, harness.jsxRuntime, locI18n);
     const editorCalls = [];
     const knowledgeWrites = [];
     const listQueries = [];
@@ -2407,11 +2408,11 @@ test("TeamScreen 'Memory and Dreaming' tab (en + zh-CN) lists Engineers above Dr
           },
         }),
       },
-      "./team-dialog": teamDialog,
-      "./team-ui": teamUi,
+      "./factory-dialog": factoryDialog,
+      "./factory-ui": factoryUi,
     });
 
-    const { TeamScreen } = transpileAndLoad("client/team-screen.tsx", {
+    const { FactoryScreen } = transpileAndLoad("client/factory-screen.tsx", {
       react: harness.react,
       "react/jsx-runtime": harness.jsxRuntime,
       "react-native": reactNative,
@@ -2421,24 +2422,24 @@ test("TeamScreen 'Memory and Dreaming' tab (en + zh-CN) lists Engineers above Dr
         useToast: () => ({ show: () => {}, error: () => {} }),
       },
       "../shared/types": {
-        buildDuplicateEngineer,
+        buildDuplicateWorker,
         isGlobalMemoryEnabled,
-        normalizeGuilds,
+        normalizeTeams,
         slugify,
       },
       "./dream-settings": { DreamSettingsCard: hostTag("DreamSettingsCardStub") },
-      "./engineer-editor": {
-        EngineerEditorModal: (props) => {
+      "./worker-editor": {
+        WorkerEditorModal: (props) => {
           editorCalls.push(props);
-          return harness.jsxRuntime.jsx(hostTag("EngineerEditorStub"), { open: props.open });
+          return harness.jsxRuntime.jsx(hostTag("WorkerEditorStub"), { open: props.open });
         },
       },
       "./host-data": {
         getErrorMessage,
-        resolveEngineerModelSummary: () => ({ provider: "codex", label: "codex" }),
+        resolveWorkerModelSummary: () => ({ provider: "codex", label: "codex" }),
         useAgentProfiles: () => ({ data: [], isLoading: false }),
-        useDeleteEngineer: () => ({ isPending: false, mutateAsync: async () => ({ deleted: true }) }),
-        useEngineersList: () => ({ data: { engineers }, isLoading: false, error: null, refetch: async () => {} }),
+        useDeleteWorker: () => ({ isPending: false, mutateAsync: async () => ({ deleted: true }) }),
+        useWorkersQuery: () => ({ data: { workers }, isLoading: false, error: null, refetch: async () => {} }),
         useProjectsList: () => ({ data: [{ id: "p1", name: "App", path: "/repo/app" }], isLoading: false }),
       },
       "./i18n": locI18n,
@@ -2447,8 +2448,8 @@ test("TeamScreen 'Memory and Dreaming' tab (en + zh-CN) lists Engineers above Dr
         ProjectAssignmentEditor: hostTag("ProjectAssignmentEditorStub"),
         ProjectAssignmentsList: hostTag("ProjectAssignmentsListStub"),
       },
-      "./team-dialog": teamDialog,
-      "./team-ui": teamUi,
+      "./factory-dialog": factoryDialog,
+      "./factory-ui": factoryUi,
     });
 
     const baseProps = {
@@ -2457,17 +2458,17 @@ test("TeamScreen 'Memory and Dreaming' tab (en + zh-CN) lists Engineers above Dr
       layout: { compact: false, platform: "web" },
       params: {},
     };
-    const mounted = harness.mount(TeamScreen, baseProps);
+    const mounted = harness.mount(FactoryScreen, baseProps);
     return { mounted, baseProps, editorCalls, knowledgeWrites, listQueries };
   }
 
-  const engineers = [
-    makeEngineer({ slug: "alpha", name: "Alpha" }),
-    makeEngineer({ slug: "beta", name: "Beta", globalMemoryEnabled: false }),
+  const workers = [
+    makeWorker({ slug: "alpha", name: "Alpha" }),
+    makeWorker({ slug: "beta", name: "Beta", globalMemoryEnabled: false }),
   ];
 
-  // English flow: tab label, Engineers listed above Dreaming settings, real KnowledgeManagerDialog edit+save, scrollWrapper hidden, deep-link dismissal
-  const enCtx = mountTeamScreen({ locale: "en", engineers });
+  // English flow: tab label, Workers listed above Dreaming settings, real KnowledgeManagerDialog edit+save, scrollWrapper hidden, deep-link dismissal
+  const enCtx = mountFactoryScreen({ locale: "en", workers });
   try {
     enCtx.mounted.act(() => findPressableByText(enCtx.mounted.tree(), "Memory and Dreaming").props.onPress());
 
@@ -2478,13 +2479,13 @@ test("TeamScreen 'Memory and Dreaming' tab (en + zh-CN) lists Engineers above Dr
     const sectionOrder = [];
     findAll(enCtx.mounted.tree(), (node) => {
       if (node.type === "SettingsSection" && textOf(node).includes("Alpha")) {
-        sectionOrder.push("engineers-memory-list");
+        sectionOrder.push("workers-memory-list");
       } else if (node.type === "DreamSettingsCardStub") {
         sectionOrder.push("dream-settings");
       }
       return false;
     });
-    assert.deepEqual(sectionOrder, ["engineers-memory-list", "dream-settings"]);
+    assert.deepEqual(sectionOrder, ["workers-memory-list", "dream-settings"]);
 
     // Click Alpha row -> opens real KnowledgeManagerDialog targeting global scope for @alpha
     enCtx.mounted.act(() =>
@@ -2494,7 +2495,7 @@ test("TeamScreen 'Memory and Dreaming' tab (en + zh-CN) lists Engineers above Dr
         "Alpha global memory row",
       ).props.onPress(),
     );
-    assert.deepEqual(enCtx.listQueries.at(-1), { scope: "global", engineerSlug: "alpha" });
+    assert.deepEqual(enCtx.listQueries.at(-1), { scope: "global", workerSlug: "alpha" });
     assert.ok(findDialogCard(enCtx.mounted.tree()));
 
     // Underlying screen scrollWrapper is hidden from assistive tech while wide overlay is open
@@ -2524,7 +2525,7 @@ test("TeamScreen 'Memory and Dreaming' tab (en + zh-CN) lists Engineers above Dr
       await Promise.resolve();
     });
     assert.equal(enCtx.knowledgeWrites.length, 1);
-    assert.deepEqual(enCtx.knowledgeWrites[0].target, { scope: "global", engineerSlug: "alpha" });
+    assert.deepEqual(enCtx.knowledgeWrites[0].target, { scope: "global", workerSlug: "alpha" });
     assert.deepEqual(enCtx.knowledgeWrites[0].file, { kind: "memory" });
     assert.equal(enCtx.knowledgeWrites[0].text, "Updated global note");
 
@@ -2552,7 +2553,7 @@ test("TeamScreen 'Memory and Dreaming' tab (en + zh-CN) lists Engineers above Dr
     );
     enCtx.mounted.rerender({
       ...enCtx.baseProps,
-      params: { tab: "engineers", requestId: "req_3" },
+      params: { tab: "workers", requestId: "req_3" },
     });
     assert.equal(
       findAll(enCtx.mounted.tree(), (n) => n.type === "View" && n.props?.role === "dialog").length,
@@ -2563,7 +2564,7 @@ test("TeamScreen 'Memory and Dreaming' tab (en + zh-CN) lists Engineers above Dr
   }
 
   // Simplified Chinese localization check on third tab label
-  const zhCtx = mountTeamScreen({ locale: "zh-CN", engineers });
+  const zhCtx = mountFactoryScreen({ locale: "zh-CN", workers });
   try {
     const zhTab = findPressableByText(zhCtx.mounted.tree(), "记忆与整理");
     zhCtx.mounted.act(() => zhTab.props.onPress());
@@ -2573,8 +2574,8 @@ test("TeamScreen 'Memory and Dreaming' tab (en + zh-CN) lists Engineers above Dr
     zhCtx.mounted.unmount();
   }
 
-  // Empty engineers state in Memory and Dreaming tab offers Create CTA
-  const emptyCtx = mountTeamScreen({ locale: "en", engineers: [] });
+  // Empty workers state in Memory and Dreaming tab offers Create CTA
+  const emptyCtx = mountFactoryScreen({ locale: "en", workers: [] });
   try {
     emptyCtx.mounted.act(() => findPressableByText(emptyCtx.mounted.tree(), "Memory and Dreaming").props.onPress());
     const memorySection = findOne(
@@ -2583,7 +2584,7 @@ test("TeamScreen 'Memory and Dreaming' tab (en + zh-CN) lists Engineers above Dr
       "Empty memory SettingsSection",
     );
     emptyCtx.mounted.act(() =>
-      findOne(memorySection, (n) => n.type === "Pressable", "Create Engineer CTA").props.onPress(),
+      findOne(memorySection, (n) => n.type === "Pressable", "Create Worker CTA").props.onPress(),
     );
     assert.equal(emptyCtx.editorCalls.at(-1).open, true);
   } finally {
@@ -2591,10 +2592,10 @@ test("TeamScreen 'Memory and Dreaming' tab (en + zh-CN) lists Engineers above Dr
   }
 });
 
-test("KnowledgeManagerDialog renders noticeably larger than standard TeamDialog on wide screens and still mounts cleanly on compact/native hosts", () => {
+test("KnowledgeManagerDialog renders noticeably larger than standard FactoryDialog on wide screens and still mounts cleanly on compact/native hosts", () => {
   const defaultHarness = createReactHarness();
-  const { TeamDialog } = loadRealTeamDialog(defaultHarness);
-  const stdMount = defaultHarness.mount(TeamDialog, {
+  const { FactoryDialog } = loadRealFactoryDialog(defaultHarness);
+  const stdMount = defaultHarness.mount(FactoryDialog, {
     title: "Standard Dialog",
     open: true,
     onRequestClose: () => {},
@@ -2610,7 +2611,7 @@ test("KnowledgeManagerDialog renders noticeably larger than standard TeamDialog 
     open: true,
     onRequestClose: () => {},
     hostId: "local",
-    target: { scope: "global", engineerSlug: "fe" },
+    target: { scope: "global", workerSlug: "fe" },
     title: "Frontend · Global Knowledge",
     theme: kmCtx.theme,
     compact: false,
@@ -2622,7 +2623,7 @@ test("KnowledgeManagerDialog renders noticeably larger than standard TeamDialog 
     open: true,
     onRequestClose: () => {},
     hostId: "local",
-    target: { scope: "global", engineerSlug: "fe" },
+    target: { scope: "global", workerSlug: "fe" },
     title: "Frontend · Global Knowledge",
     theme: kmCompactCtx.theme,
     compact: true,
@@ -2635,7 +2636,7 @@ test("KnowledgeManagerDialog renders noticeably larger than standard TeamDialog 
 
     assert.ok(
       kmStyle.maxWidth > stdStyle.maxWidth,
-      `Knowledge modal maxWidth (${kmStyle.maxWidth}) must be wider than standard TeamDialog (${stdStyle.maxWidth})`,
+      `Knowledge modal maxWidth (${kmStyle.maxWidth}) must be wider than standard FactoryDialog (${stdStyle.maxWidth})`,
     );
     assert.equal(stdStyle.height, undefined);
     assert.ok(kmStyle.height, "Knowledge modal must expand height on wide screens");
@@ -2671,7 +2672,7 @@ test("KnowledgeManagerDialog renders noticeably larger than standard TeamDialog 
 test("JournalView Load more clears loading state when page 1 refreshes while a pagination request is in flight", async () => {
   const harness = createReactHarness();
   const { reactNative, ui } = createBaseReactNativeStub();
-  const teamUi = loadRealTeamUi(harness);
+  const factoryUi = loadRealFactoryUi(harness);
 
   let resolveLoadMore;
   const loadMorePromise = new Promise((resolve) => {
@@ -2729,12 +2730,12 @@ test("JournalView Load more clears loading state when page 1 refreshes while a p
       useJournalList: () => ({ ...firstPageState }),
       useJournalUndo: () => ({ isPending: false, mutateAsync: async () => ({ journalId: "u1" }) }),
     },
-    "./team-ui": teamUi,
+    "./factory-ui": factoryUi,
   });
 
   const props = {
     hostId: "local",
-    target: { scope: "global", engineerSlug: "fe" },
+    target: { scope: "global", workerSlug: "fe" },
     theme: createTestTheme(),
     compact: false,
     active: true,

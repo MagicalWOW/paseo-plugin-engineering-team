@@ -13,17 +13,17 @@ import {
   knowledgeListRpc,
   knowledgeReadRpc,
   knowledgeWriteRpc,
-  saveProjectTeamRpc,
+  saveProjectWorkforceRpc,
 } from "../shared/rpc.ts";
 import {
-  ENGINEER_METADATA_KEY,
+  WORKER_METADATA_KEY,
   isGlobalMemoryEnabled,
   isGlobalMemoryIncluded,
   isGlobalSkillsEnabled,
   isProjectMemoryEnabled,
   isProjectSkillsEnabled,
 } from "../shared/types.ts";
-import { resolveEngineerContext } from "../server/context-resolver.ts";
+import { resolveWorkerContext } from "../server/context-resolver.ts";
 import {
   clearAllTurnBaselines,
   recoverPendingJournalBatches,
@@ -36,19 +36,19 @@ import {
   measureActiveFile,
   resolveKnowledgeTarget,
   truncateActiveFileForPrompt,
-  validateEngineerSlugStrict,
+  validateWorkerSlugStrict,
   validateSkillId,
   validateSkillRelativePath,
   validateTopicId,
 } from "../server/knowledge.ts";
-import { saveEngineer, writeProjectTeam } from "../server/storage.ts";
-import { createEngineerTools } from "../server/tools.ts";
+import { saveWorker, writeProjectWorkforce } from "../server/storage.ts";
+import { createFactoryTools } from "../server/tools.ts";
 import {
   createMockPaseo,
   createMockPluginServer,
   createTempEnv,
   makeAgent,
-  makeEngineer,
+  makeWorker,
   makeHookAgent,
   makeToolContext,
   makeWorkspace,
@@ -114,23 +114,23 @@ test("active file budget enforces 200 vs 201 lines and 24,000 vs 24,001 UTF-8 by
   assert.ok(Buffer.byteLength(cjkTrunc.text, "utf8") <= 24_000);
   assert.equal(cjkTrunc.text.includes("\uFFFD"), false);
 
-  // Integration via resolveEngineerContext for BOTH global & project memory.md and decisions.md
-  const env = await createTempEnv("paseo-engineers-budget-");
+  // Integration via resolveWorkerContext for BOTH global & project memory.md and decisions.md
+  const env = await createTempEnv("factory-budget-");
   try {
-    const eng = makeEngineer({ slug: "fe", name: "FE", globalMemoryEnabled: true, globalSkillsEnabled: false });
-    await saveEngineer(eng);
+    const eng = makeWorker({ slug: "fe", name: "FE", globalMemoryEnabled: true, globalSkillsEnabled: false });
+    await saveWorker(eng);
     const assignment = { projectMemoryEnabled: true, projectSkillsEnabled: false };
-    await writeProjectTeam(env.projectDir, { version: 1, engineers: { fe: assignment } });
+    await writeProjectWorkforce(env.projectDir, { version: 1, workers: { fe: assignment } });
 
-    const globalRoot = path.dirname(env.engineersDir);
+    const globalRoot = path.dirname(env.workersDir);
     const globalMemPath = path.join(globalRoot, "memory", "fe", "memory.md");
     const globalDecPath = path.join(globalRoot, "memory", "fe", "decisions.md");
     const globalTopicPath = path.join(globalRoot, "memory", "fe", "memory", "deep-ref.md");
     const globalArchivePath = path.join(globalRoot, "memory", "fe", "decisions-archive.md");
-    const projMemPath = path.join(env.projectDir, ".paseo", "engineers", "fe", "memory.md");
-    const projDecPath = path.join(env.projectDir, ".paseo", "engineers", "fe", "decisions.md");
-    const projTopicPath = path.join(env.projectDir, ".paseo", "engineers", "fe", "memory", "proj-ref.md");
-    const projArchivePath = path.join(env.projectDir, ".paseo", "engineers", "fe", "decisions-archive.md");
+    const projMemPath = path.join(env.projectDir, ".paseo-factory", "workers", "fe", "memory.md");
+    const projDecPath = path.join(env.projectDir, ".paseo-factory", "workers", "fe", "decisions.md");
+    const projTopicPath = path.join(env.projectDir, ".paseo-factory", "workers", "fe", "memory", "proj-ref.md");
+    const projArchivePath = path.join(env.projectDir, ".paseo-factory", "workers", "fe", "decisions-archive.md");
 
     for (const filePath of [
       globalMemPath, globalDecPath, globalTopicPath, globalArchivePath,
@@ -150,13 +150,13 @@ test("active file budget enforces 200 vs 201 lines and 24,000 vs 24,001 UTF-8 by
     await writeFile(projTopicPath, "PROJECT_TOPIC_BODY_SECRET\n", "utf8");
     await writeFile(projArchivePath, "PROJECT_ARCHIVE_BODY_SECRET\n", "utf8");
 
-    const ctxOk = await resolveEngineerContext({
-      engineer: eng,
+    const ctxOk = await resolveWorkerContext({
+      worker: eng,
       assigned: [],
       assignment,
       projectPath: env.projectDir,
       projectName: "BudgetProj",
-      isAssignedEngineer: true,
+      isAssignedWorker: true,
     });
     assert.doesNotMatch(ctxOk.knowledgePrompt, /Showing first /);
     assert.match(ctxOk.knowledgePrompt, /gmem-200/);
@@ -177,13 +177,13 @@ test("active file budget enforces 200 vs 201 lines and 24,000 vs 24,001 UTF-8 by
     const overProjDec = `${makeLines(10, "\n", true, (i) => `pdec-${i}`)}${"x".repeat(24_001)}`;
     await writeFile(projDecPath, overProjDec, "utf8");
 
-    const ctxOver = await resolveEngineerContext({
-      engineer: eng,
+    const ctxOver = await resolveWorkerContext({
+      worker: eng,
       assigned: [],
       assignment,
       projectPath: env.projectDir,
       projectName: "BudgetProj",
-      isAssignedEngineer: true,
+      isAssignedWorker: true,
     });
     assert.match(ctxOver.knowledgePrompt, /Showing first 200 of 201 lines/);
     assert.equal(ctxOver.knowledgePrompt.includes("gmem-201"), false);
@@ -194,7 +194,7 @@ test("active file budget enforces 200 vs 201 lines and 24,000 vs 24,001 UTF-8 by
 });
 
 test("ambiguous defaults target project and fail with DISABLED without spilling to global; muteGlobalMemory isolates memory only", async () => {
-  const env = await createTempEnv("paseo-engineers-scope-mute-");
+  const env = await createTempEnv("factory-scope-mute-");
   const server = createMockPluginServer();
   const cleanup = contribute(server);
 
@@ -204,13 +204,13 @@ test("ambiguous defaults target project and fail with DISABLED without spilling 
     await mkdir(projectA, { recursive: true });
     await mkdir(projectB, { recursive: true });
 
-    const eng = makeEngineer({
+    const eng = makeWorker({
       slug: "fe",
       name: "FE",
       globalMemoryEnabled: true,
       globalSkillsEnabled: true,
     });
-    await saveEngineer(eng);
+    await saveWorker(eng);
 
     const assignA = {
       projectMemoryEnabled: false,
@@ -222,10 +222,10 @@ test("ambiguous defaults target project and fail with DISABLED without spilling 
       muteGlobalMemory: false,
       projectSkillsEnabled: false,
     };
-    await writeProjectTeam(projectA, { version: 1, engineers: { fe: assignA } });
-    await writeProjectTeam(projectB, { version: 1, engineers: { fe: assignB } });
+    await writeProjectWorkforce(projectA, { version: 1, workers: { fe: assignA } });
+    await writeProjectWorkforce(projectB, { version: 1, workers: { fe: assignB } });
 
-    const globalRoot = path.dirname(env.engineersDir);
+    const globalRoot = path.dirname(env.workersDir);
     const gMemPath = path.join(globalRoot, "memory", "fe", "memory.md");
     const gSkillPath = path.join(globalRoot, "skills", "fe", "my-habit", "SKILL.md");
     await mkdir(path.dirname(gMemPath), { recursive: true });
@@ -235,8 +235,8 @@ test("ambiguous defaults target project and fail with DISABLED without spilling 
 
     const wsA = makeWorkspace({ id: "ws_a", projectId: "prj_a", projectDisplayName: "ProjA", projectRootPath: projectA, workspaceDirectory: projectA });
     const wsB = makeWorkspace({ id: "ws_b", projectId: "prj_b", projectDisplayName: "ProjB", projectRootPath: projectB, workspaceDirectory: projectB });
-    const agentA = makeAgent({ id: "agent_a", workspaceId: "ws_a", engineerSlug: "fe", engineerName: "FE" });
-    const agentB = makeAgent({ id: "agent_b", workspaceId: "ws_b", engineerSlug: "fe", engineerName: "FE" });
+    const agentA = makeAgent({ id: "agent_a", workspaceId: "ws_a", workerSlug: "fe", workerName: "FE" });
+    const agentB = makeAgent({ id: "agent_b", workspaceId: "ws_b", workerSlug: "fe", workerName: "FE" });
     const mock = createMockPaseo({
       projects: [
         { projectId: "prj_a", projectDisplayName: "ProjA", projectRootPath: projectA },
@@ -247,14 +247,14 @@ test("ambiguous defaults target project and fail with DISABLED without spilling 
     });
 
     // In projectB (not muted, project memory off): global memory IS injected, warns not to spill over
-    const ctxB = await resolveEngineerContext({
+    const ctxB = await resolveWorkerContext({
       paseo: mock.paseo,
-      engineer: eng,
+      worker: eng,
       assigned: [],
       assignment: assignB,
       projectPath: projectB,
       projectName: "ProjB",
-      isAssignedEngineer: true,
+      isAssignedWorker: true,
     });
     assert.match(ctxB.knowledgePrompt, /GLOBAL_MEMORY_NOTE/);
     assert.match(ctxB.knowledgePrompt, /must NOT silently spill over into Global/i);
@@ -265,8 +265,8 @@ test("ambiguous defaults target project and fail with DISABLED without spilling 
       /DISABLED/,
     );
 
-    // Default omitted-scope engineers_skill_manage fails DISABLED and writes nothing to global scope
-    const skillTool = createEngineerTools().find((t) => t.name === "engineers_skill_manage");
+    // Default omitted-scope factory_skill_manage fails DISABLED and writes nothing to global scope
+    const skillTool = createFactoryTools().find((t) => t.name === "factory_skill_manage");
     for (const actionInput of [
       { action: "list" },
       { action: "create", id: "should-not-spill", text: "---\nname: x\n---\n" },
@@ -278,7 +278,7 @@ test("ambiguous defaults target project and fail with DISABLED without spilling 
           id: "agent_b",
           workspaceId: "ws_b",
           cwd: projectB,
-          metadata: { [ENGINEER_METADATA_KEY]: { engineerSlug: "fe" } },
+          metadata: { [WORKER_METADATA_KEY]: { workerSlug: "fe" } },
         }),
       );
       assert.equal(res.isError, true);
@@ -287,14 +287,14 @@ test("ambiguous defaults target project and fail with DISABLED without spilling 
     assert.equal(existsSync(path.join(globalRoot, "skills", "fe", "should-not-spill")), false);
 
     // In projectA (muteGlobalMemory: true): global memory suppressed, global skills STILL injected
-    const ctxA = await resolveEngineerContext({
+    const ctxA = await resolveWorkerContext({
       paseo: mock.paseo,
-      engineer: eng,
+      worker: eng,
       assigned: [],
       assignment: assignA,
       projectPath: projectA,
       projectName: "ProjA",
-      isAssignedEngineer: true,
+      isAssignedWorker: true,
     });
     assert.equal(ctxA.globalMemoryEnabled, false);
     assert.equal(ctxA.knowledgePrompt, "");
@@ -306,12 +306,12 @@ test("ambiguous defaults target project and fail with DISABLED without spilling 
       id: "agent_a",
       workspaceId: "ws_a",
       cwd: projectA,
-      metadata: { [ENGINEER_METADATA_KEY]: { engineerSlug: "fe" } },
+      metadata: { [WORKER_METADATA_KEY]: { workerSlug: "fe" } },
     });
     await server.invokeHook("agent.turn.before", { agent: hookAgentA, turnId: "t_mute_1" }, { paseo: mock.paseo });
     await writeFile(gMemPath, `${makeLines(210, "\n", true, (i) => `muted-${i}`)}`, "utf8");
     await server.invokeHook("agent.turn.after", { agent: hookAgentA, turnId: "t_mute_1" }, { paseo: mock.paseo });
-    const gJournalAfterMute = await server.invokeRpc(journalListRpc, { target: { scope: "global", engineerSlug: "fe" } }, { paseo: mock.paseo });
+    const gJournalAfterMute = await server.invokeRpc(journalListRpc, { target: { scope: "global", workerSlug: "fe" } }, { paseo: mock.paseo });
     assert.equal(gJournalAfterMute.entries.length, 0);
     assert.equal(mock.calls.standaloneAgentsCreate.length, 0);
 
@@ -336,21 +336,21 @@ test("ambiguous defaults target project and fail with DISABLED without spilling 
 });
 
 test("off is truly off: disables injection, hooks, journaling, and dreaming while UI CRUD works with revision checks and zero journal entries", async () => {
-  const env = await createTempEnv("paseo-engineers-all-off-");
+  const env = await createTempEnv("factory-all-off-");
   const server = createMockPluginServer();
   const cleanup = contribute(server);
 
   try {
-    const eng = makeEngineer({
+    const eng = makeWorker({
       slug: "fe",
       name: "FE",
       globalMemoryEnabled: false,
       globalSkillsEnabled: false,
     });
-    await saveEngineer(eng);
-    await writeProjectTeam(env.projectDir, {
+    await saveWorker(eng);
+    await writeProjectWorkforce(env.projectDir, {
       version: 1,
-      engineers: {
+      workers: {
         fe: {
           projectMemoryEnabled: false,
           projectSkillsEnabled: false,
@@ -358,9 +358,9 @@ test("off is truly off: disables injection, hooks, journaling, and dreaming whil
       },
     });
 
-    const projTarget = { scope: "project", projectPath: env.projectDir, engineerSlug: "fe" };
+    const projTarget = { scope: "project", projectPath: env.projectDir, workerSlug: "fe" };
     const ws = makeWorkspace({ id: "ws_off", projectId: "prj_off", projectRootPath: env.projectDir });
-    const agent = makeAgent({ id: "agent_off", workspaceId: "ws_off", engineerSlug: "fe", engineerName: "FE" });
+    const agent = makeAgent({ id: "agent_off", workspaceId: "ws_off", workerSlug: "fe", workerName: "FE" });
     const mock = createMockPaseo({
       projects: [{ projectId: "prj_off", projectDisplayName: "OffProj", projectRootPath: env.projectDir }],
       workspaces: [ws],
@@ -413,7 +413,7 @@ test("off is truly off: disables injection, hooks, journaling, and dreaming whil
           purpose: "interactive",
           background: false,
           labels: {},
-          metadata: { [ENGINEER_METADATA_KEY]: { engineerSlug: "fe" } },
+          metadata: { [WORKER_METADATA_KEY]: { workerSlug: "fe" } },
           capabilities: { tools: true, disabledTools: [], appendSystemPrompt: true, mcpServers: false },
           tools: [],
         },
@@ -422,16 +422,16 @@ test("off is truly off: disables injection, hooks, journaling, and dreaming whil
     );
     const joined = (openRes.appendSystemPrompt ?? []).join("\n");
     assert.equal(joined.includes("manual note 1"), false);
-    assert.equal(joined.includes("## Engineer Memory & Decisions"), false);
+    assert.equal(joined.includes("## Worker Memory & Decisions"), false);
 
     // Turn edits (> 200 lines) while disabled create zero journal entries and zero dreams
     const hookAgent = makeHookAgent({
       id: "agent_off",
       workspaceId: "ws_off",
       cwd: env.projectDir,
-      metadata: { [ENGINEER_METADATA_KEY]: { engineerSlug: "fe" } },
+      metadata: { [WORKER_METADATA_KEY]: { workerSlug: "fe" } },
     });
-    const memPath = path.join(env.projectDir, ".paseo", "engineers", "fe", "memory.md");
+    const memPath = path.join(env.projectDir, ".paseo-factory", "workers", "fe", "memory.md");
     await server.invokeHook("agent.turn.before", { agent: hookAgent, turnId: "t_off" }, { paseo: mock.paseo });
     await writeFile(memPath, makeLines(250), "utf8");
     await server.invokeHook("agent.turn.after", { agent: hookAgent, turnId: "t_off" }, { paseo: mock.paseo });
@@ -462,7 +462,7 @@ test("off is truly off: disables injection, hooks, journaling, and dreaming whil
 });
 
 test("worktree checkout stays separate from assignment fallback, and traversal/symlink/_shared escapes are rejected", async () => {
-  const env = await createTempEnv("paseo-engineers-paths-");
+  const env = await createTempEnv("factory-paths-");
   const server = createMockPluginServer();
   const cleanup = contribute(server);
 
@@ -476,10 +476,10 @@ test("worktree checkout stays separate from assignment fallback, and traversal/s
       mkdir(outsideDir, { recursive: true }),
     ]);
 
-    await saveEngineer(makeEngineer({ slug: "fe", name: "FE", globalMemoryEnabled: true }));
-    await writeProjectTeam(mainRoot, {
+    await saveWorker(makeWorker({ slug: "fe", name: "FE", globalMemoryEnabled: true }));
+    await writeProjectWorkforce(mainRoot, {
       version: 1,
-      engineers: {
+      workers: {
         fe: { projectMemoryEnabled: true, projectSkillsEnabled: true },
       },
     });
@@ -500,7 +500,7 @@ test("worktree checkout stays separate from assignment fallback, and traversal/s
     const resolvedWt = await resolveKnowledgeTarget(mock.paseo, {
       scope: "project",
       projectPath: wtDir,
-      engineerSlug: "fe",
+      workerSlug: "fe",
     });
     assert.equal(resolvedWt.assigned, true);
     assert.equal(resolvedWt.memoryEnabled, true);
@@ -509,38 +509,38 @@ test("worktree checkout stays separate from assignment fallback, and traversal/s
     await server.invokeRpc(
       knowledgeWriteRpc,
       {
-        target: { scope: "project", projectPath: wtDir, engineerSlug: "fe" },
+        target: { scope: "project", projectPath: wtDir, workerSlug: "fe" },
         file: { kind: "memory" },
         expectedRevision: null,
         text: "wt-only memory\n",
       },
       { paseo: mock.paseo },
     );
-    assert.equal(existsSync(path.join(wtDir, ".paseo", "engineers", "fe", "memory.md")), true);
-    assert.equal(existsSync(path.join(mainRoot, ".paseo", "engineers")), false);
+    assert.equal(existsSync(path.join(wtDir, ".paseo-factory", "workers", "fe", "memory.md")), true);
+    assert.equal(existsSync(path.join(mainRoot, ".paseo-factory", "workers")), false);
 
     // Unregistered path and descendant subdir rejected
     await assert.rejects(
-      () => resolveKnowledgeTarget(mock.paseo, { scope: "project", projectPath: outsideDir, engineerSlug: "fe" }),
+      () => resolveKnowledgeTarget(mock.paseo, { scope: "project", projectPath: outsideDir, workerSlug: "fe" }),
       /INVALID/,
     );
     const subDir = path.join(wtDir, "src");
     await mkdir(subDir, { recursive: true });
     await assert.rejects(
-      () => resolveKnowledgeTarget(mock.paseo, { scope: "project", projectPath: subDir, engineerSlug: "fe" }),
+      () => resolveKnowledgeTarget(mock.paseo, { scope: "project", projectPath: subDir, workerSlug: "fe" }),
       /INVALID/,
     );
 
-    // _shared rejected as engineer slug, topic id, and skill id
-    assert.throws(() => validateEngineerSlugStrict("_shared"), /INVALID/);
+    // _shared rejected as worker slug, topic id, and skill id
+    assert.throws(() => validateWorkerSlugStrict("_shared"), /INVALID/);
     assert.throws(() => validateTopicId("_shared"), /INVALID/);
     assert.throws(() => validateSkillId("_shared"), /INVALID/);
     await assert.rejects(
-      () => resolveKnowledgeTarget(mock.paseo, { scope: "global", engineerSlug: "_shared" }),
+      () => resolveKnowledgeTarget(mock.paseo, { scope: "global", workerSlug: "_shared" }),
       /INVALID/,
     );
     await assert.rejects(
-      () => resolveKnowledgeTarget(mock.paseo, { scope: "project", projectPath: wtDir, engineerSlug: "_shared" }),
+      () => resolveKnowledgeTarget(mock.paseo, { scope: "project", projectPath: wtDir, workerSlug: "_shared" }),
       /INVALID/,
     );
 
@@ -563,24 +563,24 @@ test("worktree checkout stays separate from assignment fallback, and traversal/s
 
     // 1. Symlinked memory.md
     const symProj1 = path.join(env.root, "sym-proj-1");
-    await mkdir(path.join(symProj1, ".paseo", "engineers", "fe"), { recursive: true });
-    await symlink(outsideSecret, path.join(symProj1, ".paseo", "engineers", "fe", "memory.md"));
-    // 2. Symlinked engineer dir
+    await mkdir(path.join(symProj1, ".paseo-factory", "workers", "fe"), { recursive: true });
+    await symlink(outsideSecret, path.join(symProj1, ".paseo-factory", "workers", "fe", "memory.md"));
+    // 2. Symlinked worker dir
     const symProj2 = path.join(env.root, "sym-proj-2");
-    await mkdir(path.join(symProj2, ".paseo", "engineers"), { recursive: true });
-    await symlink(outsideDir, path.join(symProj2, ".paseo", "engineers", "fe"));
+    await mkdir(path.join(symProj2, ".paseo-factory", "workers"), { recursive: true });
+    await symlink(outsideDir, path.join(symProj2, ".paseo-factory", "workers", "fe"));
     // 3. Symlinked topic file
     const symProj3 = path.join(env.root, "sym-proj-3");
-    await mkdir(path.join(symProj3, ".paseo", "engineers", "fe", "memory"), { recursive: true });
-    await symlink(outsideSecret, path.join(symProj3, ".paseo", "engineers", "fe", "memory", "leak.md"));
+    await mkdir(path.join(symProj3, ".paseo-factory", "workers", "fe", "memory"), { recursive: true });
+    await symlink(outsideSecret, path.join(symProj3, ".paseo-factory", "workers", "fe", "memory", "leak.md"));
     // 4. Symlinked skill directory
     const symProj4 = path.join(env.root, "sym-proj-4");
-    await mkdir(path.join(symProj4, ".paseo", "engineers", "fe", "skills"), { recursive: true });
-    await symlink(outsideDir, path.join(symProj4, ".paseo", "engineers", "fe", "skills", "bad-skill"));
+    await mkdir(path.join(symProj4, ".paseo-factory", "workers", "fe", "skills"), { recursive: true });
+    await symlink(outsideDir, path.join(symProj4, ".paseo-factory", "workers", "fe", "skills", "bad-skill"));
     // 5. Symlinked file inside skill directory
     const symProj5 = path.join(env.root, "sym-proj-5");
-    await mkdir(path.join(symProj5, ".paseo", "engineers", "fe", "skills", "s1"), { recursive: true });
-    await symlink(outsideSecret, path.join(symProj5, ".paseo", "engineers", "fe", "skills", "s1", "SKILL.md"));
+    await mkdir(path.join(symProj5, ".paseo-factory", "workers", "fe", "skills", "s1"), { recursive: true });
+    await symlink(outsideSecret, path.join(symProj5, ".paseo-factory", "workers", "fe", "skills", "s1", "SKILL.md"));
 
     const symMock = createMockPaseo({
       projects: [symProj1, symProj2, symProj3, symProj4, symProj5].map((p, i) => ({
@@ -591,11 +591,11 @@ test("worktree checkout stays separate from assignment fallback, and traversal/s
     });
 
     const symlinkTargets = [
-      { target: { scope: "project", projectPath: symProj1, engineerSlug: "fe" }, file: { kind: "memory" } },
-      { target: { scope: "project", projectPath: symProj2, engineerSlug: "fe" }, file: { kind: "memory" } },
-      { target: { scope: "project", projectPath: symProj3, engineerSlug: "fe" }, file: { kind: "topic", id: "leak" } },
-      { target: { scope: "project", projectPath: symProj4, engineerSlug: "fe" }, file: { kind: "skill", id: "bad-skill", path: "SKILL.md" } },
-      { target: { scope: "project", projectPath: symProj5, engineerSlug: "fe" }, file: { kind: "skill", id: "s1", path: "SKILL.md" } },
+      { target: { scope: "project", projectPath: symProj1, workerSlug: "fe" }, file: { kind: "memory" } },
+      { target: { scope: "project", projectPath: symProj2, workerSlug: "fe" }, file: { kind: "memory" } },
+      { target: { scope: "project", projectPath: symProj3, workerSlug: "fe" }, file: { kind: "topic", id: "leak" } },
+      { target: { scope: "project", projectPath: symProj4, workerSlug: "fe" }, file: { kind: "skill", id: "bad-skill", path: "SKILL.md" } },
+      { target: { scope: "project", projectPath: symProj5, workerSlug: "fe" }, file: { kind: "skill", id: "s1", path: "SKILL.md" } },
     ];
     for (const c of symlinkTargets) {
       await assert.rejects(
@@ -608,15 +608,15 @@ test("worktree checkout stays separate from assignment fallback, and traversal/s
       );
     }
 
-    // 6. Symlinked .paseo directory rejected by binding
+    // 6. Symlinked .paseo-factory directory rejected by binding
     const symPaseoProj = path.join(env.root, "sym-paseo");
     await mkdir(symPaseoProj, { recursive: true });
-    await symlink(outsideDir, path.join(symPaseoProj, ".paseo"));
+    await symlink(outsideDir, path.join(symPaseoProj, ".paseo-factory"));
     const symPaseoMock = createMockPaseo({
       projects: [{ projectId: "prj_sp", projectDisplayName: "SP", projectRootPath: symPaseoProj }],
     });
     await assert.rejects(
-      () => resolveKnowledgeTarget(symPaseoMock.paseo, { scope: "project", projectPath: symPaseoProj, engineerSlug: "fe" }),
+      () => resolveKnowledgeTarget(symPaseoMock.paseo, { scope: "project", projectPath: symPaseoProj, workerSlug: "fe" }),
       /INVALID/,
     );
   } finally {
@@ -625,7 +625,7 @@ test("worktree checkout stays separate from assignment fallback, and traversal/s
   }
 });
 
-test("omitted flags default to ON across helpers, knowledge resolution, context injection, dreaming, and engineers_skill_manage while explicit false strictly disables", async () => {
+test("omitted flags default to ON across helpers, knowledge resolution, context injection, dreaming, and factory_skill_manage while explicit false strictly disables", async () => {
   // Helper defaults and explicit overrides
   assert.equal(isGlobalMemoryEnabled({}), true);
   assert.equal(isGlobalMemoryEnabled({ globalMemoryEnabled: true }), true);
@@ -647,19 +647,19 @@ test("omitted flags default to ON across helpers, knowledge resolution, context 
   assert.equal(isProjectSkillsEnabled({ projectSkillsEnabled: true }), true);
   assert.equal(isProjectSkillsEnabled({ projectSkillsEnabled: false }), false);
 
-  const env = await createTempEnv("paseo-engineers-default-on-");
+  const env = await createTempEnv("factory-default-on-");
   const server = createMockPluginServer();
   const cleanup = contribute(server);
 
   try {
-    const eng = makeEngineer({ slug: "fe", name: "FE" });
+    const eng = makeWorker({ slug: "fe", name: "FE" });
     assert.equal("globalMemoryEnabled" in eng, false);
     assert.equal("globalSkillsEnabled" in eng, false);
-    await saveEngineer(eng);
-    await writeProjectTeam(env.projectDir, { version: 1, engineers: { fe: {} } });
+    await saveWorker(eng);
+    await writeProjectWorkforce(env.projectDir, { version: 1, workers: { fe: {} } });
 
     const ws = makeWorkspace({ id: "ws_on", projectId: "prj_on", projectRootPath: env.projectDir });
-    const agent = makeAgent({ id: "a_on", workspaceId: "ws_on", engineerSlug: "fe", engineerName: "FE" });
+    const agent = makeAgent({ id: "a_on", workspaceId: "ws_on", workerSlug: "fe", workerName: "FE" });
     const mock = createMockPaseo({
       projects: [{ projectId: "prj_on", projectDisplayName: "OnProj", projectRootPath: env.projectDir }],
       workspaces: [ws],
@@ -669,7 +669,7 @@ test("omitted flags default to ON across helpers, knowledge resolution, context 
     const projResolved = await resolveKnowledgeTarget(mock.paseo, {
       scope: "project",
       projectPath: env.projectDir,
-      engineerSlug: "fe",
+      workerSlug: "fe",
     });
     assert.equal(projResolved.memoryEnabled, true);
     assert.equal(projResolved.skillsEnabled, true);
@@ -677,19 +677,19 @@ test("omitted flags default to ON across helpers, knowledge resolution, context 
 
     const globalResolved = await resolveKnowledgeTarget(mock.paseo, {
       scope: "global",
-      engineerSlug: "fe",
+      workerSlug: "fe",
     });
     assert.equal(globalResolved.memoryEnabled, true);
     assert.equal(globalResolved.skillsEnabled, true);
 
-    const ctx = await resolveEngineerContext({
+    const ctx = await resolveWorkerContext({
       paseo: mock.paseo,
-      engineer: eng,
+      worker: eng,
       assigned: [],
       assignment: {},
       projectPath: env.projectDir,
       projectName: "OnProj",
-      isAssignedEngineer: true,
+      isAssignedWorker: true,
     });
     assert.equal(ctx.globalMemoryEnabled, true);
     assert.equal(ctx.projectMemoryEnabled, true);
@@ -698,12 +698,12 @@ test("omitted flags default to ON across helpers, knowledge resolution, context 
     assert.match(ctx.knowledgePrompt, /### Global Memory & Decisions/);
     assert.match(ctx.knowledgePrompt, /### Project Memory & Decisions/);
 
-    const skillTool = createEngineerTools().find((t) => t.name === "engineers_skill_manage");
+    const skillTool = createFactoryTools().find((t) => t.name === "factory_skill_manage");
     const toolCtx = makeToolContext(mock.paseo, {
       id: "a_on",
       workspaceId: "ws_on",
       cwd: env.projectDir,
-      metadata: { [ENGINEER_METADATA_KEY]: { engineerSlug: "fe" } },
+      metadata: { [WORKER_METADATA_KEY]: { workerSlug: "fe" } },
     });
     assert.equal(
       (await skillTool.execute({ action: "create", id: "proj-default", text: "---\nname: proj-default\n---\n" }, toolCtx)).isError,
@@ -725,12 +725,12 @@ test("omitted flags default to ON across helpers, knowledge resolution, context 
 
     // Explicit false strictly disables project scope with zero spillover to omitted/ON global
     await server.invokeRpc(
-      saveProjectTeamRpc,
+      saveProjectWorkforceRpc,
       {
         projectPath: env.projectDir,
         config: {
           version: 1,
-          engineers: { fe: { projectMemoryEnabled: false, projectSkillsEnabled: false } },
+          workers: { fe: { projectMemoryEnabled: false, projectSkillsEnabled: false } },
         },
       },
       { paseo: mock.paseo },
@@ -741,8 +741,8 @@ test("omitted flags default to ON across helpers, knowledge resolution, context 
     );
     assert.equal(blockedSkill.isError, true);
     assert.match(blockedSkill.text, /DISABLED/);
-    assert.equal(existsSync(path.join(path.dirname(env.engineersDir), "skills", "fe", "no-spill")), false);
-    assert.equal(existsSync(path.join(path.dirname(env.engineersDir), "skills", "_shared", "no-spill")), false);
+    assert.equal(existsSync(path.join(path.dirname(env.workersDir), "skills", "fe", "no-spill")), false);
+    assert.equal(existsSync(path.join(path.dirname(env.workersDir), "skills", "_shared", "no-spill")), false);
 
     await assert.rejects(
       () => server.invokeRpc(dreamStartRpc, { workspaceId: "ws_on", agentId: "a_on", scope: "project" }, { paseo: mock.paseo }),
@@ -756,37 +756,37 @@ test("omitted flags default to ON across helpers, knowledge resolution, context 
 });
 
 test("turn attribution, concurrent turn overlap -> 'disk', no double journaling on UI writes, and multipart skill undo", async () => {
-  const env = await createTempEnv("paseo-engineers-journal-");
+  const env = await createTempEnv("factory-journal-");
   const server = createMockPluginServer();
   const cleanup = contribute(server);
 
   try {
-    await saveEngineer(makeEngineer({ slug: "fe", name: "FE" }));
-    await writeProjectTeam(env.projectDir, {
+    await saveWorker(makeWorker({ slug: "fe", name: "FE" }));
+    await writeProjectWorkforce(env.projectDir, {
       version: 1,
-      engineers: { fe: { projectMemoryEnabled: true, projectSkillsEnabled: true } },
+      workers: { fe: { projectMemoryEnabled: true, projectSkillsEnabled: true } },
     });
 
-    const projTarget = { scope: "project", projectPath: env.projectDir, engineerSlug: "fe" };
+    const projTarget = { scope: "project", projectPath: env.projectDir, workerSlug: "fe" };
     const ws = makeWorkspace({ id: "ws_j", projectId: "prj_j", projectRootPath: env.projectDir });
     const mock = createMockPaseo({
       projects: [{ projectId: "prj_j", projectDisplayName: "JProj", projectRootPath: env.projectDir }],
       workspaces: [ws],
     });
-    const memPath = path.join(env.projectDir, ".paseo", "engineers", "fe", "memory.md");
+    const memPath = path.join(env.projectDir, ".paseo-factory", "workers", "fe", "memory.md");
     await mkdir(path.dirname(memPath), { recursive: true });
 
     const hookA = makeHookAgent({
       id: "agent_a",
       workspaceId: "ws_j",
       cwd: env.projectDir,
-      metadata: { [ENGINEER_METADATA_KEY]: { engineerSlug: "fe" } },
+      metadata: { [WORKER_METADATA_KEY]: { workerSlug: "fe" } },
     });
     const hookB = makeHookAgent({
       id: "agent_b",
       workspaceId: "ws_j",
       cwd: env.projectDir,
-      metadata: { [ENGINEER_METADATA_KEY]: { engineerSlug: "fe" } },
+      metadata: { [WORKER_METADATA_KEY]: { workerSlug: "fe" } },
     });
 
     // 1. Clean single turn direct edit -> source: "agent", agentId: "agent_a"
@@ -830,7 +830,7 @@ test("turn attribution, concurrent turn overlap -> 'disk', no double journaling 
     ]);
 
     // 6. Multipart global skill batch undo all-or-none
-    const globalTarget = { scope: "global", engineerSlug: "fe" };
+    const globalTarget = { scope: "global", workerSlug: "fe" };
     const createdRoot = await server.invokeRpc(
       knowledgeWriteRpc,
       {
@@ -878,7 +878,7 @@ test("turn attribution, concurrent turn overlap -> 'disk', no double journaling 
     assert.equal(delDetail.entry.canUndo, true);
 
     // If an extra file appears in the deleted skill dir, undo is blocked all-or-none
-    const extraPath = path.join(path.dirname(env.engineersDir), "skills", "fe", "combo-skill", "extra.txt");
+    const extraPath = path.join(path.dirname(env.workersDir), "skills", "fe", "combo-skill", "extra.txt");
     await mkdir(path.dirname(extraPath), { recursive: true });
     await writeFile(extraPath, "conflict", "utf8");
     await assert.rejects(
@@ -910,18 +910,18 @@ test("turn attribution, concurrent turn overlap -> 'disk', no double journaling 
 });
 
 test("regression: undoing skill SKILL.md creation is blocked with CONFLICT when supporting files exist", async () => {
-  const env = await createTempEnv("paseo-engineers-reg-skill-undo-");
+  const env = await createTempEnv("factory-reg-skill-undo-");
   const server = createMockPluginServer();
   const cleanup = contribute(server);
 
   try {
-    await saveEngineer(makeEngineer({ slug: "fe", name: "FE" }));
-    await writeProjectTeam(env.projectDir, {
+    await saveWorker(makeWorker({ slug: "fe", name: "FE" }));
+    await writeProjectWorkforce(env.projectDir, {
       version: 1,
-      engineers: { fe: { projectSkillsEnabled: true } },
+      workers: { fe: { projectSkillsEnabled: true } },
     });
 
-    const projTarget = { scope: "project", projectPath: env.projectDir, engineerSlug: "fe" };
+    const projTarget = { scope: "project", projectPath: env.projectDir, workerSlug: "fe" };
     const mock = createMockPaseo({
       projects: [{ projectId: "prj_r", projectDisplayName: "R", projectRootPath: env.projectDir }],
     });
@@ -966,18 +966,18 @@ test("regression: undoing skill SKILL.md creation is blocked with CONFLICT when 
 });
 
 test("regression: undoing supporting-file deletion is blocked with CONFLICT after SKILL.md is deleted", async () => {
-  const env = await createTempEnv("paseo-engineers-reg-sup-undo-");
+  const env = await createTempEnv("factory-reg-sup-undo-");
   const server = createMockPluginServer();
   const cleanup = contribute(server);
 
   try {
-    await saveEngineer(makeEngineer({ slug: "fe", name: "FE" }));
-    await writeProjectTeam(env.projectDir, {
+    await saveWorker(makeWorker({ slug: "fe", name: "FE" }));
+    await writeProjectWorkforce(env.projectDir, {
       version: 1,
-      engineers: { fe: { projectSkillsEnabled: true } },
+      workers: { fe: { projectSkillsEnabled: true } },
     });
 
-    const projTarget = { scope: "project", projectPath: env.projectDir, engineerSlug: "fe" };
+    const projTarget = { scope: "project", projectPath: env.projectDir, workerSlug: "fe" };
     const mock = createMockPaseo({
       projects: [{ projectId: "prj_su", projectDisplayName: "SU", projectRootPath: env.projectDir }],
     });
@@ -1038,7 +1038,7 @@ test("regression: undoing supporting-file deletion is blocked with CONFLICT afte
       /CONFLICT/,
     );
     assert.equal(
-      existsSync(path.join(env.projectDir, ".paseo", "engineers", "fe", "skills", "sup-undo", "scripts", "helper.sh")),
+      existsSync(path.join(env.projectDir, ".paseo-factory", "workers", "fe", "skills", "sup-undo", "scripts", "helper.sh")),
       false,
     );
   } finally {
@@ -1048,27 +1048,27 @@ test("regression: undoing supporting-file deletion is blocked with CONFLICT afte
 });
 
 test("regression: activeTurns cleans up when target is disabled/muted mid-turn or agent closes/archives", async () => {
-  const env = await createTempEnv("paseo-engineers-reg-turns-");
+  const env = await createTempEnv("factory-reg-turns-");
   const server = createMockPluginServer();
   const cleanup = contribute(server);
 
   try {
-    await saveEngineer(makeEngineer({ slug: "fe", name: "FE", globalMemoryEnabled: true }));
-    await writeProjectTeam(env.projectDir, {
+    await saveWorker(makeWorker({ slug: "fe", name: "FE", globalMemoryEnabled: true }));
+    await writeProjectWorkforce(env.projectDir, {
       version: 1,
-      engineers: { fe: { projectMemoryEnabled: true, muteGlobalMemory: false } },
+      workers: { fe: { projectMemoryEnabled: true, muteGlobalMemory: false } },
     });
 
-    const projTarget = { scope: "project", projectPath: env.projectDir, engineerSlug: "fe" };
-    const globalTarget = { scope: "global", engineerSlug: "fe" };
+    const projTarget = { scope: "project", projectPath: env.projectDir, workerSlug: "fe" };
+    const globalTarget = { scope: "global", workerSlug: "fe" };
     const ws = makeWorkspace({ id: "ws_rt", projectId: "prj_rt", projectRootPath: env.projectDir });
     const mock = createMockPaseo({
       projects: [{ projectId: "prj_rt", projectDisplayName: "RT", projectRootPath: env.projectDir }],
       workspaces: [ws],
     });
 
-    const projMemPath = path.join(env.projectDir, ".paseo", "engineers", "fe", "memory.md");
-    const globalMemPath = path.join(path.dirname(env.engineersDir), "memory", "fe", "memory.md");
+    const projMemPath = path.join(env.projectDir, ".paseo-factory", "workers", "fe", "memory.md");
+    const globalMemPath = path.join(path.dirname(env.workersDir), "memory", "fe", "memory.md");
     await mkdir(path.dirname(projMemPath), { recursive: true });
     await mkdir(path.dirname(globalMemPath), { recursive: true });
 
@@ -1076,31 +1076,31 @@ test("regression: activeTurns cleans up when target is disabled/muted mid-turn o
       id: "agent_a",
       workspaceId: "ws_rt",
       cwd: env.projectDir,
-      metadata: { [ENGINEER_METADATA_KEY]: { engineerSlug: "fe" } },
+      metadata: { [WORKER_METADATA_KEY]: { workerSlug: "fe" } },
     });
     const hookB = makeHookAgent({
       id: "agent_b",
       workspaceId: "ws_rt",
       cwd: env.projectDir,
-      metadata: { [ENGINEER_METADATA_KEY]: { engineerSlug: "fe" } },
+      metadata: { [WORKER_METADATA_KEY]: { workerSlug: "fe" } },
     });
 
     // 1. Mid-turn projectMemoryEnabled -> false
     await server.invokeHook("agent.turn.before", { agent: hookA, turnId: "t_mid_disable" }, { paseo: mock.paseo });
     await server.invokeRpc(
-      saveProjectTeamRpc,
+      saveProjectWorkforceRpc,
       {
         projectPath: env.projectDir,
-        config: { version: 1, engineers: { fe: { projectMemoryEnabled: false, muteGlobalMemory: false } } },
+        config: { version: 1, workers: { fe: { projectMemoryEnabled: false, muteGlobalMemory: false } } },
       },
       { paseo: mock.paseo },
     );
     await server.invokeHook("agent.turn.after", { agent: hookA, turnId: "t_mid_disable" }, { paseo: mock.paseo });
     await server.invokeRpc(
-      saveProjectTeamRpc,
+      saveProjectWorkforceRpc,
       {
         projectPath: env.projectDir,
-        config: { version: 1, engineers: { fe: { projectMemoryEnabled: true, muteGlobalMemory: false } } },
+        config: { version: 1, workers: { fe: { projectMemoryEnabled: true, muteGlobalMemory: false } } },
       },
       { paseo: mock.paseo },
     );
@@ -1116,19 +1116,19 @@ test("regression: activeTurns cleans up when target is disabled/muted mid-turn o
     // 2. Mid-turn muteGlobalMemory -> true
     await server.invokeHook("agent.turn.before", { agent: hookA, turnId: "t_mid_mute" }, { paseo: mock.paseo });
     await server.invokeRpc(
-      saveProjectTeamRpc,
+      saveProjectWorkforceRpc,
       {
         projectPath: env.projectDir,
-        config: { version: 1, engineers: { fe: { projectMemoryEnabled: true, muteGlobalMemory: true } } },
+        config: { version: 1, workers: { fe: { projectMemoryEnabled: true, muteGlobalMemory: true } } },
       },
       { paseo: mock.paseo },
     );
     await server.invokeHook("agent.turn.after", { agent: hookA, turnId: "t_mid_mute" }, { paseo: mock.paseo });
     await server.invokeRpc(
-      saveProjectTeamRpc,
+      saveProjectWorkforceRpc,
       {
         projectPath: env.projectDir,
-        config: { version: 1, engineers: { fe: { projectMemoryEnabled: true, muteGlobalMemory: false } } },
+        config: { version: 1, workers: { fe: { projectMemoryEnabled: true, muteGlobalMemory: false } } },
       },
       { paseo: mock.paseo },
     );
@@ -1172,15 +1172,15 @@ test("regression: activeTurns cleans up when target is disabled/muted mid-turn o
 });
 
 test("recoverPendingJournalBatches recovers allBefore, partial, already-journaled, and divergent batches", async () => {
-  const env = await createTempEnv("paseo-engineers-crash-recovery-");
+  const env = await createTempEnv("factory-crash-recovery-");
   const server = createMockPluginServer();
   const cleanup = contribute(server);
 
   try {
-    await saveEngineer(makeEngineer({ slug: "fe", name: "FE" }));
-    await writeProjectTeam(env.projectDir, {
+    await saveWorker(makeWorker({ slug: "fe", name: "FE" }));
+    await writeProjectWorkforce(env.projectDir, {
       version: 1,
-      engineers: { fe: { projectMemoryEnabled: true } },
+      workers: { fe: { projectMemoryEnabled: true } },
     });
 
     const pendingDir = path.join(env.dataDir, "pending");
@@ -1189,7 +1189,7 @@ test("recoverPendingJournalBatches recovers allBefore, partial, already-journale
       projects: [{ projectId: "prj_cr", projectDisplayName: "CR", projectRootPath: env.projectDir }],
     });
 
-    const target = { scope: "project", projectPath: env.projectDir, engineerSlug: "fe" };
+    const target = { scope: "project", projectPath: env.projectDir, workerSlug: "fe" };
     const targetKey = canonicalTargetKey(target);
     const pendingPath = path.join(pendingDir, `${hashTargetKey(targetKey)}.json`);
     const memPath = getKnowledgeFilePath(env.projectDir, target, { kind: "memory" });
@@ -1338,11 +1338,11 @@ test("recoverPendingJournalBatches recovers allBefore, partial, already-journale
   }
 });
 
-test("unassigned global engineer with slug 'constructor' is not treated as project-assigned via Object.prototype lookup", async () => {
-  const env = await createTempEnv("paseo-engineers-proto-assign-");
+test("unassigned global worker with slug 'constructor' is not treated as project-assigned via Object.prototype lookup", async () => {
+  const env = await createTempEnv("factory-proto-assign-");
   try {
-    await saveEngineer(makeEngineer({ slug: "constructor", name: "Constructor" }));
-    await writeProjectTeam(env.projectDir, { version: 1, engineers: {} });
+    await saveWorker(makeWorker({ slug: "constructor", name: "Constructor" }));
+    await writeProjectWorkforce(env.projectDir, { version: 1, workers: {} });
 
     const ws = makeWorkspace({ id: "ws_proto", projectId: "prj_proto", projectRootPath: env.projectDir });
     const mock = createMockPaseo({
@@ -1353,20 +1353,20 @@ test("unassigned global engineer with slug 'constructor' is not treated as proje
     const resolved = await resolveKnowledgeTarget(mock.paseo, {
       scope: "project",
       projectPath: env.projectDir,
-      engineerSlug: "constructor",
+      workerSlug: "constructor",
     });
     assert.equal(resolved.assigned, false);
     assert.equal(resolved.memoryEnabled, false);
     assert.equal(resolved.skillsEnabled, false);
 
-    const skillTool = createEngineerTools().find((t) => t.name === "engineers_skill_manage");
+    const skillTool = createFactoryTools().find((t) => t.name === "factory_skill_manage");
     const res = await skillTool.execute(
       { action: "list" },
       makeToolContext(mock.paseo, {
         id: "a_proto",
         workspaceId: "ws_proto",
         cwd: env.projectDir,
-        metadata: { [ENGINEER_METADATA_KEY]: { engineerSlug: "constructor" } },
+        metadata: { [WORKER_METADATA_KEY]: { workerSlug: "constructor" } },
       }),
     );
     assert.equal(res.isError, true);
@@ -1377,7 +1377,7 @@ test("unassigned global engineer with slug 'constructor' is not treated as proje
 });
 
 test("createCachedJsonStore avoids stale cache poisoning on concurrent write and skips caching on non-ENOENT stat errors", async () => {
-  const env = await createTempEnv("paseo-engineers-json-store-");
+  const env = await createTempEnv("factory-json-store-");
   try {
     const filePath = path.join(env.dataDir, "store.json");
     await writeFile(filePath, JSON.stringify({ value: "v1" }), "utf8");

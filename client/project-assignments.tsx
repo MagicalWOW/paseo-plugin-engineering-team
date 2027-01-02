@@ -12,45 +12,45 @@ import {
 import { memo, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, Pressable, StyleSheet, Switch, Text, View } from "react-native";
 import {
-  type EngineerConfig,
   isGlobalMemoryIncluded,
   isProjectMemoryEnabled,
   isProjectSkillsEnabled,
   type KnowledgeTarget,
-  type ProjectEngineerAssignment,
-  type ProjectTeamConfig,
-  type ProjectTeamSummary,
+  type ProjectWorkerAssignment,
+  type ProjectWorkforceConfig,
+  type ProjectWorkforceSummary,
+  type WorkerConfig,
 } from "../shared/types";
+import { DiscardConfirmation } from "./factory-dialog";
 import {
-  getErrorMessage,
-  useEngineersList,
-  useProjectsList,
-  useProjectSummaries,
-  useProjectTeam,
-  useSaveProjectTeam,
-} from "./host-data";
-import { type TeamTranslator, useTeamTranslation } from "./i18n";
-import { KnowledgeManagerDialog } from "./knowledge-manager";
-import { DiscardConfirmation } from "./team-dialog";
-import {
+  FactoryButton,
+  FactoryEmptyCard,
+  FactoryErrorBanner,
+  FactoryLoadingBox,
   PillBadge,
   SearchToolbar,
-  TeamButton,
-  TeamEmptyCard,
-  TeamErrorBanner,
-  TeamLoadingBox,
-} from "./team-ui";
+} from "./factory-ui";
+import {
+  getErrorMessage,
+  useProjectsList,
+  useProjectSummaries,
+  useProjectWorkforceQuery,
+  useSaveProjectWorkforce,
+  useWorkersQuery,
+} from "./host-data";
+import { type FactoryTranslator, useFactoryTranslation } from "./i18n";
+import { KnowledgeManagerDialog } from "./knowledge-manager";
 
-const EMPTY_PROJECT_CONFIG: ProjectTeamConfig = { version: 1, engineers: {} };
+const EMPTY_PROJECT_CONFIG: ProjectWorkforceConfig = { version: 1, workers: {} };
 const EMPTY_PROJECTS: readonly never[] = [];
-const EMPTY_ENGINEERS: readonly EngineerConfig[] = [];
-const EMPTY_SUMMARIES: readonly ProjectTeamSummary[] = [];
+const EMPTY_WORKERS: readonly WorkerConfig[] = [];
+const EMPTY_SUMMARIES: readonly ProjectWorkforceSummary[] = [];
 
 const memoize: typeof memo =
   typeof memo === "function" ? memo : (((c: unknown) => c) as typeof memo);
 
-function cloneAssignment(a: ProjectEngineerAssignment): ProjectEngineerAssignment {
-  const cloned: ProjectEngineerAssignment = {};
+function cloneAssignment(a: ProjectWorkerAssignment): ProjectWorkerAssignment {
+  const cloned: ProjectWorkerAssignment = {};
   if (a.default === true) cloned.default = true;
   if (a.projectMemoryEnabled !== undefined) cloned.projectMemoryEnabled = a.projectMemoryEnabled;
   if (a.muteGlobalMemory !== undefined) cloned.muteGlobalMemory = a.muteGlobalMemory;
@@ -59,8 +59,8 @@ function cloneAssignment(a: ProjectEngineerAssignment): ProjectEngineerAssignmen
 }
 
 function assignmentKnowledgeFlagsEqual(
-  left: ProjectEngineerAssignment | undefined,
-  right: ProjectEngineerAssignment | undefined,
+  left: ProjectWorkerAssignment | undefined,
+  right: ProjectWorkerAssignment | undefined,
 ): boolean {
   if (!left || !right) return left === right;
   return (
@@ -70,25 +70,25 @@ function assignmentKnowledgeFlagsEqual(
   );
 }
 
-function configsEqual(a: ProjectTeamConfig, b: ProjectTeamConfig): boolean {
-  const keysA = Object.keys(a.engineers).sort();
-  const keysB = Object.keys(b.engineers).sort();
+function configsEqual(a: ProjectWorkforceConfig, b: ProjectWorkforceConfig): boolean {
+  const keysA = Object.keys(a.workers).sort();
+  const keysB = Object.keys(b.workers).sort();
   if (keysA.length !== keysB.length) return false;
   for (let i = 0; i < keysA.length; i++) {
     const key = keysA[i];
     if (key !== keysB[i]) return false;
-    const left = a.engineers[key];
-    const right = b.engineers[key];
+    const left = a.workers[key];
+    const right = b.workers[key];
     if (Boolean(left?.default) !== Boolean(right?.default)) return false;
     if (!assignmentKnowledgeFlagsEqual(left, right)) return false;
   }
   return true;
 }
 
-function cloneProjectConfig(source: ProjectTeamConfig): ProjectTeamConfig {
-  const cloned: ProjectTeamConfig = { version: 1, engineers: {} };
-  for (const [slug, assignment] of Object.entries(source.engineers)) {
-    cloned.engineers[slug] = cloneAssignment(assignment);
+function cloneProjectConfig(source: ProjectWorkforceConfig): ProjectWorkforceConfig {
+  const cloned: ProjectWorkforceConfig = { version: 1, workers: {} };
+  for (const [slug, assignment] of Object.entries(source.workers)) {
+    cloned.workers[slug] = cloneAssignment(assignment);
   }
   return cloned;
 }
@@ -101,9 +101,9 @@ function deriveProjectLabelFromPath(projectPath: string, fallback: string): stri
 }
 
 function resolveSummaryBadge(
-  summary: ProjectTeamSummary,
+  summary: ProjectWorkforceSummary,
   theme: PluginTheme,
-  t: TeamTranslator,
+  t: FactoryTranslator,
 ) {
   if (summary.status === "ok") {
     const count = summary.assignedCount ?? 0;
@@ -112,7 +112,7 @@ function resolveSummaryBadge(
       iconColor: count > 0 ? theme.colors.accent : theme.colors.foregroundMuted,
       textColor: count > 0 ? theme.colors.foreground : theme.colors.foregroundMuted,
       borderColor: theme.colors.border,
-      label: t("common.engineerCount", { count }),
+      label: t("common.workerCount", { count }),
     };
   }
   if (summary.status === "invalid") {
@@ -170,28 +170,28 @@ function ProjectIdentity({
   );
 }
 
-interface ProjectEngineerCardProps {
-  engineer: EngineerConfig;
-  assignment: ProjectEngineerAssignment | undefined;
-  savedAssignment: ProjectEngineerAssignment | undefined;
+interface ProjectWorkerCardProps {
+  worker: WorkerConfig;
+  assignment: ProjectWorkerAssignment | undefined;
+  savedAssignment: ProjectWorkerAssignment | undefined;
   expanded: boolean;
   editingDisabled: boolean;
   theme: PluginTheme;
-  t: TeamTranslator;
+  t: FactoryTranslator;
   starButton: ReactNode;
   onToggleExpanded(slug: string): void;
-  onToggleEngineer(engineer: EngineerConfig, assigned: boolean): void;
+  onToggleWorker(worker: WorkerConfig, assigned: boolean): void;
   onFlagChange(
     slug: string,
     field: "projectMemoryEnabled" | "muteGlobalMemory" | "projectSkillsEnabled",
     nextVal: boolean,
   ): void;
-  onManageKnowledge(engineer: EngineerConfig): void;
+  onManageKnowledge(worker: WorkerConfig): void;
 }
 
-const ProjectEngineerCard = memoize(
-  function ProjectEngineerCard({
-    engineer,
+const ProjectWorkerCard = memoize(
+  function ProjectWorkerCard({
+    worker,
     assignment,
     savedAssignment,
     expanded,
@@ -200,20 +200,20 @@ const ProjectEngineerCard = memoize(
     t,
     starButton,
     onToggleExpanded,
-    onToggleEngineer,
+    onToggleWorker,
     onFlagChange,
     onManageKnowledge,
-  }: ProjectEngineerCardProps) {
+  }: ProjectWorkerCardProps) {
     const hasUnsavedKnowledgeToggles =
       savedAssignment && !assignmentKnowledgeFlagsEqual(assignment, savedAssignment);
 
     const identity = (
       <View style={styles.projectRowMain}>
         <Text numberOfLines={1} style={[styles.projectRowName, { color: theme.colors.foreground }]}>
-          {engineer.name}
+          {worker.name}
         </Text>
         <Text numberOfLines={1} style={[styles.smallMutedText, { color: theme.colors.foregroundMuted }]}>
-          @{engineer.slug}
+          @{worker.slug}
         </Text>
       </View>
     );
@@ -225,9 +225,9 @@ const ProjectEngineerCard = memoize(
             <>
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel={t("project.settingsFor", { name: engineer.name })}
+                accessibilityLabel={t("project.settingsFor", { name: worker.name })}
                 accessibilityState={{ expanded }}
-                onPress={() => onToggleExpanded(engineer.slug)}
+                onPress={() => onToggleExpanded(worker.slug)}
                 style={styles.disclosure}
               >
                 <Icon name={expanded ? "ChevronDown" : "ChevronRight"} size={18} color={theme.colors.foreground} />
@@ -242,12 +242,12 @@ const ProjectEngineerCard = memoize(
             </View>
           )}
           <Switch
-            accessibilityLabel={t("project.assignToProject", { name: engineer.name })}
+            accessibilityLabel={t("project.assignToProject", { name: worker.name })}
             value={Boolean(assignment)}
             disabled={editingDisabled}
             thumbColor={theme.colors.accentForeground}
             trackColor={{ false: theme.colors.border, true: theme.colors.accent }}
-            onValueChange={(nextAssigned) => onToggleEngineer(engineer, nextAssigned)}
+            onValueChange={(nextAssigned) => onToggleWorker(worker, nextAssigned)}
           />
         </View>
         {assignment && expanded ? (
@@ -257,30 +257,30 @@ const ProjectEngineerCard = memoize(
                 label={t("project.projectMemoryLabel")}
                 value={isProjectMemoryEnabled(assignment)}
                 disabled={editingDisabled}
-                onValueChange={(nextVal) => onFlagChange(engineer.slug, "projectMemoryEnabled", nextVal)}
+                onValueChange={(nextVal) => onFlagChange(worker.slug, "projectMemoryEnabled", nextVal)}
               />
               <SettingsSwitch
                 label={t("project.projectSkillsLabel")}
                 value={isProjectSkillsEnabled(assignment)}
                 disabled={editingDisabled}
-                onValueChange={(nextVal) => onFlagChange(engineer.slug, "projectSkillsEnabled", nextVal)}
+                onValueChange={(nextVal) => onFlagChange(worker.slug, "projectSkillsEnabled", nextVal)}
               />
               <SettingsSwitch
                 label={t("common.globalMemoryLabel")}
                 value={isGlobalMemoryIncluded(assignment)}
                 disabled={editingDisabled}
-                onValueChange={(nextVal) => onFlagChange(engineer.slug, "muteGlobalMemory", !nextVal)}
+                onValueChange={(nextVal) => onFlagChange(worker.slug, "muteGlobalMemory", !nextVal)}
               />
               <View style={[styles.manageKnowledgeRow, { borderTopColor: theme.colors.border }]}>
                 {savedAssignment ? (
                   <View style={styles.manageKnowledgeGroup}>
-                    <TeamButton
+                    <FactoryButton
                       theme={theme}
                       size="sm"
                       icon="BookOpen"
                       label={t("common.manageKnowledge")}
                       disabled={editingDisabled}
-                      onPress={() => onManageKnowledge(engineer)}
+                      onPress={() => onManageKnowledge(worker)}
                     />
                     {hasUnsavedKnowledgeToggles ? (
                       <Text style={[styles.smallMutedText, { color: theme.colors.foregroundMuted }]}>
@@ -301,7 +301,7 @@ const ProjectEngineerCard = memoize(
     );
   },
   (prev, next) =>
-    prev.engineer === next.engineer &&
+    prev.worker === next.worker &&
     prev.assignment === next.assignment &&
     prev.savedAssignment === next.savedAssignment &&
     prev.expanded === next.expanded &&
@@ -320,26 +320,26 @@ export function ProjectAssignmentsList({
   layout,
   onSelectProject,
 }: ProjectAssignmentsListProps) {
-  const { t } = useTeamTranslation();
+  const { t } = useFactoryTranslation();
   const projectsQuery = useProjectsList(true, host.id);
   const projectRefs = useProjects();
   const summariesQuery = useProjectSummaries(true);
   const summaries = summariesQuery.data?.summaries ?? EMPTY_SUMMARIES;
   const hasAnyDefault = summaries.some((s) => Boolean(s.defaultSlug));
-  const engineersQuery = useEngineersList(hasAnyDefault);
+  const workersQuery = useWorkersQuery(hasAnyDefault);
 
   const [searchQuery, setSearchQuery] = useState("");
   const projects = projectsQuery.data ?? EMPTY_PROJECTS;
-  const engineers = engineersQuery.data?.engineers ?? EMPTY_ENGINEERS;
+  const workers = workersQuery.data?.workers ?? EMPTY_WORKERS;
 
-  const engineerNameBySlug = useMemo(
-    () => new Map(engineers.map((eng) => [eng.slug, eng.name])),
-    [engineers],
+  const workerNameBySlug = useMemo(
+    () => new Map(workers.map((worker) => [worker.slug, worker.name])),
+    [workers],
   );
 
   const summaryLookups = useMemo(() => {
-    const byPath = new Map<string, ProjectTeamSummary>();
-    const byId = new Map<string, ProjectTeamSummary>();
+    const byPath = new Map<string, ProjectWorkforceSummary>();
+    const byId = new Map<string, ProjectWorkforceSummary>();
     for (const summary of summaries) {
       if (summary.projectPath) byPath.set(summary.projectPath, summary);
       byId.set(summary.projectId, summary);
@@ -381,26 +381,26 @@ export function ProjectAssignmentsList({
       />
 
       {summariesQuery.error ? (
-        <TeamErrorBanner theme={theme} tone="muted" icon="AlertCircle" message={t("project.summariesError")} />
+        <FactoryErrorBanner theme={theme} tone="muted" icon="AlertCircle" message={t("project.summariesError")} />
       ) : null}
 
       {projectsQuery.isLoading ? (
-        <TeamLoadingBox theme={theme} label={t("project.loadingProjects")} />
+        <FactoryLoadingBox theme={theme} label={t("project.loadingProjects")} />
       ) : projectsQuery.error ? (
-        <TeamErrorBanner
+        <FactoryErrorBanner
           theme={theme}
           title={t("project.loadProjectsError")}
           message={getErrorMessage(projectsQuery.error)}
         />
       ) : projects.length === 0 ? (
-        <TeamEmptyCard
+        <FactoryEmptyCard
           theme={theme}
           icon="FolderKanban"
           title={t("project.noProjectsTitle")}
           hint={t("project.noProjectsHint")}
         />
       ) : filteredProjects.length === 0 ? (
-        <TeamEmptyCard
+        <FactoryEmptyCard
           theme={theme}
           title={t("project.noMatchingProjects")}
           actionLabel={t("project.clearSearch")}
@@ -414,7 +414,7 @@ export function ProjectAssignmentsList({
               (project.path ? summaryLookups.byPath.get(project.path) : undefined) ??
               null;
             const defaultLabel = summary?.defaultSlug
-              ? (engineerNameBySlug.get(summary.defaultSlug) ?? `@${summary.defaultSlug}`)
+              ? (workerNameBySlug.get(summary.defaultSlug) ?? `@${summary.defaultSlug}`)
               : null;
 
             const statusBadge = summary ? (
@@ -440,7 +440,7 @@ export function ProjectAssignmentsList({
               <Pressable
                 key={project.id}
                 accessibilityRole="button"
-                accessibilityLabel={t("project.configureTeamFor", { name: project.name })}
+                accessibilityLabel={t("project.configureWorkforceFor", { name: project.name })}
                 onPress={() => onSelectProject(project.path)}
                 style={({ pressed }) => [
                   styles.projectRowCard,
@@ -472,7 +472,7 @@ export interface ProjectAssignmentEditorProps extends PluginHostProps {
   projectPath: string;
   suspended?: boolean;
   onClose(): void;
-  onCreateEngineer?: () => void;
+  onCreateWorker?: () => void;
   onNavigationBlockedChange?: (blocked: boolean) => void;
 }
 
@@ -484,37 +484,37 @@ export function ProjectAssignmentEditor({
   onNavigationBlockedChange,
   suspended = false,
   onClose,
-  onCreateEngineer,
+  onCreateWorker,
 }: ProjectAssignmentEditorProps) {
-  const { t } = useTeamTranslation();
+  const { t } = useFactoryTranslation();
   const toast = useToast();
   const cleanPath = projectPath.trim();
   const isActive = cleanPath.length > 0;
 
   const projectsQuery = useProjectsList(isActive, host.id);
   const projectRefs = useProjects();
-  const engineersQuery = useEngineersList(isActive);
-  const projectTeamQuery = useProjectTeam(cleanPath, isActive);
-  const saveProjectTeam = useSaveProjectTeam();
+  const workersQuery = useWorkersQuery(isActive);
+  const projectWorkforceQuery = useProjectWorkforceQuery(cleanPath, isActive);
+  const saveProjectWorkforce = useSaveProjectWorkforce();
 
-  const initialConfig = projectTeamQuery.data?.config ?? EMPTY_PROJECT_CONFIG;
-  const [draftConfig, setDraftConfig] = useState<ProjectTeamConfig>(() => cloneProjectConfig(initialConfig));
-  const [syncedConfig, setSyncedConfig] = useState<ProjectTeamConfig>(() => cloneProjectConfig(initialConfig));
+  const initialConfig = projectWorkforceQuery.data?.config ?? EMPTY_PROJECT_CONFIG;
+  const [draftConfig, setDraftConfig] = useState<ProjectWorkforceConfig>(() => cloneProjectConfig(initialConfig));
+  const [syncedConfig, setSyncedConfig] = useState<ProjectWorkforceConfig>(() => cloneProjectConfig(initialConfig));
   const [remoteChangedWhileDirty, setRemoteChangedWhileDirty] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [confirmingDiscard, setConfirmingDiscard] = useState(false);
-  const [knowledgeEngineer, setKnowledgeEngineer] = useState<EngineerConfig | null>(null);
+  const [knowledgeWorker, setKnowledgeWorker] = useState<WorkerConfig | null>(null);
   const [expandedSlugs, setExpandedSlugs] = useState<Set<string>>(() => new Set());
   const [searchQuery, setSearchQuery] = useState("");
 
   // Restore staged settings if a switch is turned off and back on before saving.
-  const removedAssignments = useRef(new Map<string, ProjectEngineerAssignment>());
+  const removedAssignments = useRef(new Map<string, ProjectWorkerAssignment>());
   const draftConfigRef = useRef(draftConfig);
   draftConfigRef.current = draftConfig;
   const syncedConfigRef = useRef(syncedConfig);
   syncedConfigRef.current = syncedConfig;
 
-  function applySyncedConfig(next: ProjectTeamConfig) {
+  function applySyncedConfig(next: ProjectWorkforceConfig) {
     const cloned = cloneProjectConfig(next);
     syncedConfigRef.current = cloned;
     setSyncedConfig(cloned);
@@ -525,7 +525,7 @@ export function ProjectAssignmentEditor({
 
   // Dirty-aware sync: apply server refetches only when the user has no unsaved local edits.
   useEffect(() => {
-    const incoming = projectTeamQuery.data?.config;
+    const incoming = projectWorkforceQuery.data?.config;
     if (!incoming || !cleanPath) return;
     if (!configsEqual(draftConfigRef.current, syncedConfigRef.current)) {
       setRemoteChangedWhileDirty(!configsEqual(incoming, syncedConfigRef.current));
@@ -537,7 +537,7 @@ export function ProjectAssignmentEditor({
     }
     removedAssignments.current.clear();
     applySyncedConfig(incoming);
-  }, [cleanPath, projectTeamQuery.data?.config]);
+  }, [cleanPath, projectWorkforceQuery.data?.config]);
 
   const projects = projectsQuery.data ?? EMPTY_PROJECTS;
   const selectedProject = useMemo(
@@ -553,57 +553,57 @@ export function ProjectAssignmentEditor({
     );
   }, [host.id, projectRefs, selectedProject]);
 
-  const savedConfig: ProjectTeamConfig = projectTeamQuery.data?.config ?? EMPTY_PROJECT_CONFIG;
+  const savedConfig: ProjectWorkforceConfig = projectWorkforceQuery.data?.config ?? EMPTY_PROJECT_CONFIG;
   const savedConfigRef = useRef(savedConfig);
   savedConfigRef.current = savedConfig;
 
-  const parseError = projectTeamQuery.data?.parseError ?? null;
+  const parseError = projectWorkforceQuery.data?.parseError ?? null;
   const hasParseError = Boolean(parseError);
-  const fetchError = projectTeamQuery.error ? getErrorMessage(projectTeamQuery.error) : null;
-  const hasBlockingFetchError = Boolean(fetchError) && !projectTeamQuery.data;
+  const fetchError = projectWorkforceQuery.error ? getErrorMessage(projectWorkforceQuery.error) : null;
+  const hasBlockingFetchError = Boolean(fetchError) && !projectWorkforceQuery.data;
   const editingDisabled =
-    saveProjectTeam.isPending || hasParseError || hasBlockingFetchError || projectTeamQuery.isLoading;
+    saveProjectWorkforce.isPending || hasParseError || hasBlockingFetchError || projectWorkforceQuery.isLoading;
 
   const isDirty = useMemo(
     () =>
       cleanPath.length > 0 &&
       !hasBlockingFetchError &&
-      !projectTeamQuery.isLoading &&
+      !projectWorkforceQuery.isLoading &&
       (hasParseError
         ? !configsEqual(draftConfig, syncedConfig)
         : !configsEqual(draftConfig, savedConfig)),
-    [cleanPath.length, draftConfig, hasBlockingFetchError, hasParseError, projectTeamQuery.isLoading, savedConfig, syncedConfig],
+    [cleanPath.length, draftConfig, hasBlockingFetchError, hasParseError, projectWorkforceQuery.isLoading, savedConfig, syncedConfig],
   );
 
   useEffect(() => {
     if (!isDirty && confirmingDiscard) setConfirmingDiscard(false);
   }, [isDirty, confirmingDiscard]);
 
-  const engineers = engineersQuery.data?.engineers ?? EMPTY_ENGINEERS;
-  const knownEngineerSlugs = useMemo(() => new Set(engineers.map((entry) => entry.slug)), [engineers]);
+  const workers = workersQuery.data?.workers ?? EMPTY_WORKERS;
+  const knownWorkerSlugs = useMemo(() => new Set(workers.map((entry) => entry.slug)), [workers]);
   const orphanedSlugs = useMemo(
-    () => Object.keys(draftConfig.engineers).filter((slug) => !knownEngineerSlugs.has(slug)).sort(),
-    [draftConfig.engineers, knownEngineerSlugs],
+    () => Object.keys(draftConfig.workers).filter((slug) => !knownWorkerSlugs.has(slug)).sort(),
+    [draftConfig.workers, knownWorkerSlugs],
   );
-  const indexedEngineers = useMemo(
+  const indexedWorkers = useMemo(
     () =>
-      engineers.map((eng) => ({
-        engineer: eng,
-        haystack: [eng.name, `@${eng.slug}`, ...eng.guilds].join(" ").toLowerCase(),
+      workers.map((worker) => ({
+        worker,
+        haystack: [worker.name, `@${worker.slug}`, ...worker.teams].join(" ").toLowerCase(),
       })),
-    [engineers],
+    [workers],
   );
-  const visibleEngineers = useMemo(() => {
+  const visibleWorkers = useMemo(() => {
     const needle = searchQuery.trim().toLowerCase();
-    if (!needle) return engineers;
-    const out: EngineerConfig[] = [];
-    for (const item of indexedEngineers) {
-      if (item.haystack.includes(needle)) out.push(item.engineer);
+    if (!needle) return workers;
+    const out: WorkerConfig[] = [];
+    for (const item of indexedWorkers) {
+      if (item.haystack.includes(needle)) out.push(item.worker);
     }
     return out;
-  }, [engineers, indexedEngineers, searchQuery]);
+  }, [workers, indexedWorkers, searchQuery]);
 
-  const navigationBlocked = isDirty || saveProjectTeam.isPending || suspended || !!knowledgeEngineer;
+  const navigationBlocked = isDirty || saveProjectWorkforce.isPending || suspended || !!knowledgeWorker;
   useEffect(() => {
     onNavigationBlockedChange?.(navigationBlocked);
   }, [navigationBlocked, onNavigationBlockedChange]);
@@ -617,37 +617,37 @@ export function ProjectAssignmentEditor({
     if (editingDisabled) return;
     clearEditNotices();
     setDraftConfig((prev) => {
-      if (!prev.engineers[slug]) return prev;
-      const nextEngineers = { ...prev.engineers };
-      delete nextEngineers[slug];
-      return { version: 1, engineers: nextEngineers };
+      if (!prev.workers[slug]) return prev;
+      const nextWorkers = { ...prev.workers };
+      delete nextWorkers[slug];
+      return { version: 1, workers: nextWorkers };
     });
   }
 
-  function handleToggleEngineer(engineer: EngineerConfig, assigned: boolean) {
+  function handleToggleWorker(worker: WorkerConfig, assigned: boolean) {
     if (editingDisabled) return;
     clearEditNotices();
-    const previous = draftConfigRef.current.engineers[engineer.slug];
+    const previous = draftConfigRef.current.workers[worker.slug];
     if (!assigned && previous) {
-      removedAssignments.current.set(engineer.slug, previous);
+      removedAssignments.current.set(worker.slug, previous);
       setExpandedSlugs((prev) => {
-        if (!prev.has(engineer.slug)) return prev;
+        if (!prev.has(worker.slug)) return prev;
         const next = new Set(prev);
-        next.delete(engineer.slug);
+        next.delete(worker.slug);
         return next;
       });
     }
-    const removed = removedAssignments.current.get(engineer.slug);
+    const removed = removedAssignments.current.get(worker.slug);
     setDraftConfig((prev) => {
-      const nextEngineers = { ...prev.engineers };
+      const nextWorkers = { ...prev.workers };
       if (assigned) {
-        const restored: ProjectEngineerAssignment = removed ? cloneAssignment(removed) : {};
-        if (Object.values(nextEngineers).some((entry) => entry.default)) delete restored.default;
-        nextEngineers[engineer.slug] = restored;
+        const restored: ProjectWorkerAssignment = removed ? cloneAssignment(removed) : {};
+        if (Object.values(nextWorkers).some((entry) => entry.default)) delete restored.default;
+        nextWorkers[worker.slug] = restored;
       } else {
-        delete nextEngineers[engineer.slug];
+        delete nextWorkers[worker.slug];
       }
-      return { version: 1, engineers: nextEngineers };
+      return { version: 1, workers: nextWorkers };
     });
   }
 
@@ -660,24 +660,24 @@ export function ProjectAssignmentEditor({
     });
   }
 
-  function handleToggleDefault(engineer: EngineerConfig, makeDefault: boolean) {
+  function handleToggleDefault(worker: WorkerConfig, makeDefault: boolean) {
     if (editingDisabled) return;
     clearEditNotices();
     setDraftConfig((prev) => {
-      if (!prev.engineers[engineer.slug]) return prev;
-      const nextEngineers: ProjectTeamConfig["engineers"] = {};
-      for (const [slug, assignment] of Object.entries(prev.engineers)) {
-        const shouldBeDefault = makeDefault && slug === engineer.slug;
+      if (!prev.workers[worker.slug]) return prev;
+      const nextWorkers: ProjectWorkforceConfig["workers"] = {};
+      for (const [slug, assignment] of Object.entries(prev.workers)) {
+        const shouldBeDefault = makeDefault && slug === worker.slug;
         if (Boolean(assignment.default) === shouldBeDefault) {
-          nextEngineers[slug] = assignment;
+          nextWorkers[slug] = assignment;
           continue;
         }
         const cloned = cloneAssignment(assignment);
         if (shouldBeDefault) cloned.default = true;
         else delete cloned.default;
-        nextEngineers[slug] = cloned;
+        nextWorkers[slug] = cloned;
       }
-      return { version: 1, engineers: nextEngineers };
+      return { version: 1, workers: nextWorkers };
     });
   }
 
@@ -689,14 +689,14 @@ export function ProjectAssignmentEditor({
     if (editingDisabled) return;
     clearEditNotices();
     setDraftConfig((prev) => {
-      const existing = prev.engineers[slug];
+      const existing = prev.workers[slug];
       if (!existing) return prev;
       const cloned = cloneAssignment(existing);
-      const savedAssignment = savedConfigRef.current.engineers[slug];
+      const savedAssignment = savedConfigRef.current.workers[slug];
       const defaultValue = field === "muteGlobalMemory" ? false : true;
       if (nextVal === defaultValue && savedAssignment?.[field] === undefined) delete cloned[field];
       else cloned[field] = nextVal;
-      return { version: 1, engineers: { ...prev.engineers, [slug]: cloned } };
+      return { version: 1, workers: { ...prev.workers, [slug]: cloned } };
     });
   }
 
@@ -711,7 +711,7 @@ export function ProjectAssignmentEditor({
     if (!cleanPath || editingDisabled || !isDirty) return;
     try {
       setSaveError(null);
-      const saved = await saveProjectTeam.mutateAsync({ projectPath: cleanPath, config: draftConfig });
+      const saved = await saveProjectWorkforce.mutateAsync({ projectPath: cleanPath, config: draftConfig });
       applySyncedConfig(saved.config);
       setConfirmingDiscard(false);
       toast.show(t("project.savedToast"), { variant: "success" });
@@ -725,7 +725,7 @@ export function ProjectAssignmentEditor({
   }
 
   function handleRequestClose() {
-    if (suspended || knowledgeEngineer !== null || saveProjectTeam.isPending) return;
+    if (suspended || knowledgeWorker !== null || saveProjectWorkforce.isPending) return;
     if (confirmingDiscard) {
       setConfirmingDiscard(false);
       return;
@@ -740,9 +740,9 @@ export function ProjectAssignmentEditor({
   const projectTitle =
     selectedProject?.name ?? deriveProjectLabelFromPath(cleanPath, t("project.defaultTitle"));
   const configPathLabel =
-    projectTeamQuery.data?.configPath ??
-    (cleanPath ? `${cleanPath}/.paseo/engineers.json` : ".paseo/engineers.json");
-  const saveBlockedByState = hasParseError || hasBlockingFetchError || projectTeamQuery.isLoading;
+    projectWorkforceQuery.data?.configPath ??
+    (cleanPath ? `${cleanPath}/.paseo-factory/config.json` : ".paseo-factory/config.json");
+  const saveBlockedByState = hasParseError || hasBlockingFetchError || projectWorkforceQuery.isLoading;
 
   const discardConfirmationNode =
     confirmingDiscard && isDirty ? (
@@ -756,7 +756,7 @@ export function ProjectAssignmentEditor({
         }
         theme={theme}
         compact={layout.compact}
-        busy={saveProjectTeam.isPending}
+        busy={saveProjectWorkforce.isPending}
         onKeepEditing={() => setConfirmingDiscard(false)}
         onDiscard={() => {
           setConfirmingDiscard(false);
@@ -768,20 +768,20 @@ export function ProjectAssignmentEditor({
 
   const projectKnowledgeTarget = useMemo<KnowledgeTarget | null>(
     () =>
-      knowledgeEngineer && cleanPath
-        ? { scope: "project", projectPath: cleanPath, engineerSlug: knowledgeEngineer.slug }
+      knowledgeWorker && cleanPath
+        ? { scope: "project", projectPath: cleanPath, workerSlug: knowledgeWorker.slug }
         : null,
-    [cleanPath, knowledgeEngineer],
+    [cleanPath, knowledgeWorker],
   );
 
-  const hidden = suspended || knowledgeEngineer !== null;
+  const hidden = suspended || knowledgeWorker !== null;
   const knowledgePendingToggleNotice =
-    knowledgeEngineer &&
-    draftConfig.engineers[knowledgeEngineer.slug] &&
-    savedConfig.engineers[knowledgeEngineer.slug] &&
+    knowledgeWorker &&
+    draftConfig.workers[knowledgeWorker.slug] &&
+    savedConfig.workers[knowledgeWorker.slug] &&
     !assignmentKnowledgeFlagsEqual(
-      draftConfig.engineers[knowledgeEngineer.slug],
-      savedConfig.engineers[knowledgeEngineer.slug],
+      draftConfig.workers[knowledgeWorker.slug],
+      savedConfig.workers[knowledgeWorker.slug],
     )
       ? t("project.pendingToggleNotice")
       : undefined;
@@ -798,7 +798,7 @@ export function ProjectAssignmentEditor({
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={t("project.backToProjects")}
-            disabled={saveProjectTeam.isPending}
+            disabled={saveProjectWorkforce.isPending}
             onPress={handleRequestClose}
             style={styles.backButton}
           >
@@ -817,7 +817,7 @@ export function ProjectAssignmentEditor({
         </View>
 
         <ScrollView
-          key={discardConfirmationNode ? "confirm" : "team"}
+          key={discardConfirmationNode ? "confirm" : "workforce"}
           style={styles.scroller}
           keyboardShouldPersistTaps="handled"
           contentContainerStyle={styles.listRoot}
@@ -825,7 +825,7 @@ export function ProjectAssignmentEditor({
           {discardConfirmationNode ?? (
             <>
               {parseError ? (
-                <TeamErrorBanner
+                <FactoryErrorBanner
                   theme={theme}
                   icon="AlertTriangle"
                   title={t("project.parseErrorTitle")}
@@ -833,30 +833,30 @@ export function ProjectAssignmentEditor({
                 />
               ) : null}
               {fetchError ? (
-                <TeamErrorBanner
+                <FactoryErrorBanner
                   theme={theme}
                   title={t("project.loadConfigErrorTitle")}
                   message={fetchError}
                   icon="AlertTriangle"
                   actionLabel={t("common.retry")}
                   actionIcon="RefreshCw"
-                  onAction={() => void projectTeamQuery.refetch()}
+                  onAction={() => void projectWorkforceQuery.refetch()}
                 />
               ) : null}
-              {saveError ? <TeamErrorBanner theme={theme} message={saveError} icon="AlertTriangle" /> : null}
+              {saveError ? <FactoryErrorBanner theme={theme} message={saveError} icon="AlertTriangle" /> : null}
               {isDirty && remoteChangedWhileDirty ? (
-                <TeamErrorBanner theme={theme} tone="warning" message={t("project.remoteChangedNotice")} />
+                <FactoryErrorBanner theme={theme} tone="warning" message={t("project.remoteChangedNotice")} />
               ) : null}
 
-              {engineersQuery.isLoading || projectTeamQuery.isLoading ? (
-                <TeamLoadingBox theme={theme} label={t("project.loadingProjectTeam")} />
-              ) : engineersQuery.error && !engineersQuery.data ? (
-                <TeamErrorBanner
+              {workersQuery.isLoading || projectWorkforceQuery.isLoading ? (
+                <FactoryLoadingBox theme={theme} label={t("project.loadingProjectWorkforce")} />
+              ) : workersQuery.error && !workersQuery.data ? (
+                <FactoryErrorBanner
                   theme={theme}
-                  message={t("project.loadEngineersError", { error: String(engineersQuery.error) })}
+                  message={t("project.loadWorkersError", { error: String(workersQuery.error) })}
                   actionLabel={t("common.retry")}
                   actionIcon="RefreshCw"
-                  onAction={() => void engineersQuery.refetch()}
+                  onAction={() => void workersQuery.refetch()}
                 />
               ) : (
                 <>
@@ -880,7 +880,7 @@ export function ProjectAssignmentEditor({
                             <Text numberOfLines={1} style={[styles.semiboldText, styles.flexOne, { color: theme.colors.foreground }]}>
                               @{slug}
                             </Text>
-                            <TeamButton
+                            <FactoryButton
                               theme={theme}
                               variant="danger"
                               size="sm"
@@ -896,45 +896,45 @@ export function ProjectAssignmentEditor({
                     </View>
                   ) : null}
 
-                  {engineers.length === 0 ? (
-                    <TeamEmptyCard
+                  {workers.length === 0 ? (
+                    <FactoryEmptyCard
                       theme={theme}
-                      icon="Users"
-                      title={t("project.noGlobalEngineersTitle")}
-                      hint={t("project.noGlobalEngineersHint")}
-                      actionLabel={onCreateEngineer ? t("project.createFirstEngineer") : undefined}
+                      icon="Factory"
+                      title={t("project.noGlobalWorkersTitle")}
+                      hint={t("project.noGlobalWorkersHint")}
+                      actionLabel={onCreateWorker ? t("project.createFirstWorker") : undefined}
                       actionIcon="UserPlus"
                       actionVariant="primary"
-                      onAction={onCreateEngineer}
+                      onAction={onCreateWorker}
                     />
                   ) : (
                     <>
                       <SearchToolbar
                         value={searchQuery}
                         onChangeText={setSearchQuery}
-                        placeholder={t("project.searchEngineersPlaceholder")}
+                        placeholder={t("project.searchWorkersPlaceholder")}
                         theme={theme}
                       />
-                      {visibleEngineers.length === 0 ? (
-                        <TeamEmptyCard theme={theme} compact title={t("project.noMatchingEngineers")} />
+                      {visibleWorkers.length === 0 ? (
+                        <FactoryEmptyCard theme={theme} compact title={t("project.noMatchingWorkers")} />
                       ) : null}
-                      {visibleEngineers.map((engineer) => {
-                        const assignment = draftConfig.engineers[engineer.slug];
+                      {visibleWorkers.map((worker) => {
+                        const assignment = draftConfig.workers[worker.slug];
                         const isDefault = Boolean(assignment?.default);
                         return (
-                          <ProjectEngineerCard
-                            key={engineer.slug}
-                            engineer={engineer}
+                          <ProjectWorkerCard
+                            key={worker.slug}
+                            worker={worker}
                             assignment={assignment}
-                            savedAssignment={savedConfig.engineers[engineer.slug]}
-                            expanded={expandedSlugs.has(engineer.slug)}
+                            savedAssignment={savedConfig.workers[worker.slug]}
+                            expanded={expandedSlugs.has(worker.slug)}
                             editingDisabled={editingDisabled}
                             theme={theme}
                             t={t}
                             onToggleExpanded={toggleExpanded}
-                            onToggleEngineer={handleToggleEngineer}
+                            onToggleWorker={handleToggleWorker}
                             onFlagChange={handleAssignmentFlagChange}
-                            onManageKnowledge={setKnowledgeEngineer}
+                            onManageKnowledge={setKnowledgeWorker}
                             starButton={
                               assignment ? (
                                 <Pressable
@@ -942,12 +942,12 @@ export function ProjectAssignmentEditor({
                                   accessibilityState={{ selected: isDefault, disabled: editingDisabled }}
                                   accessibilityLabel={
                                     isDefault
-                                      ? t("project.clearDefaultFor", { name: engineer.name })
-                                      : t("project.setDefaultFor", { name: engineer.name })
+                                      ? t("project.clearDefaultFor", { name: worker.name })
+                                      : t("project.setDefaultFor", { name: worker.name })
                                   }
                                   disabled={editingDisabled}
                                   hitSlop={4}
-                                  onPress={() => handleToggleDefault(engineer, !isDefault)}
+                                  onPress={() => handleToggleDefault(worker, !isDefault)}
                                   style={[
                                     styles.starToggleButton,
                                     {
@@ -980,7 +980,7 @@ export function ProjectAssignmentEditor({
           <View style={[styles.dialogFooterRow, { borderColor: theme.colors.border }]}>
             <View style={styles.dialogFooterLeft}>
               {isDirty ? (
-                <TeamButton
+                <FactoryButton
                   theme={theme}
                   variant="surface"
                   label={t("common.reset")}
@@ -993,7 +993,7 @@ export function ProjectAssignmentEditor({
             <View style={styles.dialogFooterRight}>
               <Pressable
                 accessibilityRole="button"
-                disabled={saveProjectTeam.isPending}
+                disabled={saveProjectWorkforce.isPending}
                 onPress={handleRequestClose}
                 style={[
                   styles.cancelFooterButton,
@@ -1005,13 +1005,13 @@ export function ProjectAssignmentEditor({
                   {t("common.cancel")}
                 </Text>
               </Pressable>
-              <TeamButton
+              <FactoryButton
                 theme={theme}
                 variant="primary"
                 icon="Check"
                 label={t("common.saveChanges")}
                 disabled={!isDirty || editingDisabled}
-                loading={saveProjectTeam.isPending}
+                loading={saveProjectWorkforce.isPending}
                 onPress={() => void handleSave()}
                 style={layout.compact ? styles.compactFooterButton : undefined}
               />
@@ -1020,14 +1020,14 @@ export function ProjectAssignmentEditor({
         )}
       </View>
 
-      {!suspended && knowledgeEngineer ? (
+      {!suspended && knowledgeWorker ? (
         <KnowledgeManagerDialog
           open
-          onRequestClose={() => setKnowledgeEngineer(null)}
+          onRequestClose={() => setKnowledgeWorker(null)}
           hostId={host.id}
           target={projectKnowledgeTarget}
-          title={t("project.knowledgeDialogTitle", { name: knowledgeEngineer.name })}
-          subtitle={`${projectTitle} · @${knowledgeEngineer.slug}`}
+          title={t("project.knowledgeDialogTitle", { name: knowledgeWorker.name })}
+          subtitle={`${projectTitle} · @${knowledgeWorker.slug}`}
           pendingToggleNotice={knowledgePendingToggleNotice}
           theme={theme}
           compact={layout.compact}

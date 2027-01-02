@@ -4,71 +4,71 @@ import { Icon, ProviderIcon, ScrollView, useToast } from "@getpaseo/plugin/clien
 import { useEffect, useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import {
-  resolveEngineerModelSummary,
-  useAgentProfiles,
-  useWorkspaceEngineerActions,
-  useWorkspaceTeam,
-} from "./host-data";
-import { useTeamTranslation } from "./i18n";
-import {
   ActiveInstancesList,
   countActiveInstances,
-  getEngineerStatusTone,
-  GuildTagBadge,
+  FactoryButton,
+  FactoryEmptyCard,
+  FactoryErrorBanner,
+  FactoryIconButton,
+  FactoryLoadingBox,
+  getWorkerStatusTone,
   PillBadge,
   QuickMessageBar,
   StatusDot,
-  TeamButton,
-  TeamEmptyCard,
-  TeamErrorBanner,
-  TeamIconButton,
-  TeamLoadingBox,
-} from "./team-ui";
+  TeamTagBadge,
+} from "./factory-ui";
+import {
+  resolveWorkerModelSummary,
+  useAgentProfiles,
+  useWorkspaceWorkerActions,
+  useWorkspaceWorkforceQuery,
+} from "./host-data";
+import { useFactoryTranslation } from "./i18n";
 
-type TeamPanelTarget = { kind: "engineer" | "guild"; slug: string };
+type FactoryPanelTarget = { kind: "worker" | "team"; slug: string };
 
 const EMPTY_ASSIGNED: readonly never[] = [];
-const EMPTY_GUILDS: readonly never[] = [];
+const EMPTY_TEAMS: readonly never[] = [];
 
-export function TeamWorkspacePanel({
+export function FactoryWorkspacePanel({
   host,
   theme,
   layout,
   workspaceId,
   openScreen,
 }: PluginWorkspacePanelProps) {
-  const { t } = useTeamTranslation();
+  const { t } = useFactoryTranslation();
   const toast = useToast();
   const workspaceLayout = useWorkspaceLayout(workspaceId);
-  const teamQuery = useWorkspaceTeam(workspaceId);
-  const assigned = teamQuery.data?.assigned ?? EMPTY_ASSIGNED;
-  const guilds = teamQuery.data?.guilds ?? EMPTY_GUILDS;
-  const hasProfileEngineer = assigned.some((e) => e.engineer.modelConfigMode === "profile");
-  const profilesQuery = useAgentProfiles(hasProfileEngineer, host.id);
-  const actions = useWorkspaceEngineerActions(workspaceId, workspaceLayout, { toast, t });
+  const workforceQuery = useWorkspaceWorkforceQuery(workspaceId);
+  const assigned = workforceQuery.data?.assigned ?? EMPTY_ASSIGNED;
+  const teams = workforceQuery.data?.teams ?? EMPTY_TEAMS;
+  const hasProfileWorker = assigned.some((e) => e.worker.modelConfigMode === "profile");
+  const profilesQuery = useAgentProfiles(hasProfileWorker, host.id);
+  const actions = useWorkspaceWorkerActions(workspaceId, workspaceLayout, { toast, t });
 
-  const [selectedTarget, setSelectedTarget] = useState<TeamPanelTarget | null>(null);
-  const projectPath = teamQuery.data?.projectPath ?? null;
-  const projectName = teamQuery.data?.projectName ?? null;
-  const parseError = teamQuery.data?.parseError ?? null;
+  const [selectedTarget, setSelectedTarget] = useState<FactoryPanelTarget | null>(null);
+  const projectPath = workforceQuery.data?.projectPath ?? null;
+  const projectName = workforceQuery.data?.projectName ?? null;
+  const parseError = workforceQuery.data?.parseError ?? null;
 
   useEffect(() => {
     setSelectedTarget(null);
   }, [workspaceId]);
 
-  const effectiveTarget: TeamPanelTarget | null =
+  const effectiveTarget: FactoryPanelTarget | null =
     selectedTarget &&
-    (selectedTarget.kind === "engineer"
-      ? assigned.some((e) => e.engineer.slug === selectedTarget.slug)
-      : guilds.some((g) => g.slug === selectedTarget.slug))
+    (selectedTarget.kind === "worker"
+      ? assigned.some((e) => e.worker.slug === selectedTarget.slug)
+      : teams.some((team) => team.slug === selectedTarget.slug))
       ? selectedTarget
       : assigned.length > 0
-        ? { kind: "engineer", slug: assigned[0].engineer.slug }
+        ? { kind: "worker", slug: assigned[0].worker.slug }
         : null;
 
   function openProjectSettings() {
     openScreen({
-      screenId: "engineering-team",
+      screenId: "factory",
       params: projectPath
         ? { tab: "projects", projectPath, requestId: String(Date.now()) }
         : { tab: "projects" },
@@ -77,23 +77,23 @@ export function TeamWorkspacePanel({
 
   function handleDispatchMessage(cleanMessage: string): Promise<boolean> {
     if (!effectiveTarget) return Promise.resolve(false);
-    return effectiveTarget.kind === "guild"
-      ? actions.handleSendGuildMessage(effectiveTarget.slug, cleanMessage, {
+    return effectiveTarget.kind === "team"
+      ? actions.handleSendTeamMessage(effectiveTarget.slug, cleanMessage, {
           warnOnEmpty: true,
           showWarningsWithDeliveries: true,
         })
-      : actions.handleMessageEngineer(effectiveTarget.slug, cleanMessage);
+      : actions.handleMessageWorker(effectiveTarget.slug, cleanMessage);
   }
 
-  const isSelectedGuild = effectiveTarget?.kind === "guild";
+  const isSelectedTeam = effectiveTarget?.kind === "team";
   const targets = [
     ...assigned.map((e) => ({
-      target: { kind: "engineer" as const, slug: e.engineer.slug },
-      label: `@${e.engineer.slug}`,
+      target: { kind: "worker" as const, slug: e.worker.slug },
+      label: `@${e.worker.slug}`,
     })),
-    ...guilds.map((g) => ({
-      target: { kind: "guild" as const, slug: g.slug },
-      label: `@${g.slug} (${g.activeCount})`,
+    ...teams.map((team) => ({
+      target: { kind: "team" as const, slug: team.slug },
+      label: `@${team.slug} (${team.activeCount})`,
     })),
   ];
 
@@ -109,31 +109,31 @@ export function TeamWorkspacePanel({
         <View style={[styles.headerRow, layout.compact ? styles.columnStretch : styles.rowCenter]}>
           <View style={styles.headerTitleCol}>
             <View style={styles.inlineRow}>
-              <Icon name="Users" size={18} color={theme.colors.accent} />
+              <Icon name="Factory" size={18} color={theme.colors.accent} />
               <Text style={[styles.headerTitle, { color: theme.colors.foreground }]}>
-                {t("nav.engineeringTeam")}
+                {t("nav.factory")}
               </Text>
             </View>
             <Text style={[styles.mutedText, { color: theme.colors.foregroundMuted }]}>
               {projectName ? `${projectName} · ` : ""}
-              {t("common.engineerCount", { count: assigned.length })} ·{" "}
+              {t("common.workerCount", { count: assigned.length })} ·{" "}
               {t("common.activeCount", { count: countActiveInstances(assigned) })}
             </Text>
           </View>
 
           <View style={styles.inlineRow}>
-            <TeamIconButton
+            <FactoryIconButton
               icon="RefreshCw"
               theme={theme}
-              accessibilityLabel={t("workspacePanel.refreshTeam")}
-              onPress={() => void teamQuery.refetch()}
+              accessibilityLabel={t("workspacePanel.refreshWorkforce")}
+              onPress={() => void workforceQuery.refetch()}
             />
-            <TeamButton
+            <FactoryButton
               theme={theme}
               variant="surface"
               size="sm"
               icon="Settings"
-              label={t("workspacePanel.configureProjectTeam")}
+              label={t("workspacePanel.configureProjectWorkforce")}
               onPress={openProjectSettings}
               style={layout.compact ? styles.flexOne : undefined}
             />
@@ -141,7 +141,7 @@ export function TeamWorkspacePanel({
         </View>
 
         {parseError ? (
-          <TeamErrorBanner
+          <FactoryErrorBanner
             theme={theme}
             title={t("common.malformedConfig")}
             message={parseError}
@@ -149,15 +149,15 @@ export function TeamWorkspacePanel({
           />
         ) : null}
 
-        {teamQuery.isLoading ? (
-          <TeamLoadingBox theme={theme} label={t("common.loadingWorkspaceTeam")} />
+        {workforceQuery.isLoading ? (
+          <FactoryLoadingBox theme={theme} label={t("common.loadingWorkspaceWorkforce")} />
         ) : assigned.length === 0 ? (
-          <TeamEmptyCard
+          <FactoryEmptyCard
             theme={theme}
-            icon="Users"
+            icon="Factory"
             title={t("workspacePanel.emptyTitle")}
             hint={t("workspacePanel.emptyHint")}
-            actionLabel={t("workspacePanel.configureProjectTeam")}
+            actionLabel={t("workspacePanel.configureProjectWorkforce")}
             actionIcon="Settings"
             actionVariant="primary"
             onAction={openProjectSettings}
@@ -190,7 +190,7 @@ export function TeamWorkspacePanel({
                       <PillBadge
                         theme={theme}
                         label={label}
-                        icon={target.kind === "guild" ? "Tag" : undefined}
+                        icon={target.kind === "team" ? "Tag" : undefined}
                         iconColor={
                           selected ? theme.colors.accentForeground : theme.colors.foregroundMuted
                         }
@@ -220,14 +220,14 @@ export function TeamWorkspacePanel({
                 emptySubmitLabel={
                   effectiveTarget
                     ? t(
-                        isSelectedGuild
+                        isSelectedTeam
                           ? "workspacePanel.notifyTarget"
                           : "workspacePanel.startTarget",
                         { slug: effectiveTarget.slug },
                       )
                     : t("workspacePanel.selectTarget")
                 }
-                requireMessage={isSelectedGuild}
+                requireMessage={isSelectedTeam}
                 disabled={!effectiveTarget}
                 busy={actions.isBusy}
                 compact={layout.compact}
@@ -240,21 +240,21 @@ export function TeamWorkspacePanel({
 
             <View style={styles.rosterSection}>
               <Text style={[styles.sectionTitle, { color: theme.colors.foregroundMuted }]}>
-                {t("workspacePanel.assignedEngineers")}
+                {t("workspacePanel.assignedWorkers")}
               </Text>
 
               {assigned.map((entry) => {
                 const activeCount = entry.activeInstances.length;
-                const isPending = actions.pendingSlug === entry.engineer.slug;
-                const modelSummary = resolveEngineerModelSummary(
-                  entry.engineer,
+                const isPending = actions.pendingSlug === entry.worker.slug;
+                const modelSummary = resolveWorkerModelSummary(
+                  entry.worker,
                   profilesQuery.data,
                   t,
                 );
 
                 return (
                   <View
-                    key={entry.engineer.slug}
+                    key={entry.worker.slug}
                     style={[
                       styles.card,
                       { backgroundColor: theme.colors.surface1, borderColor: theme.colors.border },
@@ -270,13 +270,13 @@ export function TeamWorkspacePanel({
                         <View style={styles.inlineRow}>
                           <StatusDot
                             theme={theme}
-                            tone={getEngineerStatusTone(entry.activeInstances)}
+                            tone={getWorkerStatusTone(entry.activeInstances)}
                           />
-                          <Text style={[styles.engineerName, { color: theme.colors.foreground }]}>
-                            {entry.engineer.name}
+                          <Text style={[styles.workerName, { color: theme.colors.foreground }]}>
+                            {entry.worker.name}
                           </Text>
-                          <Text style={[styles.engineerSlug, { color: theme.colors.accent }]}>
-                            @{entry.engineer.slug}
+                          <Text style={[styles.workerSlug, { color: theme.colors.accent }]}>
+                            @{entry.worker.slug}
                           </Text>
                         </View>
 
@@ -300,7 +300,7 @@ export function TeamWorkspacePanel({
                       <View style={styles.compactRow}>
                         {activeCount > 0 ? (
                           <>
-                            <TeamButton
+                            <FactoryButton
                               theme={theme}
                               variant="primary"
                               size="sm"
@@ -310,7 +310,7 @@ export function TeamWorkspacePanel({
                                 actions.focusAgentTab(entry.activeInstances[0].agentId)
                               }
                             />
-                            <TeamButton
+                            <FactoryButton
                               theme={theme}
                               variant="secondary"
                               size="sm"
@@ -318,12 +318,12 @@ export function TeamWorkspacePanel({
                               label={t("workspacePanel.startAnother")}
                               loading={isPending}
                               onPress={() =>
-                                void actions.handleStartEngineer(entry.engineer.slug, true)
+                                void actions.handleStartWorker(entry.worker.slug, true)
                               }
                             />
                           </>
                         ) : (
-                          <TeamButton
+                          <FactoryButton
                             theme={theme}
                             variant="primary"
                             size="sm"
@@ -331,27 +331,27 @@ export function TeamWorkspacePanel({
                             label={t("common.start")}
                             loading={isPending}
                             onPress={() =>
-                              void actions.handleStartEngineer(entry.engineer.slug, false)
+                              void actions.handleStartWorker(entry.worker.slug, false)
                             }
                           />
                         )}
                       </View>
                     </View>
 
-                    {entry.engineer.guilds.length > 0 ? (
+                    {entry.worker.teams.length > 0 ? (
                       <View style={styles.wrapRow}>
-                        {entry.engineer.guilds.map((guild) => (
-                          <GuildTagBadge key={guild} theme={theme} label={guild} />
+                        {entry.worker.teams.map((team) => (
+                          <TeamTagBadge key={team} theme={theme} label={team} />
                         ))}
                       </View>
                     ) : null}
 
-                    {entry.engineer.goal ? (
+                    {entry.worker.goal ? (
                       <Text
                         numberOfLines={2}
                         style={[styles.goalText, { color: theme.colors.foregroundMuted }]}
                       >
-                        {entry.engineer.goal}
+                        {entry.worker.goal}
                       </Text>
                     ) : null}
 
@@ -360,7 +360,7 @@ export function TeamWorkspacePanel({
                         instances={entry.activeInstances}
                         theme={theme}
                         t={t}
-                        engineerName={entry.engineer.name}
+                        workerName={entry.worker.name}
                         layout="pills"
                         showHeader
                         onFocus={actions.focusAgentTab}
@@ -396,7 +396,7 @@ const styles = StyleSheet.create({
   sectionTitle: { fontSize: 12, fontWeight: "600" },
   rosterSection: { gap: 10 },
   identityCol: { flex: 1, gap: 3 },
-  engineerName: { fontSize: 14, fontWeight: "600" },
-  engineerSlug: { fontSize: 12, fontWeight: "500" },
+  workerName: { fontSize: 14, fontWeight: "600" },
+  workerSlug: { fontSize: 12, fontWeight: "500" },
   goalText: { fontSize: 12, lineHeight: 17 },
 });

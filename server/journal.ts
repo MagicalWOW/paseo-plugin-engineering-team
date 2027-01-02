@@ -39,7 +39,7 @@ import {
   writeSafeTextFileAtomic,
   type ResolvedKnowledgeTarget,
 } from "./knowledge";
-import { emitTeamChange } from "./storage";
+import { emitFactoryChange } from "./storage";
 
 type PaseoApi = PluginHandlerContext["paseo"];
 
@@ -145,14 +145,14 @@ function assertWritableResolvedTarget(resolved: ResolvedKnowledgeTarget): void {
   if (resolved.parseError) {
     throw knowledgeError(
       "UNAVAILABLE",
-      `Project team configuration is malformed: ${resolved.parseError}`,
+      `Project workforce configuration is malformed: ${resolved.parseError}`,
     );
   }
   if (!resolved.assigned) {
     const detail =
       resolved.target.scope === "project"
-        ? `Engineer "@${resolved.target.engineerSlug}" is not assigned to this project.`
-        : `Engineer "@${resolved.target.engineerSlug}" does not exist.`;
+        ? `Worker "@${resolved.target.workerSlug}" is not assigned to this project.`
+        : `Worker "@${resolved.target.workerSlug}" does not exist.`;
     throw knowledgeError("UNASSIGNED", detail);
   }
 }
@@ -193,7 +193,7 @@ export function dropTargetBaseline(targetKey: string): void {
   turnObservations.delete(targetKey);
 }
 
-export function dropTargetBaselinesForEngineer(slug: string): void {
+export function dropTargetBaselinesForWorker(slug: string): void {
   const normalized = slug.trim().toLowerCase();
   if (!normalized) return;
   const globalKey = `global:${normalized}`;
@@ -281,7 +281,7 @@ async function snapshotObservedMemoryFiles(
       "dir",
     );
   } catch (error) {
-    console.error(`[paseo-engineers] Failed to inspect memory dir for "${resolved.targetKey}":`, error);
+    console.error(`[factory] Failed to inspect memory dir for "${resolved.targetKey}":`, error);
     return previousBaseline ? new Map(previousBaseline) : snapshot;
   }
 
@@ -297,14 +297,14 @@ async function snapshotObservedMemoryFiles(
           const text = await readVerifiedLeafTextFile(baseWalk.fullPath, filename, MAX_MEMORY_FILE_BYTES);
           return text !== null ? { key: kind, entry: { file, text, revision: sha256Text(text) } } : null;
         } catch (error) {
-          console.error(`[paseo-engineers] Failed to snapshot ${kind} for "${resolved.targetKey}":`, error);
+          console.error(`[factory] Failed to snapshot ${kind} for "${resolved.targetKey}":`, error);
           const prev = previousBaseline?.get(kind);
           return prev ? { key: kind, entry: prev } : null;
         }
       }),
     ),
     listTopicIdsInScope(resolved.rootDir, resolved.target).catch((error) => {
-      console.error(`[paseo-engineers] Failed to list topics for "${resolved.targetKey}":`, error);
+      console.error(`[factory] Failed to list topics for "${resolved.targetKey}":`, error);
       return null;
     }),
   ]);
@@ -332,7 +332,7 @@ async function snapshotObservedMemoryFiles(
           const text = await readVerifiedLeafTextFile(topicsDir, `${id}.md`, MAX_MEMORY_FILE_BYTES);
           return text !== null ? { key, entry: { file, text, revision: sha256Text(text) } } : null;
         } catch (error) {
-          console.error(`[paseo-engineers] Failed to snapshot topic "${id}" for "${resolved.targetKey}":`, error);
+          console.error(`[factory] Failed to snapshot topic "${id}" for "${resolved.targetKey}":`, error);
           const prev = previousBaseline?.get(key);
           return prev ? { key, entry: prev } : null;
         }
@@ -635,7 +635,7 @@ async function recoverSinglePendingFileLocked(fullPath: string): Promise<void> {
 
     if (divergent) {
       console.error(
-        `[paseo-engineers] Dropping stale pending journal batch "${pending.batchId}" for "${pending.targetKey}" due to divergent disk content.`,
+        `[factory] Dropping stale pending journal batch "${pending.batchId}" for "${pending.targetKey}" due to divergent disk content.`,
       );
       await fs.unlink(fullPath).catch(() => {});
       return;
@@ -673,7 +673,7 @@ async function recoverSinglePendingFileLocked(fullPath: string): Promise<void> {
     await fs.unlink(fullPath).catch(() => {});
   } catch (error) {
     console.error(
-      `[paseo-engineers] Failed to recover pending journal batch "${pending.batchId}":`,
+      `[factory] Failed to recover pending journal batch "${pending.batchId}":`,
       error,
     );
   }
@@ -770,7 +770,7 @@ export async function commitKnowledgeBatchLocked(input: {
     await fs.unlink(pendingPath).catch(() => {});
   }
 
-  emitTeamChange("knowledge");
+  emitFactoryChange("knowledge");
   return { journalId: entryId };
 }
 
@@ -782,7 +782,7 @@ async function runRecoverAllPendingJournalBatches(): Promise<void> {
     files = await fs.readdir(pendingDir);
   } catch (error) {
     if (!isEnoent(error)) {
-      console.error(`[paseo-engineers] Failed to read pending journal directory:`, error);
+      console.error(`[factory] Failed to read pending journal directory:`, error);
     }
     return;
   }
@@ -996,7 +996,7 @@ export async function listJournalEntries(
         return await readStoredJournalEntry(resolved.targetKey, filename.slice(0, -5));
       } catch (error) {
         console.error(
-          `[paseo-engineers] Skipping corrupt journal entry "${filename}" for "${resolved.targetKey}":`,
+          `[factory] Skipping corrupt journal entry "${filename}" for "${resolved.targetKey}":`,
           error,
         );
         return null;

@@ -5,25 +5,25 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import {
-  EngineerConfigSchema,
-  ProjectTeamConfigSchema,
-  normalizeGuilds,
+  ProjectWorkforceConfigSchema,
+  WorkerConfigSchema,
+  normalizeTeams,
   slugify,
-  type EngineerConfig,
-  type ProjectTeamConfig,
-  type ProjectTeamResult,
+  type ProjectWorkforceConfig,
+  type ProjectWorkforceResult,
+  type WorkerConfig,
 } from "../shared/types";
+import { parseWorkerMarkdown, serializeWorkerMarkdown } from "./markdown";
+import { assertSafeProjectWorkforceLocation, isEnoent } from "./project-binding";
 import {
-  ENGINEER_SLUG_REGEX,
-  normalizeProjectTeamConfig,
-  parseProjectTeam,
-  serializeProjectTeam,
-} from "./engineer-format.mjs";
-import { parseEngineerMarkdown, serializeEngineerMarkdown } from "./markdown";
-import { assertSafeProjectTeamLocation, isEnoent } from "./project-binding";
+  WORKER_SLUG_REGEX,
+  normalizeProjectWorkforceConfig,
+  parseProjectWorkforce,
+  serializeProjectWorkforce,
+} from "./worker-format.mjs";
 
-export type TeamChangeReason =
-  | "engineers"
+export type FactoryChangeReason =
+  | "workers"
   | "project"
   | "sync"
   | "agent_lifecycle"
@@ -31,28 +31,28 @@ export type TeamChangeReason =
   | "dream"
   | "settings";
 
-export interface TeamChangeEvent {
-  reason: TeamChangeReason;
+export interface FactoryChangeEvent {
+  reason: FactoryChangeReason;
   timestamp: number;
   workspaceId?: string;
 }
 
-const teamEvents = new EventEmitter();
-teamEvents.setMaxListeners(100);
+const factoryEvents = new EventEmitter();
+factoryEvents.setMaxListeners(100);
 
-export function emitTeamChange(reason: TeamChangeReason, workspaceId?: string): void {
-  teamEvents.emit("change", {
+export function emitFactoryChange(reason: FactoryChangeReason, workspaceId?: string): void {
+  factoryEvents.emit("change", {
     reason,
     timestamp: Date.now(),
     ...(workspaceId ? { workspaceId } : {}),
-  } satisfies TeamChangeEvent);
+  } satisfies FactoryChangeEvent);
 }
 
-// In-memory cache of parsed global engineers, keyed by engineers directory path.
-let engineersCache: { dir: string; engineers: EngineerConfig[] } | null = null;
-let engineersLoadInFlight: { dir: string; promise: Promise<EngineerConfig[]> } | null = null;
+// In-memory cache of parsed global workers, keyed by workers directory path.
+let workersCache: { dir: string; workers: WorkerConfig[] } | null = null;
+let workersLoadInFlight: { dir: string; promise: Promise<WorkerConfig[]> } | null = null;
 
-// Track watcher health per engineers directory so fs.watch failures (e.g. EMFILE) or runtime
+// Track watcher health per workers directory so fs.watch failures (e.g. EMFILE) or runtime
 // watcher errors bypass the in-memory cache instead of serving a permanently stale roster.
 const activeWatchersByDir = new Map<string, Set<fsSync.FSWatcher>>();
 const degradedWatchCountByDir = new Map<string, number>();
@@ -63,11 +63,11 @@ function isWatchDegraded(dir: string): boolean {
   return (degradedWatchCountByDir.get(dir) ?? 0) > 0;
 }
 
-export function isEngineersDirWatchDegraded(dir = getEngineersDir()): boolean {
+export function isWorkersDirWatchDegraded(dir = getWorkersDir()): boolean {
   return isWatchDegraded(path.resolve(dir));
 }
 
-// Track recent self-originated writes/deletes per directory so fs.watch does not emit duplicate teamChanged events.
+// Track recent self-originated writes/deletes per directory so fs.watch does not emit duplicate factoryChanged events.
 const SELF_WRITE_SUPPRESS_MS = 500;
 const selfWriteStateByDir = new Map<
   string,
@@ -112,27 +112,27 @@ function isSuppressedSelfWrite(dir: string, filename: string | Buffer | null): b
   return now - state.lastAt < SELF_WRITE_SUPPRESS_MS;
 }
 
-export function invalidateEngineersCache(dir?: string): void {
-  if (!dir || engineersCache?.dir === dir) engineersCache = null;
-  if (!dir || engineersLoadInFlight?.dir === dir) engineersLoadInFlight = null;
+export function invalidateWorkersCache(dir?: string): void {
+  if (!dir || workersCache?.dir === dir) workersCache = null;
+  if (!dir || workersLoadInFlight?.dir === dir) workersLoadInFlight = null;
 }
 
-function cloneEngineer(engineer: EngineerConfig): EngineerConfig {
+function cloneWorker(worker: WorkerConfig): WorkerConfig {
   return {
-    ...engineer,
-    guilds: [...engineer.guilds],
-    providerOptions: { ...engineer.providerOptions },
+    ...worker,
+    teams: [...worker.teams],
+    providerOptions: { ...worker.providerOptions },
   };
 }
 
-async function assertRegularEngineerFileIfExists(filePath: string): Promise<boolean> {
+async function assertRegularWorkerFileIfExists(filePath: string): Promise<boolean> {
   try {
     const stat = await fs.lstat(filePath);
     if (stat.isSymbolicLink()) {
-      throw new Error(`Refusing to access symlinked engineer file "${filePath}".`);
+      throw new Error(`Refusing to access symlinked worker file "${filePath}".`);
     }
     if (!stat.isFile()) {
-      throw new Error(`Refusing to access non-regular engineer file "${filePath}".`);
+      throw new Error(`Refusing to access non-regular worker file "${filePath}".`);
     }
     return true;
   } catch (error) {
@@ -172,31 +172,31 @@ export async function writeTextFileAtomic(
   }
 }
 
-async function writeEngineerFileAtomic(filePath: string, content: string): Promise<void> {
-  await assertRegularEngineerFileIfExists(filePath);
+async function writeWorkerFileAtomic(filePath: string, content: string): Promise<void> {
+  await assertRegularWorkerFileIfExists(filePath);
   await writeTextFileAtomic(filePath, content, {
     verifyBeforeRename: async () => {
-      await assertRegularEngineerFileIfExists(filePath);
+      await assertRegularWorkerFileIfExists(filePath);
     },
   });
 }
 
-export function getEngineersDir(): string {
-  const override = process.env.PASEO_ENGINEERS_DIR?.trim();
+export function getWorkersDir(): string {
+  const override = process.env.PASEO_FACTORY_DIR?.trim();
   if (override) return path.resolve(override);
   const paseoHome = process.env.PASEO_HOME?.trim() || path.join(os.homedir(), ".paseo");
-  return path.join(path.resolve(paseoHome), "paseo-engineers", "engineers");
+  return path.join(path.resolve(paseoHome), "factory", "workers");
 }
 
-export function getEngineerFilePath(slug: string): string {
+export function getWorkerFilePath(slug: string): string {
   const normalized = slug.trim().toLowerCase();
-  if (!ENGINEER_SLUG_REGEX.test(normalized)) {
-    throw new Error(`Invalid engineer slug "${slug}".`);
+  if (!WORKER_SLUG_REGEX.test(normalized)) {
+    throw new Error(`Invalid worker slug "${slug}".`);
   }
-  return path.join(getEngineersDir(), `${normalized}.md`);
+  return path.join(getWorkersDir(), `${normalized}.md`);
 }
 
-async function loadEngineersFromDisk(dir: string): Promise<EngineerConfig[]> {
+async function loadWorkersFromDisk(dir: string): Promise<WorkerConfig[]> {
   let entries: string[];
   try {
     entries = await fs.readdir(dir);
@@ -207,136 +207,142 @@ async function loadEngineersFromDisk(dir: string): Promise<EngineerConfig[]> {
 
   // Skip non-slug .md files (e.g. README.md, hidden files) so stray docs are ignored cleanly.
   const markdownFiles = entries
-    .filter((entry) => entry.endsWith(".md") && !entry.startsWith(".") && ENGINEER_SLUG_REGEX.test(entry.slice(0, -3)))
+    .filter(
+      (entry) =>
+        entry.endsWith(".md") &&
+        !entry.startsWith(".") &&
+        WORKER_SLUG_REGEX.test(entry.slice(0, -3)),
+    )
     .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 
   const results = await Promise.all(
-    markdownFiles.map(async (filename): Promise<EngineerConfig | null> => {
+    markdownFiles.map(async (filename): Promise<WorkerConfig | null> => {
       const filePath = path.join(dir, filename);
       try {
-        await assertRegularEngineerFileIfExists(filePath);
-        return parseEngineerMarkdown(await fs.readFile(filePath, "utf8"), filename.slice(0, -3));
+        await assertRegularWorkerFileIfExists(filePath);
+        return parseWorkerMarkdown(await fs.readFile(filePath, "utf8"), filename.slice(0, -3));
       } catch (error) {
-        console.error(`[paseo-engineers] Failed to parse engineer file "${filePath}":`, error);
+        console.error(`[factory] Failed to parse worker file "${filePath}":`, error);
         return null;
       }
     }),
   );
 
-  return results.filter((item): item is EngineerConfig => item !== null);
+  return results.filter((item): item is WorkerConfig => item !== null);
 }
 
-export async function listEngineers(): Promise<EngineerConfig[]> {
-  const dir = getEngineersDir();
-  if (!isWatchDegraded(dir) && engineersCache?.dir === dir) {
-    return engineersCache.engineers.map(cloneEngineer);
+export async function listWorkers(): Promise<WorkerConfig[]> {
+  const dir = getWorkersDir();
+  if (!isWatchDegraded(dir) && workersCache?.dir === dir) {
+    return workersCache.workers.map(cloneWorker);
   }
 
-  if (engineersLoadInFlight?.dir === dir) {
-    return (await engineersLoadInFlight.promise).map(cloneEngineer);
+  if (workersLoadInFlight?.dir === dir) {
+    return (await workersLoadInFlight.promise).map(cloneWorker);
   }
 
-  const loadPromise = loadEngineersFromDisk(dir);
-  engineersLoadInFlight = { dir, promise: loadPromise };
+  const loadPromise = loadWorkersFromDisk(dir);
+  workersLoadInFlight = { dir, promise: loadPromise };
   try {
     const loaded = await loadPromise;
-    if (!isWatchDegraded(dir) && engineersLoadInFlight?.promise === loadPromise) {
-      engineersCache = { dir, engineers: loaded };
+    if (!isWatchDegraded(dir) && workersLoadInFlight?.promise === loadPromise) {
+      workersCache = { dir, workers: loaded };
     }
-    return loaded.map(cloneEngineer);
+    return loaded.map(cloneWorker);
   } finally {
-    if (engineersLoadInFlight?.promise === loadPromise) {
-      engineersLoadInFlight = null;
+    if (workersLoadInFlight?.promise === loadPromise) {
+      workersLoadInFlight = null;
     }
   }
 }
 
-export async function getEngineer(slug: string): Promise<EngineerConfig | null> {
+export async function getWorker(slug: string): Promise<WorkerConfig | null> {
   const normalized = slug.trim().toLowerCase();
-  if (!ENGINEER_SLUG_REGEX.test(normalized)) return null;
+  if (!WORKER_SLUG_REGEX.test(normalized)) return null;
 
-  const dir = getEngineersDir();
-  if (!isWatchDegraded(dir) && engineersCache?.dir === dir) {
-    const hit = engineersCache.engineers.find((item) => item.slug === normalized);
-    return hit ? cloneEngineer(hit) : null;
+  const dir = getWorkersDir();
+  if (!isWatchDegraded(dir) && workersCache?.dir === dir) {
+    const hit = workersCache.workers.find((item) => item.slug === normalized);
+    return hit ? cloneWorker(hit) : null;
   }
 
-  const filePath = getEngineerFilePath(normalized);
+  const filePath = getWorkerFilePath(normalized);
   try {
-    if (!(await assertRegularEngineerFileIfExists(filePath))) return null;
-    return parseEngineerMarkdown(await fs.readFile(filePath, "utf8"), normalized);
+    if (!(await assertRegularWorkerFileIfExists(filePath))) return null;
+    return parseWorkerMarkdown(await fs.readFile(filePath, "utf8"), normalized);
   } catch (error) {
     if (isEnoent(error)) return null;
     throw error;
   }
 }
 
-export async function saveEngineer(
-  engineer: EngineerConfig,
+export async function saveWorker(
+  worker: WorkerConfig,
   previousSlug?: string,
-): Promise<{ engineer: EngineerConfig; filePath: string }> {
-  const validated = EngineerConfigSchema.parse({
-    ...engineer,
-    slug: slugify(engineer.slug),
-    name: engineer.name.trim(),
-    guilds: normalizeGuilds(engineer.guilds),
+): Promise<{ worker: WorkerConfig; filePath: string }> {
+  const validated = WorkerConfigSchema.parse({
+    ...worker,
+    slug: slugify(worker.slug),
+    name: worker.name.trim(),
+    teams: normalizeTeams(worker.teams),
   });
 
-  const dir = getEngineersDir();
+  const dir = getWorkersDir();
   await fs.mkdir(dir, { recursive: true });
 
-  const targetPath = getEngineerFilePath(validated.slug);
+  const targetPath = getWorkerFilePath(validated.slug);
   const normalizedPrev = previousSlug?.trim().toLowerCase();
   const isRename = Boolean(normalizedPrev && normalizedPrev !== validated.slug);
 
   if (isRename) {
     try {
       await fs.access(targetPath);
-      throw new Error(`An Engineer with slug "${validated.slug}" already exists.`);
+      throw new Error(`A Worker with slug "${validated.slug}" already exists.`);
     } catch (error) {
       if (!isEnoent(error)) throw error;
     }
   }
 
   const affectedFiles = [`${validated.slug}.md`];
-  const validPrev = isRename && normalizedPrev && ENGINEER_SLUG_REGEX.test(normalizedPrev) ? normalizedPrev : null;
+  const validPrev =
+    isRename && normalizedPrev && WORKER_SLUG_REGEX.test(normalizedPrev) ? normalizedPrev : null;
   if (validPrev) affectedFiles.push(`${validPrev}.md`);
 
   markSelfWrite(dir, affectedFiles);
-  await writeEngineerFileAtomic(targetPath, serializeEngineerMarkdown(validated));
+  await writeWorkerFileAtomic(targetPath, serializeWorkerMarkdown(validated));
 
   if (validPrev) {
-    const oldPath = getEngineerFilePath(validPrev);
+    const oldPath = getWorkerFilePath(validPrev);
     await fs.unlink(oldPath).catch((error) => {
       if (!isEnoent(error)) {
-        console.error(`[paseo-engineers] Failed to remove renamed engineer file "${oldPath}":`, error);
+        console.error(`[factory] Failed to remove renamed worker file "${oldPath}":`, error);
       }
     });
   }
 
   markSelfWrite(dir, affectedFiles);
-  invalidateEngineersCache(dir);
-  emitTeamChange("engineers");
-  return { engineer: validated, filePath: targetPath };
+  invalidateWorkersCache(dir);
+  emitFactoryChange("workers");
+  return { worker: validated, filePath: targetPath };
 }
 
-export async function deleteEngineer(slug: string): Promise<{ deleted: boolean; slug: string }> {
+export async function deleteWorker(slug: string): Promise<{ deleted: boolean; slug: string }> {
   const normalized = slug.trim().toLowerCase();
-  if (!ENGINEER_SLUG_REGEX.test(normalized)) {
+  if (!WORKER_SLUG_REGEX.test(normalized)) {
     return { deleted: false, slug: normalized };
   }
-  const dir = getEngineersDir();
-  const filePath = getEngineerFilePath(normalized);
+  const dir = getWorkersDir();
+  const filePath = getWorkerFilePath(normalized);
   const filename = `${normalized}.md`;
   markSelfWrite(dir, [filename]);
   try {
-    if (!(await assertRegularEngineerFileIfExists(filePath))) {
+    if (!(await assertRegularWorkerFileIfExists(filePath))) {
       return { deleted: false, slug: normalized };
     }
     await fs.unlink(filePath);
     markSelfWrite(dir, [filename]);
-    invalidateEngineersCache(dir);
-    emitTeamChange("engineers");
+    invalidateWorkersCache(dir);
+    emitFactoryChange("workers");
     return { deleted: true, slug: normalized };
   } catch (error) {
     if (isEnoent(error)) return { deleted: false, slug: normalized };
@@ -344,10 +350,10 @@ export async function deleteEngineer(slug: string): Promise<{ deleted: boolean; 
   }
 }
 
-async function tryReadProjectTeamFile(
+async function tryReadProjectWorkforceFile(
   filePath: string,
   options?: { throwOnIoError?: boolean },
-): Promise<ProjectTeamResult | null> {
+): Promise<ProjectWorkforceResult | null> {
   let raw: string;
   try {
     raw = await fs.readFile(filePath, "utf8");
@@ -355,82 +361,93 @@ async function tryReadProjectTeamFile(
     if (isEnoent(error)) return null;
     if (options?.throwOnIoError) throw error;
     const message = error instanceof Error ? error.message : String(error);
-    console.error(`[paseo-engineers] Failed to read project team config "${filePath}":`, error);
-    return { config: ProjectTeamConfigSchema.parse({}), configPath: filePath, exists: true, parseError: message };
+    console.error(`[factory] Failed to read project workforce config "${filePath}":`, error);
+    return {
+      config: ProjectWorkforceConfigSchema.parse({}),
+      configPath: filePath,
+      exists: true,
+      parseError: message,
+    };
   }
 
   try {
-    const config = ProjectTeamConfigSchema.parse(parseProjectTeam(raw));
+    const config = ProjectWorkforceConfigSchema.parse(parseProjectWorkforce(raw));
     return { config, configPath: filePath, exists: true };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    console.error(`[paseo-engineers] Failed to parse project team config "${filePath}":`, error);
-    return { config: ProjectTeamConfigSchema.parse({}), configPath: filePath, exists: true, parseError: message };
+    console.error(`[factory] Failed to parse project workforce config "${filePath}":`, error);
+    return {
+      config: ProjectWorkforceConfigSchema.parse({}),
+      configPath: filePath,
+      exists: true,
+      parseError: message,
+    };
   }
 }
 
-export async function readProjectTeam(
+export async function readProjectWorkforce(
   projectPath: string,
   fallbackProjectRootPath?: string | null,
   options?: { throwOnIoError?: boolean },
-): Promise<ProjectTeamResult> {
-  const { configPath: primaryPath } = await assertSafeProjectTeamLocation(projectPath);
-  const primaryResult = await tryReadProjectTeamFile(primaryPath, options);
+): Promise<ProjectWorkforceResult> {
+  const { configPath: primaryPath } = await assertSafeProjectWorkforceLocation(projectPath);
+  const primaryResult = await tryReadProjectWorkforceFile(primaryPath, options);
   if (primaryResult) return primaryResult;
 
   if (
     fallbackProjectRootPath &&
     path.resolve(fallbackProjectRootPath) !== path.resolve(projectPath)
   ) {
-    const { configPath: fallbackPath } = await assertSafeProjectTeamLocation(fallbackProjectRootPath);
-    const fallbackResult = await tryReadProjectTeamFile(fallbackPath, options);
+    const { configPath: fallbackPath } =
+      await assertSafeProjectWorkforceLocation(fallbackProjectRootPath);
+    const fallbackResult = await tryReadProjectWorkforceFile(fallbackPath, options);
     if (fallbackResult) return fallbackResult;
   }
 
   return {
-    config: ProjectTeamConfigSchema.parse({}),
+    config: ProjectWorkforceConfigSchema.parse({}),
     configPath: primaryPath,
     exists: false,
   };
 }
 
-export async function writeProjectTeam(
+export async function writeProjectWorkforce(
   projectPath: string,
-  config: ProjectTeamConfig,
+  config: ProjectWorkforceConfig,
   options?: { force?: boolean },
-): Promise<{ config: ProjectTeamConfig; configPath: string }> {
-  const { configPath } = await assertSafeProjectTeamLocation(projectPath);
+): Promise<{ config: ProjectWorkforceConfig; configPath: string }> {
+  const { configPath } = await assertSafeProjectWorkforceLocation(projectPath);
 
   if (!options?.force) {
     try {
-      parseProjectTeam(await fs.readFile(configPath, "utf8"));
+      parseProjectWorkforce(await fs.readFile(configPath, "utf8"));
     } catch (error) {
       if (!isEnoent(error)) {
         const reason = error instanceof Error ? error.message : String(error);
         throw new Error(
-          `Refusing to overwrite malformed or unreadable project team file "${configPath}": ${reason}. Fix the file or pass force: true to recover.`,
+          `Refusing to overwrite malformed or unreadable project workforce file "${configPath}": ${reason}. Fix the file or pass force: true to recover.`,
         );
       }
     }
   }
 
-  const validated = ProjectTeamConfigSchema.parse(normalizeProjectTeamConfig(config));
-  await writeEngineerFileAtomic(configPath, serializeProjectTeam(validated));
-  emitTeamChange("project");
+  const validated = ProjectWorkforceConfigSchema.parse(normalizeProjectWorkforceConfig(config));
+  await writeWorkerFileAtomic(configPath, serializeProjectWorkforce(validated));
+  emitFactoryChange("project");
   return { config: validated, configPath };
 }
 
-export function onTeamChange(listener: (event: TeamChangeEvent) => void): () => void {
-  teamEvents.on("change", listener);
+export function onFactoryChange(listener: (event: FactoryChangeEvent) => void): () => void {
+  factoryEvents.on("change", listener);
   return () => {
-    teamEvents.off("change", listener);
+    factoryEvents.off("change", listener);
   };
 }
 
-export function startWatchingEngineersDir(options?: {
+export function startWatchingWorkersDir(options?: {
   watch?: typeof fsSync.watch;
 }): () => void {
-  const dir = getEngineersDir();
+  const dir = getWorkersDir();
   const watchImpl = options?.watch ?? fsSync.watch;
   let watcher: fsSync.FSWatcher | null = null;
   let debounceTimer: ReturnType<typeof setTimeout> | null = null;
@@ -448,7 +465,7 @@ export function startWatchingEngineersDir(options?: {
     if (stopped || markedDegraded) return;
     markedDegraded = true;
     degradedWatchCountByDir.set(dir, (degradedWatchCountByDir.get(dir) ?? 0) + 1);
-    invalidateEngineersCache(dir);
+    invalidateWorkersCache(dir);
   };
 
   try {
@@ -457,11 +474,11 @@ export function startWatchingEngineersDir(options?: {
       const normalizedFilename = normalizeWatchedFilename(filename);
       if (normalizedFilename?.startsWith(".") && normalizedFilename.includes(".tmp-")) return;
       if (isSuppressedSelfWrite(dir, normalizedFilename)) return;
-      invalidateEngineersCache(dir);
+      invalidateWorkersCache(dir);
       if (debounceTimer) clearTimeout(debounceTimer);
       debounceTimer = setTimeout(() => {
         debounceTimer = null;
-        emitTeamChange("engineers");
+        emitFactoryChange("workers");
       }, 150);
     });
 
@@ -474,7 +491,7 @@ export function startWatchingEngineersDir(options?: {
 
     const attachedWatcher = watcher;
     watcher.on("error", (error) => {
-      console.error(`[paseo-engineers] Engineers directory watcher error for "${dir}":`, error);
+      console.error(`[factory] Workers directory watcher error for "${dir}":`, error);
       unregisterActiveWatcher(attachedWatcher);
       if (watcher === attachedWatcher) watcher = null;
       try {
@@ -485,7 +502,7 @@ export function startWatchingEngineersDir(options?: {
       markDegraded();
     });
   } catch (error) {
-    console.error(`[paseo-engineers] Could not watch engineers directory "${dir}":`, error);
+    console.error(`[factory] Could not watch workers directory "${dir}":`, error);
     markDegraded();
   }
 

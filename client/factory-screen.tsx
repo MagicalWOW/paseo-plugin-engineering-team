@@ -11,61 +11,61 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import {
-  buildDuplicateEngineer,
-  type EngineerConfig,
+  buildDuplicateWorker,
   isGlobalMemoryEnabled,
   type KnowledgeTarget,
-  normalizeGuilds,
+  normalizeTeams,
   slugify,
+  type WorkerConfig,
 } from "../shared/types";
 import { DreamSettingsCard } from "./dream-settings";
-import { EngineerEditorModal } from "./engineer-editor";
+import { shouldUseWideFactoryDialog } from "./factory-dialog";
+import {
+  FactoryButton,
+  FactoryEmptyCard,
+  FactoryErrorBanner,
+  FactoryIconButton,
+  FactoryLoadingBox,
+  PillBadge,
+  SearchToolbar,
+  SegmentedTabs,
+  TeamTagBadge,
+} from "./factory-ui";
 import {
   getErrorMessage,
-  resolveEngineerModelSummary,
+  resolveWorkerModelSummary,
   useAgentProfiles,
-  useDeleteEngineer,
-  useEngineersList,
+  useDeleteWorker,
   useProjectsList,
+  useWorkersQuery,
 } from "./host-data";
-import { useTeamTranslation } from "./i18n";
+import { useFactoryTranslation } from "./i18n";
 import { KnowledgeManagerDialog } from "./knowledge-manager";
 import {
   ProjectAssignmentEditor,
   ProjectAssignmentsList,
 } from "./project-assignments";
-import { shouldUseWideTeamDialog } from "./team-dialog";
-import {
-  GuildTagBadge,
-  PillBadge,
-  SearchToolbar,
-  SegmentedTabs,
-  TeamButton,
-  TeamEmptyCard,
-  TeamErrorBanner,
-  TeamIconButton,
-  TeamLoadingBox,
-} from "./team-ui";
+import { WorkerEditorModal } from "./worker-editor";
 
-type TeamScreenTab = "engineers" | "projects" | "knowledge";
+type FactoryScreenTab = "workers" | "projects" | "knowledge";
 
-const EMPTY_ENGINEERS: readonly EngineerConfig[] = [];
+const EMPTY_WORKERS: readonly WorkerConfig[] = [];
 
-function resolveTabParam(tab: string | undefined): TeamScreenTab | null {
-  if (tab === "projects" || tab === "engineers") return tab;
+function resolveTabParam(tab: string | undefined): FactoryScreenTab | null {
+  if (tab === "projects" || tab === "workers") return tab;
   if (tab === "knowledge" || tab === "memory" || tab === "dreaming") {
     return "knowledge";
   }
   return null;
 }
 
-export function TeamScreen({ theme, host, layout, params }: PluginScreenProps) {
-  const { t } = useTeamTranslation();
+export function FactoryScreen({ theme, host, layout, params }: PluginScreenProps) {
+  const { t } = useFactoryTranslation();
   const toast = useToast();
-  const deleteMutation = useDeleteEngineer();
+  const deleteMutation = useDeleteWorker();
 
-  const [activeTab, setActiveTab] = useState<TeamScreenTab>(
-    () => resolveTabParam(params.tab) ?? "engineers",
+  const [activeTab, setActiveTab] = useState<FactoryScreenTab>(
+    () => resolveTabParam(params.tab) ?? "workers",
   );
   const [selectedProjectPath, setSelectedProjectPath] = useState<string | null>(() => {
     const trimmed = params.projectPath?.trim() ?? "";
@@ -73,27 +73,27 @@ export function TeamScreen({ theme, host, layout, params }: PluginScreenProps) {
   });
   const projectNavigationBlocked = useRef(false);
   const [searchQuery, setSearchQuery] = useState("");
-  const [selectedGuild, setSelectedGuild] = useState<string | null>(null);
+  const [selectedTeam, setSelectedTeam] = useState<string | null>(null);
   const [editorOpen, setEditorOpen] = useState(false);
-  const [editingEngineer, setEditingEngineer] = useState<EngineerConfig | null>(null);
-  const [duplicateDraft, setDuplicateDraft] = useState<EngineerConfig | null>(null);
-  const [menuEngineerSlug, setMenuEngineerSlug] = useState<string | null>(null);
+  const [editingWorker, setEditingWorker] = useState<WorkerConfig | null>(null);
+  const [duplicateDraft, setDuplicateDraft] = useState<WorkerConfig | null>(null);
+  const [menuWorkerSlug, setMenuWorkerSlug] = useState<string | null>(null);
   const [deleteCandidateSlug, setDeleteCandidateSlug] = useState<string | null>(null);
-  const [knowledgeEngineerSlug, setKnowledgeEngineerSlug] = useState<string | null>(null);
+  const [knowledgeWorkerSlug, setKnowledgeWorkerSlug] = useState<string | null>(null);
 
   useEffect(() => {
     const trimmedProjectPath = params.projectPath?.trim() ?? "";
     const resolvedTab = resolveTabParam(params.tab);
     if (resolvedTab && projectNavigationBlocked.current) {
-      toast.error(t("teamScreen.finishProjectEditFirst"));
+      toast.error(t("factoryScreen.finishProjectEditFirst"));
       return;
     }
     if (resolvedTab === "projects") {
       setActiveTab("projects");
-      setKnowledgeEngineerSlug(null);
+      setKnowledgeWorkerSlug(null);
       if (trimmedProjectPath) {
         setEditorOpen(false);
-        setMenuEngineerSlug(null);
+        setMenuWorkerSlug(null);
         setDeleteCandidateSlug(null);
         setSelectedProjectPath(trimmedProjectPath);
       }
@@ -101,17 +101,17 @@ export function TeamScreen({ theme, host, layout, params }: PluginScreenProps) {
       setActiveTab(resolvedTab);
       setSelectedProjectPath(null);
       if (resolvedTab !== "knowledge") {
-        setKnowledgeEngineerSlug(null);
+        setKnowledgeWorkerSlug(null);
       }
     }
   }, [params.tab, params.projectPath, params.requestId]);
 
-  const engineersQuery = useEngineersList();
-  const engineers = engineersQuery.data?.engineers ?? EMPTY_ENGINEERS;
+  const workersQuery = useWorkersQuery();
+  const workers = workersQuery.data?.workers ?? EMPTY_WORKERS;
 
   const hasProfileMode = useMemo(
-    () => engineers.some((e) => e.modelConfigMode === "profile"),
-    [engineers],
+    () => workers.some((w) => w.modelConfigMode === "profile"),
+    [workers],
   );
   const profilesQuery = useAgentProfiles(hasProfileMode, host.id);
   const projectsQuery = useProjectsList(
@@ -120,80 +120,80 @@ export function TeamScreen({ theme, host, layout, params }: PluginScreenProps) {
   );
   const defaultCwd = projectsQuery.data?.[0]?.path;
 
-  const engineerBySlug = useMemo(
-    () => new Map(engineers.map((eng) => [eng.slug, eng])),
-    [engineers],
+  const workerBySlug = useMemo(
+    () => new Map(workers.map((worker) => [worker.slug, worker])),
+    [workers],
   );
-  const menuEngineer = menuEngineerSlug
-    ? (engineerBySlug.get(menuEngineerSlug) ?? null)
+  const menuWorker = menuWorkerSlug
+    ? (workerBySlug.get(menuWorkerSlug) ?? null)
     : null;
   const deleteCandidate = deleteCandidateSlug
-    ? (engineerBySlug.get(deleteCandidateSlug) ?? null)
+    ? (workerBySlug.get(deleteCandidateSlug) ?? null)
     : null;
-  const knowledgeEngineer = knowledgeEngineerSlug
-    ? (engineerBySlug.get(knowledgeEngineerSlug) ?? null)
+  const knowledgeWorker = knowledgeWorkerSlug
+    ? (workerBySlug.get(knowledgeWorkerSlug) ?? null)
     : null;
   const globalKnowledgeTarget = useMemo<KnowledgeTarget | null>(
     () =>
-      knowledgeEngineer
-        ? { scope: "global", engineerSlug: knowledgeEngineer.slug }
+      knowledgeWorker
+        ? { scope: "global", workerSlug: knowledgeWorker.slug }
         : null,
-    [knowledgeEngineer],
+    [knowledgeWorker],
   );
 
-  const allGuilds = useMemo(
+  const allTeams = useMemo(
     () =>
-      normalizeGuilds(engineers.flatMap((eng) => eng.guilds)).sort((a, b) =>
+      normalizeTeams(workers.flatMap((worker) => worker.teams)).sort((a, b) =>
         a.localeCompare(b),
       ),
-    [engineers],
+    [workers],
   );
 
   useEffect(() => {
-    if (selectedGuild === null) return;
-    const selectedKey = slugify(selectedGuild);
-    if (!allGuilds.some((guild) => slugify(guild) === selectedKey)) {
-      setSelectedGuild(null);
+    if (selectedTeam === null) return;
+    const selectedKey = slugify(selectedTeam);
+    if (!allTeams.some((team) => slugify(team) === selectedKey)) {
+      setSelectedTeam(null);
     }
-  }, [allGuilds, selectedGuild]);
+  }, [allTeams, selectedTeam]);
 
-  const allSlugs = useMemo(() => engineers.map((eng) => eng.slug), [engineers]);
+  const allSlugs = useMemo(() => workers.map((worker) => worker.slug), [workers]);
 
   const searchIndex = useMemo(
     () =>
-      engineers.map((eng) => ({
-        engineer: eng,
-        guildSlugs: new Set(eng.guilds.map(slugify)),
+      workers.map((worker) => ({
+        worker,
+        teamSlugs: new Set(worker.teams.map(slugify)),
         haystack: [
-          eng.name,
-          eng.slug,
-          eng.goal,
-          eng.jobDescription,
-          eng.successCriteria,
-          eng.whenToCall,
-          eng.whatNotToDo,
-          ...eng.guilds,
+          worker.name,
+          worker.slug,
+          worker.goal,
+          worker.jobDescription,
+          worker.successCriteria,
+          worker.whenToCall,
+          worker.whatNotToDo,
+          ...worker.teams,
         ]
           .join(" ")
           .toLowerCase(),
       })),
-    [engineers],
+    [workers],
   );
 
-  const filteredEngineers = useMemo(() => {
+  const filteredWorkers = useMemo(() => {
     const needle = searchQuery.trim().toLowerCase();
-    const targetGuildSlug = selectedGuild !== null ? slugify(selectedGuild) : null;
-    if (!needle && targetGuildSlug === null) return engineers;
-    const matches: EngineerConfig[] = [];
+    const targetTeamSlug = selectedTeam !== null ? slugify(selectedTeam) : null;
+    if (!needle && targetTeamSlug === null) return workers;
+    const matches: WorkerConfig[] = [];
     for (const entry of searchIndex) {
-      if (targetGuildSlug !== null && !entry.guildSlugs.has(targetGuildSlug)) {
+      if (targetTeamSlug !== null && !entry.teamSlugs.has(targetTeamSlug)) {
         continue;
       }
       if (needle && !entry.haystack.includes(needle)) continue;
-      matches.push(entry.engineer);
+      matches.push(entry.worker);
     }
     return matches;
-  }, [engineers, searchIndex, searchQuery, selectedGuild]);
+  }, [workers, searchIndex, searchQuery, selectedTeam]);
 
   const handleProjectNavigationBlockedChange = useCallback((blocked: boolean) => {
     projectNavigationBlocked.current = blocked;
@@ -204,28 +204,28 @@ export function TeamScreen({ theme, host, layout, params }: PluginScreenProps) {
     setSelectedProjectPath(null);
   }, []);
 
-  function handleSelectTab(nextTab: TeamScreenTab) {
+  function handleSelectTab(nextTab: FactoryScreenTab) {
     setActiveTab(nextTab);
-    if (nextTab !== "knowledge") setKnowledgeEngineerSlug(null);
+    if (nextTab !== "knowledge") setKnowledgeWorkerSlug(null);
   }
 
   function openEditor(
-    engineer: EngineerConfig | null,
-    draft: EngineerConfig | null,
+    worker: WorkerConfig | null,
+    draft: WorkerConfig | null,
   ) {
-    setMenuEngineerSlug(null);
-    setEditingEngineer(engineer);
+    setMenuWorkerSlug(null);
+    setEditingWorker(worker);
     setDuplicateDraft(draft);
     setEditorOpen(true);
   }
 
   const openCreateModal = () => openEditor(null, null);
 
-  async function confirmDeleteEngineer() {
+  async function confirmDeleteWorker() {
     if (!deleteCandidate) return;
     try {
       await deleteMutation.mutateAsync(deleteCandidate.slug);
-      toast.show(t("teamScreen.deletedEngineer", { name: deleteCandidate.name }), {
+      toast.show(t("factoryScreen.deletedWorker", { name: deleteCandidate.name }), {
         variant: "success",
       });
       setDeleteCandidateSlug(null);
@@ -235,13 +235,13 @@ export function TeamScreen({ theme, host, layout, params }: PluginScreenProps) {
   }
 
   const hasWideOverlayOpen =
-    shouldUseWideTeamDialog(layout.compact, layout.platform) &&
-    (editorOpen || knowledgeEngineer !== null);
+    shouldUseWideFactoryDialog(layout.compact, layout.platform) &&
+    (editorOpen || knowledgeWorker !== null);
 
   const tabs = [
-    { id: "engineers", label: t("common.engineersCount", { count: engineers.length }), icon: "Users" },
+    { id: "workers", label: t("common.workersCount", { count: workers.length }), icon: "Users" },
     { id: "projects", label: t("common.projects"), icon: "FolderKanban" },
-    { id: "knowledge", label: t("teamScreen.tabMemoryDreaming"), icon: "Sparkles" },
+    { id: "knowledge", label: t("factoryScreen.tabMemoryDreaming"), icon: "Sparkles" },
   ] as const;
 
   return (
@@ -273,20 +273,20 @@ export function TeamScreen({ theme, host, layout, params }: PluginScreenProps) {
               compact={layout.compact}
             />
 
-            {activeTab === "engineers" ? (
+            {activeTab === "workers" ? (
               <View style={styles.topActions}>
-                <TeamIconButton
+                <FactoryIconButton
                   icon="RefreshCw"
-                  onPress={() => void engineersQuery.refetch()}
+                  onPress={() => void workersQuery.refetch()}
                   theme={theme}
-                  accessibilityLabel={t("teamScreen.refreshEngineers")}
+                  accessibilityLabel={t("factoryScreen.refreshWorkers")}
                   size={15}
                 />
-                <TeamButton
+                <FactoryButton
                   theme={theme}
                   variant="primary"
                   icon="UserPlus"
-                  label={t("common.newEngineer")}
+                  label={t("common.newWorker")}
                   onPress={openCreateModal}
                   style={layout.compact ? styles.flexOne : undefined}
                 />
@@ -294,30 +294,30 @@ export function TeamScreen({ theme, host, layout, params }: PluginScreenProps) {
             ) : null}
           </View>
 
-          {activeTab === "engineers" ? (
-            <View style={styles.engineersSection}>
-              {engineers.length > 0 ? (
+          {activeTab === "workers" ? (
+            <View style={styles.workersSection}>
+              {workers.length > 0 ? (
                 <View style={styles.filtersBlock}>
                   <SearchToolbar
                     value={searchQuery}
                     onChangeText={setSearchQuery}
-                    placeholder={t("teamScreen.searchPlaceholder")}
+                    placeholder={t("factoryScreen.searchPlaceholder")}
                     theme={theme}
                   />
 
-                  {allGuilds.length > 0 ? (
-                    <View style={styles.guildFiltersWrap}>
-                      {[null, ...allGuilds].map((guild) => {
-                        const active = selectedGuild === guild;
+                  {allTeams.length > 0 ? (
+                    <View style={styles.teamFiltersWrap}>
+                      {[null, ...allTeams].map((team) => {
+                        const active = selectedTeam === team;
                         const fg = active
                           ? theme.colors.accentForeground
                           : theme.colors.foreground;
                         return (
                           <Pressable
-                            key={guild ?? "__all__"}
+                            key={team ?? "__all__"}
                             accessibilityRole="button"
                             onPress={() =>
-                              setSelectedGuild(guild === null || active ? null : guild)
+                              setSelectedTeam(team === null || active ? null : team)
                             }
                             style={[
                               styles.filterPill,
@@ -331,7 +331,7 @@ export function TeamScreen({ theme, host, layout, params }: PluginScreenProps) {
                               },
                             ]}
                           >
-                            {guild !== null ? (
+                            {team !== null ? (
                               <Icon
                                 name="Tag"
                                 size={11}
@@ -340,13 +340,13 @@ export function TeamScreen({ theme, host, layout, params }: PluginScreenProps) {
                             ) : null}
                             <Text
                               style={[
-                                guild === null
+                                team === null
                                   ? styles.filterPillTextBold
                                   : styles.filterPillText,
                                 { color: fg },
                               ]}
                             >
-                              {guild ?? t("common.all")}
+                              {team ?? t("common.all")}
                             </Text>
                           </Pressable>
                         );
@@ -356,56 +356,56 @@ export function TeamScreen({ theme, host, layout, params }: PluginScreenProps) {
                 </View>
               ) : null}
 
-              {engineersQuery.isLoading ? (
-                <TeamLoadingBox theme={theme} label={t("teamScreen.loadingEngineers")} />
-              ) : engineersQuery.error ? (
-                <TeamErrorBanner
+              {workersQuery.isLoading ? (
+                <FactoryLoadingBox theme={theme} label={t("factoryScreen.loadingWorkers")} />
+              ) : workersQuery.error ? (
+                <FactoryErrorBanner
                   theme={theme}
-                  title={t("teamScreen.loadError")}
-                  message={getErrorMessage(engineersQuery.error)}
+                  title={t("factoryScreen.loadError")}
+                  message={getErrorMessage(workersQuery.error)}
                 />
-              ) : engineers.length === 0 ? (
-                <TeamEmptyCard
+              ) : workers.length === 0 ? (
+                <FactoryEmptyCard
                   theme={theme}
-                  icon="Users"
+                  icon="Factory"
                   iconCircle
-                  title={t("teamScreen.emptyTitle")}
-                  hint={t("teamScreen.emptyHint")}
-                  actionLabel={t("teamScreen.emptyCta")}
+                  title={t("factoryScreen.emptyTitle")}
+                  hint={t("factoryScreen.emptyHint")}
+                  actionLabel={t("factoryScreen.emptyCta")}
                   actionIcon="UserPlus"
                   actionVariant="primary"
                   onAction={openCreateModal}
                 />
-              ) : filteredEngineers.length === 0 ? (
-                <TeamEmptyCard
+              ) : filteredWorkers.length === 0 ? (
+                <FactoryEmptyCard
                   theme={theme}
-                  title={t("teamScreen.noMatches")}
-                  actionLabel={t("teamScreen.clearFilters")}
+                  title={t("factoryScreen.noMatches")}
+                  actionLabel={t("factoryScreen.clearFilters")}
                   onAction={() => {
                     setSearchQuery("");
-                    setSelectedGuild(null);
+                    setSelectedTeam(null);
                   }}
                 />
               ) : (
                 <View style={styles.cardsGrid}>
-                  {filteredEngineers.map((engineer) => {
-                    const modelSummary = resolveEngineerModelSummary(
-                      engineer,
+                  {filteredWorkers.map((worker) => {
+                    const modelSummary = resolveWorkerModelSummary(
+                      worker,
                       profilesQuery.data,
                       t,
                     );
                     return (
                       <View
-                        key={engineer.slug}
+                        key={worker.slug}
                         style={
                           layout.compact ? styles.cardSlotCompact : styles.cardSlotWide
                         }
                       >
                         <Pressable
                           accessibilityRole="button"
-                          onPress={() => openEditor(engineer, null)}
+                          onPress={() => openEditor(worker, null)}
                           style={[
-                            styles.engineerCard,
+                            styles.workerCard,
                             {
                               backgroundColor: theme.colors.surface1,
                               borderColor: theme.colors.border,
@@ -418,23 +418,23 @@ export function TeamScreen({ theme, host, layout, params }: PluginScreenProps) {
                                 numberOfLines={1}
                                 style={[styles.cardName, { color: theme.colors.foreground }]}
                               >
-                                {engineer.name}
+                                {worker.name}
                               </Text>
                               <Text
                                 numberOfLines={1}
                                 style={[styles.cardSlug, { color: theme.colors.accent }]}
                               >
-                                @{engineer.slug}
+                                @{worker.slug}
                               </Text>
                             </View>
                             <Pressable
                               accessibilityRole="button"
-                              accessibilityLabel={t("teamScreen.moreActionsFor", {
-                                name: engineer.name,
+                              accessibilityLabel={t("factoryScreen.moreActionsFor", {
+                                name: worker.name,
                               })}
                               onPress={(event) => {
                                 event.stopPropagation?.();
-                                setMenuEngineerSlug(engineer.slug);
+                                setMenuWorkerSlug(worker.slug);
                               }}
                               style={styles.cardMoreButton}
                             >
@@ -446,20 +446,20 @@ export function TeamScreen({ theme, host, layout, params }: PluginScreenProps) {
                             </Pressable>
                           </View>
 
-                          {engineer.guilds.length > 0 ? (
-                            <View style={styles.cardGuildsWrap}>
-                              {engineer.guilds.map((guild) => (
-                                <GuildTagBadge key={guild} theme={theme} label={guild} />
+                          {worker.teams.length > 0 ? (
+                            <View style={styles.cardTeamsWrap}>
+                              {worker.teams.map((team) => (
+                                <TeamTagBadge key={team} theme={theme} label={team} />
                               ))}
                             </View>
                           ) : null}
 
-                          {engineer.goal ? (
+                          {worker.goal ? (
                             <Text
                               numberOfLines={3}
                               style={[styles.cardGoal, { color: theme.colors.foregroundMuted }]}
                             >
-                              {engineer.goal}
+                              {worker.goal}
                             </Text>
                           ) : null}
 
@@ -505,57 +505,57 @@ export function TeamScreen({ theme, host, layout, params }: PluginScreenProps) {
             />
           ) : (
             <View style={styles.knowledgeTabSection}>
-              <SettingsSection title={t("teamScreen.engineerGlobalMemory")}>
-                {engineersQuery.isLoading ? (
-                  <TeamLoadingBox theme={theme} label={t("teamScreen.loadingEngineers")} />
-                ) : engineersQuery.error ? (
-                  <TeamErrorBanner
+              <SettingsSection title={t("factoryScreen.workerGlobalMemory")}>
+                {workersQuery.isLoading ? (
+                  <FactoryLoadingBox theme={theme} label={t("factoryScreen.loadingWorkers")} />
+                ) : workersQuery.error ? (
+                  <FactoryErrorBanner
                     theme={theme}
-                    title={t("teamScreen.loadError")}
-                    message={getErrorMessage(engineersQuery.error)}
+                    title={t("factoryScreen.loadError")}
+                    message={getErrorMessage(workersQuery.error)}
                   />
-                ) : engineers.length === 0 ? (
-                  <TeamEmptyCard
+                ) : workers.length === 0 ? (
+                  <FactoryEmptyCard
                     theme={theme}
-                    title={t("teamScreen.noEngineersForMemory")}
-                    actionLabel={t("teamScreen.emptyCta")}
+                    title={t("factoryScreen.noWorkersForMemory")}
+                    actionLabel={t("factoryScreen.emptyCta")}
                     actionIcon="UserPlus"
                     actionVariant="primary"
                     onAction={openCreateModal}
                   />
                 ) : (
                   <SettingsCard>
-                    {engineers.map((engineer, index) => (
+                    {workers.map((worker, index) => (
                       <Pressable
-                        key={engineer.slug}
+                        key={worker.slug}
                         accessibilityRole="button"
-                        accessibilityLabel={t("teamScreen.manageGlobalMemoryFor", {
-                          name: engineer.name,
+                        accessibilityLabel={t("factoryScreen.manageGlobalMemoryFor", {
+                          name: worker.name,
                         })}
-                        onPress={() => setKnowledgeEngineerSlug(engineer.slug)}
+                        onPress={() => setKnowledgeWorkerSlug(worker.slug)}
                         style={({ pressed }) => [
-                          styles.memoryEngineerRow,
+                          styles.memoryWorkerRow,
                           index > 0
                             ? [styles.rowBorderTop, { borderTopColor: theme.colors.border }]
                             : null,
                           pressed ? { backgroundColor: theme.colors.surface2 } : null,
                         ]}
                       >
-                        <View style={styles.memoryEngineerInfo}>
-                          <View style={styles.memoryEngineerTitleLine}>
+                        <View style={styles.memoryWorkerInfo}>
+                          <View style={styles.memoryWorkerTitleLine}>
                             <Text
                               numberOfLines={1}
                               style={[
-                                styles.memoryEngineerName,
+                                styles.memoryWorkerName,
                                 { color: theme.colors.foreground },
                               ]}
                             >
-                              {engineer.name}
+                              {worker.name}
                             </Text>
-                            {!isGlobalMemoryEnabled(engineer) ? (
+                            {!isGlobalMemoryEnabled(worker) ? (
                               <PillBadge
                                 theme={theme}
-                                label={t("teamScreen.globalMemoryOff")}
+                                label={t("factoryScreen.globalMemoryOff")}
                                 borderColor={theme.colors.border}
                               />
                             ) : null}
@@ -563,19 +563,19 @@ export function TeamScreen({ theme, host, layout, params }: PluginScreenProps) {
                           <Text
                             numberOfLines={1}
                             style={[
-                              styles.memoryEngineerSlug,
+                              styles.memoryWorkerSlug,
                               { color: theme.colors.foregroundMuted },
                             ]}
                           >
-                            @{engineer.slug}
+                            @{worker.slug}
                           </Text>
                         </View>
 
-                        <View style={styles.memoryEngineerAction}>
+                        <View style={styles.memoryWorkerAction}>
                           <Icon name="BookOpen" size={14} color={theme.colors.foregroundMuted} />
                           <Text
                             style={[
-                              styles.memoryEngineerActionText,
+                              styles.memoryWorkerActionText,
                               { color: theme.colors.foreground },
                             ]}
                           >
@@ -606,11 +606,11 @@ export function TeamScreen({ theme, host, layout, params }: PluginScreenProps) {
       </View>
 
       <Modal
-        title={menuEngineer ? menuEngineer.name : t("teamScreen.engineerActions")}
-        icon={<Icon name="Users" size={18} color={theme.colors.foreground} />}
-        open={menuEngineer !== null}
+        title={menuWorker ? menuWorker.name : t("factoryScreen.workerActions")}
+        icon={<Icon name="Factory" size={18} color={theme.colors.foreground} />}
+        open={menuWorker !== null}
         onOpenChange={(nextOpen) => {
-          if (!nextOpen) setMenuEngineerSlug(null);
+          if (!nextOpen) setMenuWorkerSlug(null);
         }}
       >
         <Modal.Content
@@ -619,21 +619,21 @@ export function TeamScreen({ theme, host, layout, params }: PluginScreenProps) {
             layout.compact ? styles.modalContentCompact : styles.modalContentWide,
           ]}
         >
-          {menuEngineer ? (
+          {menuWorker ? (
             <View style={styles.actionModalList}>
               <Text
                 style={[styles.actionModalHandle, { color: theme.colors.foregroundMuted }]}
               >
-                @{menuEngineer.slug}
+                @{menuWorker.slug}
               </Text>
               {(
                 [
                   {
                     key: "edit",
                     icon: "Pencil",
-                    label: t("teamScreen.editEngineer"),
+                    label: t("factoryScreen.editWorker"),
                     variant: "surface",
-                    onPress: () => openEditor(menuEngineer, null),
+                    onPress: () => openEditor(menuWorker, null),
                   },
                   {
                     key: "duplicate",
@@ -641,7 +641,7 @@ export function TeamScreen({ theme, host, layout, params }: PluginScreenProps) {
                     label: t("common.duplicate"),
                     variant: "surface",
                     onPress: () =>
-                      openEditor(null, buildDuplicateEngineer(menuEngineer, allSlugs)),
+                      openEditor(null, buildDuplicateWorker(menuWorker, allSlugs)),
                   },
                   {
                     key: "delete",
@@ -649,14 +649,14 @@ export function TeamScreen({ theme, host, layout, params }: PluginScreenProps) {
                     label: t("common.delete"),
                     variant: "danger",
                     onPress: () => {
-                      const targetSlug = menuEngineer.slug;
-                      setMenuEngineerSlug(null);
+                      const targetSlug = menuWorker.slug;
+                      setMenuWorkerSlug(null);
                       setDeleteCandidateSlug(targetSlug);
                     },
                   },
                 ] as const
               ).map((action) => (
-                <TeamButton
+                <FactoryButton
                   key={action.key}
                   theme={theme}
                   variant={action.variant}
@@ -675,8 +675,8 @@ export function TeamScreen({ theme, host, layout, params }: PluginScreenProps) {
       <Modal
         title={
           deleteCandidate
-            ? t("teamScreen.deleteEngineerTitle", { name: deleteCandidate.name })
-            : t("teamScreen.deleteEngineerFallback")
+            ? t("factoryScreen.deleteWorkerTitle", { name: deleteCandidate.name })
+            : t("factoryScreen.deleteWorkerFallback")
         }
         icon={<Icon name="Trash2" size={18} color={theme.colors.statusDanger} />}
         open={deleteCandidate !== null}
@@ -691,26 +691,26 @@ export function TeamScreen({ theme, host, layout, params }: PluginScreenProps) {
           ]}
         >
           <Text style={[styles.deleteModalBody, { color: theme.colors.foreground }]}>
-            {t("teamScreen.deleteConfirm", {
+            {t("factoryScreen.deleteConfirm", {
               name: deleteCandidate?.name ?? "",
               slug: deleteCandidate?.slug ?? "",
             })}
           </Text>
           <View style={styles.deleteModalActions}>
-            <TeamButton
+            <FactoryButton
               theme={theme}
               variant="secondary"
               label={t("common.cancel")}
               disabled={deleteMutation.isPending}
               onPress={() => setDeleteCandidateSlug(null)}
             />
-            <TeamButton
+            <FactoryButton
               theme={theme}
               variant="danger"
               icon="Trash2"
               label={t("common.delete")}
               loading={deleteMutation.isPending}
-              onPress={() => void confirmDeleteEngineer()}
+              onPress={() => void confirmDeleteWorker()}
             />
           </View>
         </Modal.Content>
@@ -723,19 +723,19 @@ export function TeamScreen({ theme, host, layout, params }: PluginScreenProps) {
           suspended={editorOpen}
           onNavigationBlockedChange={handleProjectNavigationBlockedChange}
           onClose={handleCloseProjectEditor}
-          onCreateEngineer={openCreateModal}
+          onCreateWorker={openCreateModal}
           theme={theme}
           host={host}
           layout={layout}
         />
       ) : null}
 
-      <EngineerEditorModal
+      <WorkerEditorModal
         open={editorOpen}
         onOpenChange={setEditorOpen}
-        engineer={editingEngineer}
+        worker={editingWorker}
         initialDraft={duplicateDraft}
-        existingGuilds={allGuilds}
+        existingTeams={allTeams}
         existingSlugs={allSlugs}
         hostId={host.id}
         theme={theme}
@@ -744,15 +744,15 @@ export function TeamScreen({ theme, host, layout, params }: PluginScreenProps) {
         defaultCwd={defaultCwd}
       />
 
-      {knowledgeEngineer && globalKnowledgeTarget ? (
+      {knowledgeWorker && globalKnowledgeTarget ? (
         <KnowledgeManagerDialog
           open
-          onRequestClose={() => setKnowledgeEngineerSlug(null)}
+          onRequestClose={() => setKnowledgeWorkerSlug(null)}
           hostId={host.id}
           target={globalKnowledgeTarget}
-          title={t("engineerEditor.knowledgeDialogTitle", { name: knowledgeEngineer.name })}
-          subtitle={t("engineerEditor.knowledgeDialogSubtitle", {
-            slug: knowledgeEngineer.slug,
+          title={t("workerEditor.knowledgeDialogTitle", { name: knowledgeWorker.name })}
+          subtitle={t("workerEditor.knowledgeDialogSubtitle", {
+            slug: knowledgeWorker.slug,
           })}
           theme={theme}
           compact={layout.compact}
@@ -776,9 +776,9 @@ const styles = StyleSheet.create({
   topBarCompact: { flexDirection: "column", alignItems: "stretch" },
   topBarWide: { flexDirection: "row", alignItems: "center" },
   topActions: { flexDirection: "row", alignItems: "center", gap: 8 },
-  engineersSection: { gap: 16 },
+  workersSection: { gap: 16 },
   knowledgeTabSection: { gap: 20 },
-  memoryEngineerRow: {
+  memoryWorkerRow: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
@@ -787,14 +787,14 @@ const styles = StyleSheet.create({
     paddingVertical: 12,
   },
   rowBorderTop: { borderTopWidth: 1 },
-  memoryEngineerInfo: { flex: 1, minWidth: 0, gap: 2 },
-  memoryEngineerTitleLine: { flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 8 },
-  memoryEngineerName: { fontSize: 14, fontWeight: "600" },
-  memoryEngineerSlug: { fontSize: 12 },
-  memoryEngineerAction: { flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 0 },
-  memoryEngineerActionText: { fontSize: 12, fontWeight: "500" },
+  memoryWorkerInfo: { flex: 1, minWidth: 0, gap: 2 },
+  memoryWorkerTitleLine: { flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 8 },
+  memoryWorkerName: { fontSize: 14, fontWeight: "600" },
+  memoryWorkerSlug: { fontSize: 12 },
+  memoryWorkerAction: { flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 0 },
+  memoryWorkerActionText: { fontSize: 12, fontWeight: "500" },
   filtersBlock: { gap: 10 },
-  guildFiltersWrap: { flexDirection: "row", flexWrap: "wrap", gap: 6 },
+  teamFiltersWrap: { flexDirection: "row", flexWrap: "wrap", gap: 6 },
   filterPill: {
     flexDirection: "row",
     alignItems: "center",
@@ -809,13 +809,13 @@ const styles = StyleSheet.create({
   cardsGrid: { flexDirection: "row", flexWrap: "wrap", gap: 12 },
   cardSlotCompact: { width: "100%" },
   cardSlotWide: { flexGrow: 1, flexShrink: 1, flexBasis: 360, minWidth: 280 },
-  engineerCard: { borderWidth: 1, borderRadius: 12, padding: 14, gap: 10 },
+  workerCard: { borderWidth: 1, borderRadius: 12, padding: 14, gap: 10 },
   cardHeader: { flexDirection: "row", alignItems: "flex-start", justifyContent: "space-between", gap: 10 },
   cardTitleCol: { flex: 1, gap: 2 },
   cardName: { fontSize: 15, fontWeight: "600" },
   cardSlug: { fontSize: 12, fontWeight: "500" },
   cardMoreButton: { alignItems: "center", justifyContent: "center", borderRadius: 6, padding: 6 },
-  cardGuildsWrap: { flexDirection: "row", flexWrap: "wrap", gap: 6 },
+  cardTeamsWrap: { flexDirection: "row", flexWrap: "wrap", gap: 6 },
   cardGoal: { fontSize: 13, lineHeight: 18 },
   cardFooter: { flexDirection: "row", alignItems: "center", gap: 6, paddingTop: 4, borderTopWidth: 1 },
   cardModelText: { flex: 1, fontSize: 12 },

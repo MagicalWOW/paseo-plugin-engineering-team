@@ -8,34 +8,40 @@ import path from "node:path";
 import { describe, test } from "node:test";
 import { promisify } from "node:util";
 import contribute from "../index.server.ts";
-import { getEngineersDir as getCliEngineersDir, runCli } from "../scripts/paseo-engineers.mjs";
+import { getWorkersDir as getCliWorkersDir, runCli } from "../scripts/factory.mjs";
 import { ensureDreamRecovered } from "../server/dreaming.ts";
 import { ensureJournalRecovered } from "../server/journal.ts";
 import { getGlobalKnowledgeRoot, getPluginDataDir } from "../server/knowledge.ts";
-import { serializeEngineerMarkdown } from "../server/markdown.ts";
+import { serializeWorkerMarkdown } from "../server/markdown.ts";
 import {
-  getEngineer,
-  getEngineersDir as getStorageEngineersDir,
-  invalidateEngineersCache,
-  isEngineersDirWatchDegraded,
-  listEngineers,
-  startWatchingEngineersDir,
+  getWorker,
+  getWorkersDir as getStorageWorkersDir,
+  invalidateWorkersCache,
+  isWorkersDirWatchDegraded,
+  listWorkers,
+  startWatchingWorkersDir,
 } from "../server/storage.ts";
-import { dreamSettingsGetRpc, listEngineersRpc, listProjectSummariesRpc } from "../shared/rpc.ts";
+import { dreamSettingsGetRpc, listProjectSummariesRpc, listWorkersRpc } from "../shared/rpc.ts";
+import {
+  ROUTING_TIMELINE_KIND,
+  ROUTING_TIMELINE_VERSION,
+  RoutingTimelineDataSchema,
+} from "../shared/types.ts";
 import {
   captureConsoleErrors,
   createMockPaseo,
   createMockPluginServer,
   createTempEnv,
-  makeEngineer,
   makeHookAgent,
+  makeWorker,
 } from "./helpers/mock-paseo.mjs";
+import { hostTag, transpileAndLoad } from "./helpers/react-harness.mjs";
 
 const PLUGIN_ROOT = path.resolve(import.meta.dirname, "..");
-const REPO_SLUG = "PressWOW/paseo-plugin-engineering-team";
-const PACKAGE_NAME = "@presswow/paseo-engineers";
+const REPO_SLUG = "PressWOW/paseo-plugin-factory";
+const PACKAGE_NAME = "@presswow/factory";
 const execFileAsync = promisify(execFile);
-const ENV_KEYS = ["PASEO_HOME", "PASEO_ENGINEERS_DIR", "PASEO_ENGINEERS_DATA_DIR"];
+const ENV_KEYS = ["PASEO_HOME", "PASEO_FACTORY_DIR", "PASEO_FACTORY_DATA_DIR"];
 const STABLE_SEMVER_RE = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/;
 const IMAGE_EXTS = new Set([".png", ".jpg", ".jpeg", ".webp"]);
 const VIDEO_EXTS = new Set([".mp4", ".webm"]);
@@ -57,7 +63,7 @@ const setEnv = (patch) => {
     if (patch[k] === undefined) delete process.env[k];
     else process.env[k] = patch[k];
   }
-  invalidateEngineersCache();
+  invalidateWorkersCache();
 };
 
 const collectFiles = (dirAbs, baseAbs = dirAbs) =>
@@ -210,8 +216,9 @@ test("public scoped npm package identity, manifest directory invariants, and med
     assert.doesNotMatch(String(cmd), /\bnpm\s+publish\b/i, `Script "${name}" must not invoke npm publish`);
   }
 
-  assert.equal(manifest.id, "paseo-engineers");
-  assert.ok(manifest.name?.trim() && manifest.description?.trim() && manifest.requirements?.paseo?.trim());
+  assert.equal(manifest.id, "factory");
+  assert.equal(manifest.name, "Factory");
+  assert.ok(manifest.description?.trim() && manifest.requirements?.paseo?.trim());
   for (const reqKey of Object.keys(manifest.requirements ?? {})) assert.ok(ALLOWED_REQUIREMENT_KEYS.has(reqKey), `Unknown requirement "${reqKey}"`);
   assert.equal(pkg.homepage, `https://github.com/${REPO_SLUG}#readme`);
   assert.equal(pkg.bugs?.url, `https://github.com/${REPO_SLUG}/issues`);
@@ -228,8 +235,8 @@ test("public scoped npm package identity, manifest directory invariants, and med
   assert.deepEqual(lockRoot?.devDependencies ?? {}, pkg.devDependencies ?? {});
   assert.deepEqual(lockRoot?.dependencies ?? {}, pkg.dependencies ?? {});
 
-  const cliRel = norm(pkg.bin?.["paseo-engineers"] ?? "");
-  assert.ok(cliRel);
+  const cliRel = norm(pkg.bin?.factory ?? "");
+  assert.equal(cliRel, "scripts/factory.mjs");
   const cliStat = statSync(path.join(PLUGIN_ROOT, cliRel));
   assert.equal(cliStat.isFile(), true);
   if (process.platform !== "win32") assert.notEqual(cliStat.mode & 0o111, 0);
@@ -237,12 +244,12 @@ test("public scoped npm package identity, manifest directory invariants, and med
 
   for (const rel of [
     "paseo-plugin.json", "LICENSE", "OVERVIEW.md", "OVERVIEW.zh-CN.md", "index.client.tsx", "index.server.ts",
-    "client", "server", "server/engineer-format.mjs", "shared", "shared/slash-commands.mjs", cliRel,
-    "skills", "skills/paseo-engineers/SKILL.md", "skills/paseo-engineer-design/SKILL.md",
+    "client", "server", "server/worker-format.mjs", "shared", "shared/slash-commands.mjs", cliRel,
+    "skills", "skills/paseo-factory/SKILL.md", "skills/paseo-factory-worker-design/SKILL.md",
   ]) {
     assert.equal(existsSync(path.join(PLUGIN_ROOT, rel)), true, `Missing "${rel}"`);
   }
-  assert.equal(execFileSync("git", ["ls-files", ".paseo"], { cwd: PLUGIN_ROOT, encoding: "utf8" }).trim(), "");
+  assert.equal(execFileSync("git", ["ls-files", ".paseo", ".paseo-factory"], { cwd: PLUGIN_ROOT, encoding: "utf8" }).trim(), "");
 
   // 2. Icon invariant: square PNG >= 128x128.
   const iconRel = assertSafeRelativeAssetPath(manifest.icon, "manifest.icon");
@@ -261,7 +268,8 @@ test("public scoped npm package identity, manifest directory invariants, and med
     for (const field of Object.keys(loc)) assert.ok(ALLOWED_TRANSLATION_KEYS.has(field), `Unexpected key "${field}" in translations["${tag}"]`);
   }
   const zhTranslation = manifest.translations["zh-CN"];
-  assert.ok(zhTranslation?.name?.trim() && zhTranslation?.description?.trim());
+  assert.equal(zhTranslation?.name, "Factory");
+  assert.ok(zhTranslation?.description?.trim());
 
   // 4. Media contract for default (en) and localized translations (read each asset buffer once).
   const referencedAssets = new Set([iconRel]);
@@ -333,32 +341,123 @@ test("public scoped npm package identity, manifest directory invariants, and med
   }
 });
 
+test("client entrypoint registers expected Factory UI contribution IDs and tears down cleanly", async () => {
+  const registered = {
+    screens: [],
+    settings: [],
+    sidebar: [],
+    panels: [],
+    newWorkspaceItems: [],
+    composerItems: [],
+    composerPills: [],
+    timelineRenderers: [],
+    commands: [],
+  };
+  let disposedSyncHub = false;
+  let cleanedUpHeaderButtons = false;
+  let cleanedUpSlashCommands = false;
+
+  const { default: contributeClient } = transpileAndLoad("index.client.tsx", {
+    "react/jsx-runtime": {
+      Fragment: Symbol("Fragment"),
+      jsx: (type, props) => ({ type, props: props ?? {} }),
+      jsxs: (type, props) => ({ type, props: props ?? {} }),
+    },
+    "@getpaseo/plugin/client/ui": {
+      SettingsAction: hostTag("SettingsAction"),
+      SettingsCard: hostTag("SettingsCard"),
+      SettingsSection: hostTag("SettingsSection"),
+      SidebarRow: hostTag("SidebarRow"),
+    },
+    "./client/composer-worker-picker": { createComposerWorkerPicker: () => () => null },
+    "./client/context-drift-notice": { createContextDriftPill: () => () => null },
+    "./client/factory-screen": { FactoryScreen: () => null },
+    "./client/factory-workspace-panel": { FactoryWorkspacePanel: () => null },
+    "./client/host-data": {
+      createFactorySyncHub: () => ({
+        subscribe: () => () => {},
+        dispose: () => { disposedSyncHub = true; },
+      }),
+      withFactorySyncHub: (_hub, Comp) => Comp,
+    },
+    "./client/i18n": {
+      messages: { message: (key) => ({ key }) },
+      useFactoryTranslation: () => ({ locale: "en", t: (k) => k }),
+    },
+    "./client/project-context-store": { NewWorkspaceProjectTracker: () => null },
+    "./client/routing-timeline-item": { createRoutingTimelineItem: () => () => null },
+    "./client/slash-commands": {
+      registerFactorySlashCommands: () => () => { cleanedUpSlashCommands = true; },
+    },
+    "./client/workforce-composer-pill": { createWorkforceComposerPill: () => () => null },
+    "./client/workspace-header-factory": {
+      registerWorkspaceFactoryHeaderButtons: () => () => { cleanedUpHeaderButtons = true; },
+    },
+    "./shared/types": {
+      ROUTING_TIMELINE_KIND,
+      ROUTING_TIMELINE_VERSION,
+      RoutingTimelineDataSchema,
+    },
+  });
+
+  const client = {
+    addScreen: (spec) => { registered.screens.push(spec.id); return () => {}; },
+    addSettingsScreen: (spec) => { registered.settings.push(spec.id); return () => {}; },
+    addSidebarHeaderItem: (spec) => { registered.sidebar.push(spec.id); return () => {}; },
+    addWorkspacePanel: (spec) => { registered.panels.push(spec.id); return () => {}; },
+    addNewWorkspaceItem: (spec) => { registered.newWorkspaceItems.push(spec.id); return () => {}; },
+    addComposerItem: (spec) => { registered.composerItems.push(spec.id); return () => {}; },
+    addComposerPillItem: (spec) => { registered.composerPills.push(spec.id); return () => {}; },
+    addTimelineRenderer: (spec) => { registered.timelineRenderers.push(spec.kind); return () => {}; },
+    addCommandCenterItem: (spec) => { registered.commands.push(spec.id); return () => {}; },
+    openScreen: () => {},
+  };
+
+  const dispose = contributeClient(client);
+  assert.deepEqual(registered, {
+    screens: ["factory"],
+    settings: ["general"],
+    sidebar: ["factory"],
+    panels: ["factory"],
+    newWorkspaceItems: ["project-tracker"],
+    composerItems: ["worker-picker"],
+    composerPills: ["workforce-pill", "context-drift"],
+    timelineRenderers: [ROUTING_TIMELINE_KIND],
+    commands: ["open-factory", "open-workspace-factory"],
+  });
+
+  await dispose();
+  assert.equal(disposedSyncHub, true);
+  assert.equal(cleanedUpHeaderButtons, true);
+  assert.equal(cleanedUpSlashCommands, true);
+});
+
 describe("process env and watcher isolation", { concurrency: 1 }, () => {
-test("CLI and server env path parity across PASEO_HOME, PASEO_ENGINEERS_DIR, and PASEO_ENGINEERS_DATA_DIR", async () => {
-  const root = await realpath(await mkdtemp(path.join(os.tmpdir(), "paseo-eng-env-")));
+test("CLI and server env path parity across PASEO_HOME, PASEO_FACTORY_DIR, and PASEO_FACTORY_DATA_DIR", async () => {
+  const root = await realpath(await mkdtemp(path.join(os.tmpdir(), "factory-env-")));
   const prevEnv = snapshotEnv(), prevCwd = process.cwd();
   const defaultHome = path.join(os.homedir(), ".paseo");
   try {
     process.chdir(root);
     const cases = [
-      [{}, path.join(defaultHome, "paseo-engineers", "engineers"), path.join(defaultHome, "plugin-data", "paseo-engineers")],
-      [{ PASEO_HOME: "   ", PASEO_ENGINEERS_DIR: "   ", PASEO_ENGINEERS_DATA_DIR: "   " }, path.join(defaultHome, "paseo-engineers", "engineers"), path.join(defaultHome, "plugin-data", "paseo-engineers")],
-      [{ PASEO_HOME: "  ./rel-paseo  " }, path.join(path.resolve("./rel-paseo"), "paseo-engineers", "engineers"), path.join(path.resolve("./rel-paseo"), "plugin-data", "paseo-engineers")],
-      [{ PASEO_HOME: "../rel-paseo" }, path.join(path.resolve("../rel-paseo"), "paseo-engineers", "engineers"), path.join(path.resolve("../rel-paseo"), "plugin-data", "paseo-engineers")],
-      [{ PASEO_HOME: "./base-home", PASEO_ENGINEERS_DIR: "  ./rel-eng  " }, path.resolve("./rel-eng"), path.join(path.resolve("./base-home"), "plugin-data", "paseo-engineers")],
-      [{ PASEO_HOME: "./base-home", PASEO_ENGINEERS_DATA_DIR: "  ./rel-data  " }, path.join(path.resolve("./base-home"), "paseo-engineers", "engineers"), path.resolve("./rel-data")],
+      [{}, path.join(defaultHome, "factory", "workers"), path.join(defaultHome, "plugin-data", "factory")],
+      [{ PASEO_HOME: "   ", PASEO_FACTORY_DIR: "   ", PASEO_FACTORY_DATA_DIR: "   " }, path.join(defaultHome, "factory", "workers"), path.join(defaultHome, "plugin-data", "factory")],
+      [{ PASEO_HOME: "  ./rel-paseo  " }, path.join(path.resolve("./rel-paseo"), "factory", "workers"), path.join(path.resolve("./rel-paseo"), "plugin-data", "factory")],
+      [{ PASEO_HOME: "../rel-paseo" }, path.join(path.resolve("../rel-paseo"), "factory", "workers"), path.join(path.resolve("../rel-paseo"), "plugin-data", "factory")],
+      [{ PASEO_HOME: "./base-home", PASEO_FACTORY_DIR: "  ./rel-workers  " }, path.resolve("./rel-workers"), path.join(path.resolve("./base-home"), "plugin-data", "factory")],
+      [{ PASEO_HOME: "./base-home", PASEO_FACTORY_DATA_DIR: "  ./rel-data  " }, path.join(path.resolve("./base-home"), "factory", "workers"), path.resolve("./rel-data")],
     ];
-    for (const [patch, expEng, expData] of cases) {
+    for (const [patch, expWorkers, expData] of cases) {
       setEnv(patch);
-      const storageDir = getStorageEngineersDir();
-      assert.ok(path.isAbsolute(storageDir) && storageDir === expEng);
-      assert.equal(getCliEngineersDir(process.env), expEng);
-      assert.equal(getGlobalKnowledgeRoot(), path.dirname(expEng));
+      const storageDir = getStorageWorkersDir();
+      assert.ok(path.isAbsolute(storageDir) && storageDir === expWorkers);
+      assert.equal(getCliWorkersDir(process.env), expWorkers);
+      assert.equal(getGlobalKnowledgeRoot(), path.dirname(expWorkers));
       assert.equal(getPluginDataDir(), expData);
     }
     let stdout = "", stderr = "";
     const code = runCli(["list", "--json"], {
-      env: { PASEO_HOME: "  ./empty-home  ", PASEO_ENGINEERS_DIR: "   " },
+      env: { PASEO_HOME: "  ./empty-home  ", PASEO_FACTORY_DIR: "   " },
       cwd: root,
       stdout: { write: (s) => { stdout += String(s); } },
       stderr: { write: (s) => { stderr += String(s); } },
@@ -374,7 +473,7 @@ test("CLI and server env path parity across PASEO_HOME, PASEO_ENGINEERS_DIR, and
 });
 
 test("clean host startup on a fresh non-existent PASEO_HOME serves defaults, handles hooks safely, and tears down cleanly", async () => {
-  const root = await realpath(await mkdtemp(path.join(os.tmpdir(), "paseo-eng-clean-")));
+  const root = await realpath(await mkdtemp(path.join(os.tmpdir(), "factory-clean-")));
   const freshHome = path.join(root, "uninitialized", "paseo-home");
   const prevEnv = snapshotEnv();
   let cleanup = null;
@@ -386,10 +485,10 @@ test("clean host startup on a fresh non-existent PASEO_HOME serves defaults, han
     cleanup = contribute(server);
     await Promise.all([ensureJournalRecovered(), ensureDreamRecovered()]);
 
-    assert.equal(existsSync(path.join(freshHome, "paseo-engineers", "skills", "_shared")), false);
-    assert.deepEqual(listEngineersRpc.output.parse(await server.invokeRpc(listEngineersRpc, {}, { paseo: mock.paseo })), {
-      engineers: [],
-      storageDir: path.join(freshHome, "paseo-engineers", "engineers"),
+    assert.equal(existsSync(path.join(freshHome, "factory", "skills", "_shared")), false);
+    assert.deepEqual(listWorkersRpc.output.parse(await server.invokeRpc(listWorkersRpc, {}, { paseo: mock.paseo })), {
+      workers: [],
+      storageDir: path.join(freshHome, "factory", "workers"),
     });
     assert.deepEqual(listProjectSummariesRpc.output.parse(await server.invokeRpc(listProjectSummariesRpc, {}, { paseo: mock.paseo })), { summaries: [] });
     assert.deepEqual(dreamSettingsGetRpc.output.parse(await server.invokeRpc(dreamSettingsGetRpc, {}, { paseo: mock.paseo })), { config: { mode: "inherit" }, revision: null });
@@ -425,51 +524,51 @@ test("clean host startup on a fresh non-existent PASEO_HOME serves defaults, han
 });
 
 test("fs.watch EMFILE and watcher errors invalidate cache and bypass stale reads until stop()", async () => {
-  const env = await createTempEnv("paseo-eng-watch-err-");
+  const env = await createTempEnv("factory-watch-err-");
   const noop = { write: () => {} };
-  const extPath = path.join(env.engineersDir, "ext-eng.md");
+  const extPath = path.join(env.workersDir, "ext-worker.md");
   let stop = null;
   try {
     const startCapture = await captureConsoleErrors(() => {
-      stop = startWatchingEngineersDir({ watch: () => { throw Object.assign(new Error("simulated EMFILE"), { code: "EMFILE" }); } });
+      stop = startWatchingWorkersDir({ watch: () => { throw Object.assign(new Error("simulated EMFILE"), { code: "EMFILE" }); } });
     });
-    assert.match(startCapture.errors.flat().join(" "), /Could not watch engineers directory/);
-    assert.equal(isEngineersDirWatchDegraded(env.engineersDir), true);
-    assert.deepEqual(await listEngineers(), []);
-    assert.equal(await getEngineer("ext-eng"), null);
+    assert.match(startCapture.errors.flat().join(" "), /Could not watch workers directory/);
+    assert.equal(isWorkersDirWatchDegraded(env.workersDir), true);
+    assert.deepEqual(await listWorkers(), []);
+    assert.equal(await getWorker("ext-worker"), null);
 
-    assert.equal(runCli(["create", "--name", "Ext Eng", "--goal", "v1", "--json"], { engineersDir: env.engineersDir, stdout: noop, stderr: noop }), 0);
-    assert.deepEqual((await listEngineers()).map((e) => [e.slug, e.goal]), [["ext-eng", "v1"]]);
-    assert.equal((await getEngineer("ext-eng"))?.goal, "v1");
+    assert.equal(runCli(["create", "--name", "Ext Worker", "--goal", "v1", "--json"], { workersDir: env.workersDir, stdout: noop, stderr: noop }), 0);
+    assert.deepEqual((await listWorkers()).map((w) => [w.slug, w.goal]), [["ext-worker", "v1"]]);
+    assert.equal((await getWorker("ext-worker"))?.goal, "v1");
 
-    await writeFile(extPath, serializeEngineerMarkdown(makeEngineer({ slug: "ext-eng", name: "Ext Eng", goal: "v2" })), "utf8");
-    assert.equal((await listEngineers())[0]?.goal, "v2");
-    assert.equal((await getEngineer("ext-eng"))?.goal, "v2");
+    await writeFile(extPath, serializeWorkerMarkdown(makeWorker({ slug: "ext-worker", name: "Ext Worker", goal: "v2" })), "utf8");
+    assert.equal((await listWorkers())[0]?.goal, "v2");
+    assert.equal((await getWorker("ext-worker"))?.goal, "v2");
     stop();
     stop = null;
-    assert.equal(isEngineersDirWatchDegraded(env.engineersDir), false);
+    assert.equal(isWorkersDirWatchDegraded(env.workersDir), false);
 
     let closed = false;
     const fakeWatcher = Object.assign(new EventEmitter(), { close() { closed = true; throw new Error("close failure"); } });
-    stop = startWatchingEngineersDir({ watch: () => fakeWatcher });
-    assert.equal(isEngineersDirWatchDegraded(env.engineersDir), false);
-    assert.equal((await listEngineers())[0]?.goal, "v2");
-    assert.equal((await getEngineer("ext-eng"))?.goal, "v2");
+    stop = startWatchingWorkersDir({ watch: () => fakeWatcher });
+    assert.equal(isWorkersDirWatchDegraded(env.workersDir), false);
+    assert.equal((await listWorkers())[0]?.goal, "v2");
+    assert.equal((await getWorker("ext-worker"))?.goal, "v2");
 
     const errCapture = await captureConsoleErrors(() => { fakeWatcher.emit("error", new Error("runtime watch failure")); });
-    assert.match(errCapture.errors.flat().join(" "), /Engineers directory watcher error/);
+    assert.match(errCapture.errors.flat().join(" "), /Workers directory watcher error/);
     assert.equal(closed, true);
-    assert.equal(isEngineersDirWatchDegraded(env.engineersDir), true);
+    assert.equal(isWorkersDirWatchDegraded(env.workersDir), true);
 
-    await writeFile(extPath, serializeEngineerMarkdown(makeEngineer({ slug: "ext-eng", name: "Ext Eng", goal: "v3" })), "utf8");
-    assert.equal((await listEngineers())[0]?.goal, "v3");
-    assert.equal((await getEngineer("ext-eng"))?.goal, "v3");
+    await writeFile(extPath, serializeWorkerMarkdown(makeWorker({ slug: "ext-worker", name: "Ext Worker", goal: "v3" })), "utf8");
+    assert.equal((await listWorkers())[0]?.goal, "v3");
+    assert.equal((await getWorker("ext-worker"))?.goal, "v3");
     await unlink(extPath);
-    assert.deepEqual(await listEngineers(), []);
-    assert.equal(await getEngineer("ext-eng"), null);
+    assert.deepEqual(await listWorkers(), []);
+    assert.equal(await getWorker("ext-worker"), null);
     assert.doesNotThrow(() => stop());
     stop = null;
-    assert.equal(isEngineersDirWatchDegraded(env.engineersDir), false);
+    assert.equal(isWorkersDirWatchDegraded(env.workersDir), false);
   } finally {
     if (stop) stop();
     await env.cleanup();
@@ -478,10 +577,10 @@ test("fs.watch EMFILE and watcher errors invalidate cache and bypass stale reads
 });
 
 test("real npm pack tarball strictly allowlists packaged files, extracts standalone, and executes CLI without node_modules", async () => {
-  const root = await realpath(await mkdtemp(path.join(os.tmpdir(), "paseo-eng-pkg-cli-")));
+  const root = await realpath(await mkdtemp(path.join(os.tmpdir(), "factory-pkg-cli-")));
   const packDir = path.join(root, "tarballs"), extractDir = path.join(root, "extracted");
   const installedDir = path.join(extractDir, "package"), binDir = path.join(root, "bin");
-  const symlinkBin = path.join(binDir, "paseo-engineers"), paseoHome = path.join(root, "paseo-home");
+  const symlinkBin = path.join(binDir, "factory"), paseoHome = path.join(root, "paseo-home");
   const repoDir = path.join(root, "sample-repo");
 
   try {
@@ -521,10 +620,10 @@ test("real npm pack tarball strictly allowlists packaged files, extracts standal
     await execFileAsync("tar", ["-xzf", tarballPath, "-C", extractDir]);
 
     assert.equal(existsSync(path.join(installedDir, "node_modules")), false);
-    for (const rel of ["LICENSE", "paseo-plugin.json", "skills/paseo-engineers/SKILL.md", "skills/paseo-engineer-design/SKILL.md", ...overviewFiles]) {
+    for (const rel of ["LICENSE", "paseo-plugin.json", "skills/paseo-factory/SKILL.md", "skills/paseo-factory-worker-design/SKILL.md", ...overviewFiles]) {
       assert.equal(existsSync(path.join(installedDir, rel)), true, `Extracted tarball missing "${rel}"`);
     }
-    const installedCli = path.join(installedDir, norm(pkg.bin["paseo-engineers"]));
+    const installedCli = path.join(installedDir, norm(pkg.bin.factory));
     assert.equal(existsSync(installedCli), true);
     if (process.platform !== "win32") assert.notEqual(statSync(installedCli).mode & 0o111, 0);
 
@@ -541,7 +640,7 @@ test("real npm pack tarball strictly allowlists packaged files, extracts standal
       execFileAsync(runner, [...prefix, "create", "--name", "Installed Agent", "--provider", "codex", "--json"], { cwd: repoDir, env: subEnv }),
     ]);
     assert.equal(helpRes.stderr, "");
-    assert.match(helpRes.stdout, /^Usage:\s+paseo-engineers <command>/m);
+    assert.match(helpRes.stdout, /^Usage:\n\s+factory <command>/m);
     assert.equal(createRes.stderr, "");
     assert.equal(JSON.parse(createRes.stdout).slug, "installed-agent");
 
@@ -553,8 +652,8 @@ test("real npm pack tarball strictly allowlists packaged files, extracts standal
     assert.equal(listRes.stderr, "");
     const listed = JSON.parse(listRes.stdout);
     assert.equal(listed.projectPath, repoDir);
-    assert.equal(listed.engineers.length, 1);
-    assert.deepEqual([listed.engineers[0].slug, listed.engineers[0].exists], ["installed-agent", true]);
+    assert.equal(listed.workers.length, 1);
+    assert.deepEqual([listed.workers[0].slug, listed.workers[0].exists], ["installed-agent", true]);
   } finally {
     await rm(root, { recursive: true, force: true });
   }

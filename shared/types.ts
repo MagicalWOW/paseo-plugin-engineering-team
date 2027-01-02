@@ -7,15 +7,15 @@ import {
 
 export { RESERVED_SLASH_COMMANDS, VALID_SLASH_COMMAND_NAME, toSlashCommandName };
 
-export const ENGINEER_SLUG_REGEX = /^[a-z0-9][a-z0-9_-]*$/;
+export const WORKER_SLUG_REGEX = /^[a-z0-9][a-z0-9_-]*$/;
 
-export const ENGINEER_LABEL_KEY = "paseo-engineers/engineer";
-export const ENGINEER_NAME_LABEL_KEY = "paseo-engineers/name";
-export const ENGINEER_GUILDS_LABEL_KEY = "paseo-engineers/guilds";
-export const ENGINEER_METADATA_KEY = "paseo-engineers";
-export const INITIAL_ENGINEER_METADATA_KEY = "paseo-engineers.initial";
+export const WORKER_LABEL_KEY = "factory/worker";
+export const WORKER_NAME_LABEL_KEY = "factory/name";
+export const WORKER_TEAMS_LABEL_KEY = "factory/teams";
+export const WORKER_METADATA_KEY = "factory";
+export const INITIAL_WORKER_METADATA_KEY = "factory.initial";
 
-export const ROUTING_TIMELINE_KIND = "engineer-routing";
+export const ROUTING_TIMELINE_KIND = "worker-routing";
 export const ROUTING_TIMELINE_VERSION = 1;
 
 const ProviderOptionValueSchema = z.union([
@@ -30,10 +30,10 @@ export type ProviderOptionValue = z.infer<typeof ProviderOptionValueSchema>;
 export const ModelConfigModeSchema = z.enum(["profile", "custom"]);
 export type ModelConfigMode = z.infer<typeof ModelConfigModeSchema>;
 
-export const EngineerConfigSchema = z.object({
-  slug: z.string().min(1).regex(ENGINEER_SLUG_REGEX),
+export const WorkerConfigSchema = z.object({
+  slug: z.string().min(1).regex(WORKER_SLUG_REGEX),
   name: z.string().min(1),
-  guilds: z.array(z.string().min(1)).default([]),
+  teams: z.array(z.string().min(1)).default([]),
   goal: z.string().default(""),
   jobDescription: z.string().default(""),
   successCriteria: z.string().default(""),
@@ -50,45 +50,45 @@ export const EngineerConfigSchema = z.object({
   globalSkillsEnabled: z.boolean().optional(),
 });
 
-export type EngineerConfig = z.infer<typeof EngineerConfigSchema>;
+export type WorkerConfig = z.infer<typeof WorkerConfigSchema>;
 
-export const ProjectEngineerAssignmentSchema = z.object({
+export const ProjectWorkerAssignmentSchema = z.object({
   default: z.boolean().optional(),
   projectMemoryEnabled: z.boolean().optional(),
   muteGlobalMemory: z.boolean().optional(),
   projectSkillsEnabled: z.boolean().optional(),
 });
 
-export type ProjectEngineerAssignment = z.infer<typeof ProjectEngineerAssignmentSchema>;
+export type ProjectWorkerAssignment = z.infer<typeof ProjectWorkerAssignmentSchema>;
 
-export const ProjectTeamConfigSchema = z.object({
+export const ProjectWorkforceConfigSchema = z.object({
   version: z.literal(1).default(1),
-  engineers: z.record(z.string(), ProjectEngineerAssignmentSchema).default({}),
+  workers: z.record(z.string(), ProjectWorkerAssignmentSchema).default({}),
 });
 
-export type ProjectTeamConfig = z.infer<typeof ProjectTeamConfigSchema>;
+export type ProjectWorkforceConfig = z.infer<typeof ProjectWorkforceConfigSchema>;
 
-export const ProjectTeamResultSchema = z.object({
-  config: ProjectTeamConfigSchema,
+export const ProjectWorkforceResultSchema = z.object({
+  config: ProjectWorkforceConfigSchema,
   configPath: z.string(),
   exists: z.boolean(),
   parseError: z.string().optional(),
 });
 
-export type ProjectTeamResult = z.infer<typeof ProjectTeamResultSchema>;
+export type ProjectWorkforceResult = z.infer<typeof ProjectWorkforceResultSchema>;
 
-export const ProjectTeamSummarySchema = z.object({
+export const ProjectWorkforceSummarySchema = z.object({
   projectId: z.string(),
   projectPath: z.string(),
   assignedCount: z.number().int().nonnegative().nullable(),
   defaultSlug: z.string().nullable(),
   status: z.enum(["ok", "invalid", "unavailable"]),
 });
-export type ProjectTeamSummary = z.infer<typeof ProjectTeamSummarySchema>;
+export type ProjectWorkforceSummary = z.infer<typeof ProjectWorkforceSummarySchema>;
 
-/** Return the slug of the default Engineer for a project, or null if none is set. */
-export function getDefaultProjectEngineerSlug(config: ProjectTeamConfig): string | null {
-  for (const [slug, assignment] of Object.entries(config.engineers)) {
+/** Return the slug of the default Worker for a project, or null if none is set. */
+export function getDefaultProjectWorkerSlug(config: ProjectWorkforceConfig): string | null {
+  for (const [slug, assignment] of Object.entries(config.workers)) {
     if (assignment.default === true) {
       return slug;
     }
@@ -98,40 +98,40 @@ export function getDefaultProjectEngineerSlug(config: ProjectTeamConfig): string
 
 /** Return true unless global memory is explicitly disabled (`false`). */
 export function isGlobalMemoryEnabled(
-  engineer: Pick<EngineerConfig, "globalMemoryEnabled">,
+  worker: Pick<WorkerConfig, "globalMemoryEnabled">,
 ): boolean {
-  return engineer.globalMemoryEnabled !== false;
+  return worker.globalMemoryEnabled !== false;
 }
 
 /** Return true unless global skills are explicitly disabled (`false`). */
 export function isGlobalSkillsEnabled(
-  engineer: Pick<EngineerConfig, "globalSkillsEnabled">,
+  worker: Pick<WorkerConfig, "globalSkillsEnabled">,
 ): boolean {
-  return engineer.globalSkillsEnabled !== false;
+  return worker.globalSkillsEnabled !== false;
 }
 
 /** Return true unless project memory is explicitly disabled (`false`). */
 export function isProjectMemoryEnabled(
-  assignment: Pick<ProjectEngineerAssignment, "projectMemoryEnabled">,
+  assignment: Pick<ProjectWorkerAssignment, "projectMemoryEnabled">,
 ): boolean {
   return assignment.projectMemoryEnabled !== false;
 }
 
 /** Return true unless global memory is explicitly muted (`true`) in this project. */
 export function isGlobalMemoryIncluded(
-  assignment: Pick<ProjectEngineerAssignment, "muteGlobalMemory">,
+  assignment: Pick<ProjectWorkerAssignment, "muteGlobalMemory">,
 ): boolean {
   return assignment.muteGlobalMemory !== true;
 }
 
 /** Return true unless project skills are explicitly disabled (`false`). */
 export function isProjectSkillsEnabled(
-  assignment: Pick<ProjectEngineerAssignment, "projectSkillsEnabled">,
+  assignment: Pick<ProjectWorkerAssignment, "projectSkillsEnabled">,
 ): boolean {
   return assignment.projectSkillsEnabled !== false;
 }
 
-const ActiveEngineerInstanceSchema = z.object({
+const ActiveWorkerInstanceSchema = z.object({
   agentId: z.string(),
   workspaceId: z.string(),
   workspaceName: z.string().nullable().optional(),
@@ -141,30 +141,30 @@ const ActiveEngineerInstanceSchema = z.object({
   model: z.string().nullable(),
 });
 
-export type ActiveEngineerInstance = z.infer<typeof ActiveEngineerInstanceSchema>;
+export type ActiveWorkerInstance = z.infer<typeof ActiveWorkerInstanceSchema>;
 
-export const WorkspaceEngineerEntrySchema = z.object({
-  engineer: EngineerConfigSchema,
+export const WorkspaceWorkerEntrySchema = z.object({
+  worker: WorkerConfigSchema,
   isDefault: z.boolean().optional(),
-  activeInstances: z.array(ActiveEngineerInstanceSchema),
+  activeInstances: z.array(ActiveWorkerInstanceSchema),
 });
 
-export type WorkspaceEngineerEntry = z.infer<typeof WorkspaceEngineerEntrySchema>;
+export type WorkspaceWorkerEntry = z.infer<typeof WorkspaceWorkerEntrySchema>;
 
-export const GuildSummarySchema = z.object({
+export const TeamSummarySchema = z.object({
   name: z.string(),
   slug: z.string(),
-  engineerSlugs: z.array(z.string()),
+  workerSlugs: z.array(z.string()),
   activeCount: z.number().int().nonnegative(),
 });
 
-export type GuildSummary = z.infer<typeof GuildSummarySchema>;
+export type TeamSummary = z.infer<typeof TeamSummarySchema>;
 
 export const RoutingDeliverySchema = z.object({
-  targetType: z.enum(["engineer", "guild"]),
+  targetType: z.enum(["worker", "team"]),
   targetHandle: z.string(),
-  engineerSlug: z.string(),
-  engineerName: z.string(),
+  workerSlug: z.string(),
+  workerName: z.string(),
   agentId: z.string(),
   action: z.enum(["started", "messaged"]),
 });
@@ -180,10 +180,10 @@ export const RoutingTimelineDataSchema = z.object({
 
 export type RoutingTimelineData = z.infer<typeof RoutingTimelineDataSchema>;
 
-export const EngineerAgentMetadataSchema = z.object({
-  engineerSlug: z.string().min(1),
-  engineerName: z.string().min(1).optional(),
-  guilds: z.array(z.string()).optional(),
+export const WorkerAgentMetadataSchema = z.object({
+  workerSlug: z.string().min(1),
+  workerName: z.string().min(1).optional(),
+  teams: z.array(z.string()).optional(),
   projectId: z.string().nullable().optional(),
   inlineContextInjected: z.boolean().optional(),
   pendingInlineContext: z.boolean().optional(),
@@ -194,11 +194,11 @@ export const KnowledgeTargetSchema = z.discriminatedUnion("scope", [
   z.object({
     scope: z.literal("project"),
     projectPath: z.string().min(1),
-    engineerSlug: z.string().min(1),
+    workerSlug: z.string().min(1),
   }),
   z.object({
     scope: z.literal("global"),
-    engineerSlug: z.string().min(1),
+    workerSlug: z.string().min(1),
   }),
 ]);
 
@@ -274,7 +274,7 @@ export const JournalChangeSchema = z.object({
 
 export type JournalChange = z.infer<typeof JournalChangeSchema>;
 
-/** Convert any display name or guild name into a clean lowercase slug. */
+/** Convert any display name or team name into a clean lowercase slug. */
 export function slugify(input: string): string {
   return input
     .trim()
@@ -284,11 +284,11 @@ export function slugify(input: string): string {
     .replace(/^[-_]+|[-_]+$/g, "");
 }
 
-/** Deduplicate and trim a list of guild labels while keeping first-seen display casing. */
-export function normalizeGuilds(guilds: readonly string[]): string[] {
+/** Deduplicate and trim a list of team labels while keeping first-seen display casing. */
+export function normalizeTeams(teams: readonly string[]): string[] {
   const seen = new Set<string>();
   const out: string[] = [];
-  for (const raw of guilds) {
+  for (const raw of teams) {
     const trimmed = raw.trim();
     if (!trimmed) continue;
     const key = slugify(trimmed);
@@ -299,12 +299,12 @@ export function normalizeGuilds(guilds: readonly string[]): string[] {
   return out;
 }
 
-/** Return unique lowercase guild slugs for an engineer. */
-export function engineerGuildSlugs(engineer: Pick<EngineerConfig, "guilds">): string[] {
+/** Return unique lowercase team slugs for a worker. */
+export function workerTeamSlugs(worker: Pick<WorkerConfig, "teams">): string[] {
   const out: string[] = [];
   const seen = new Set<string>();
-  for (const guild of engineer.guilds) {
-    const slug = slugify(guild);
+  for (const team of worker.teams) {
+    const slug = slugify(team);
     if (slug && !seen.has(slug)) {
       seen.add(slug);
       out.push(slug);
@@ -321,13 +321,13 @@ export function formatProviderModelSpec(provider: string, model?: string): strin
 }
 
 /**
- * Create a non-colliding copy of a global Engineer definition.
+ * Create a non-colliding copy of a global Worker definition.
  * Generates `<Name> Copy` / `<slug>-copy` (or `<Name> Copy 2` / `<slug>-copy-2`, ...).
  */
-export function buildDuplicateEngineer(
-  source: EngineerConfig,
+export function buildDuplicateWorker(
+  source: WorkerConfig,
   existingSlugs: readonly string[],
-): EngineerConfig {
+): WorkerConfig {
   const used = new Set(existingSlugs.map((s) => s.toLowerCase()));
   const baseSlug = source.slug.replace(/-copy(?:-\d+)?$/, "") || source.slug;
   const baseName = source.name.replace(/\s+Copy(?:\s+\d+)?$/, "").trim() || source.name;
@@ -346,7 +346,7 @@ export function buildDuplicateEngineer(
     ...source,
     slug: nextSlug,
     name: nextName,
-    guilds: [...source.guilds],
+    teams: [...source.teams],
     providerOptions: { ...source.providerOptions },
   };
 }

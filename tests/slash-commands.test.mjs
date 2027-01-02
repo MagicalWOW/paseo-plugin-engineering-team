@@ -5,15 +5,15 @@ import {
   dispatchTargetRpc,
   dreamStartRpc,
   learnRpc,
-  listEngineersRpc,
-  messageGuildRpc,
+  listWorkersRpc,
+  messageTeamRpc,
 } from "../shared/rpc.ts";
 import {
-  ENGINEER_METADATA_KEY,
   RESERVED_SLASH_COMMANDS,
+  WORKER_METADATA_KEY,
 } from "../shared/types.ts";
-import { registerTeamSlashCommands } from "../client/slash-commands.ts";
-import { createDeferred, makeEngineer } from "./helpers/mock-paseo.mjs";
+import { registerFactorySlashCommands } from "../client/slash-commands.ts";
+import { createDeferred, makeWorker } from "./helpers/mock-paseo.mjs";
 
 function flushMicrotasks(turns = 5) {
   let p = Promise.resolve();
@@ -65,14 +65,14 @@ function createSlashTestHarness({ onRpc, locale: initialLocale = "en" } = {}) {
       if (onRpc) {
         return onRpc(contract, input, rpcCalls.length);
       }
-      if (contract.name === listEngineersRpc.name) {
-        return { engineers: [], storageDir: "/tmp/engineers" };
+      if (contract.name === listWorkersRpc.name) {
+        return { workers: [], storageDir: "/tmp/workers" };
       }
       if (contract.name === dispatchTargetRpc.name) {
         return { deliveries: [], warnings: [], summary: "ok" };
       }
-      if (contract.name === messageGuildRpc.name) {
-        return { guild: input.guild, deliveries: [], warnings: [] };
+      if (contract.name === messageTeamRpc.name) {
+        return { team: input.team, deliveries: [], warnings: [] };
       }
       if (contract.name === dreamStartRpc.name) {
         return { dream: { status: "queued", jobId: "dream_1", error: null } };
@@ -148,25 +148,25 @@ function createSlashTestHarness({ onRpc, locale: initialLocale = "en" } = {}) {
   };
 }
 
-test("/engineer and /guild parse target, @ prefix, multiline messages, and empty args", async () => {
+test("/worker and /team parse target, @ prefix, multiline messages, and empty args", async () => {
   const harness = createSlashTestHarness();
-  const dispose = registerTeamSlashCommands(harness.client, harness.syncHub);
+  const dispose = registerFactorySlashCommands(harness.client, harness.syncHub);
   await flushMicrotasks();
 
   try {
-    const engineerCmd = harness.registered.get("engineer");
-    const guildCmd = harness.registered.get("guild");
-    assert.ok(engineerCmd);
-    assert.ok(guildCmd);
+    const workerCmd = harness.registered.get("worker");
+    const teamCmd = harness.registered.get("team");
+    assert.ok(workerCmd);
+    assert.ok(teamCmd);
 
-    // Empty /engineer opens team panel without calling dispatchTargetRpc
-    await engineerCmd.onSubmit({
+    // Empty /worker opens factory panel without calling dispatchTargetRpc
+    await workerCmd.onSubmit({
       workspace: { id: "ws_1" },
       workspaceLayout: harness.workspaceLayout,
       args: "   ",
     });
     assert.deepEqual(harness.openedPanels[0], {
-      target: { panelId: "team" },
+      target: { panelId: "factory" },
       options: undefined,
     });
     assert.equal(
@@ -174,8 +174,8 @@ test("/engineer and /guild parse target, @ prefix, multiline messages, and empty
       0,
     );
 
-    // /engineer target only strips leading @ and omits message
-    await engineerCmd.onSubmit({
+    // /worker target only strips leading @ and omits message
+    await workerCmd.onSubmit({
       workspace: { id: "ws_1" },
       workspaceLayout: harness.workspaceLayout,
       args: "  @frontenddev  ",
@@ -189,13 +189,13 @@ test("/engineer and /guild parse target, @ prefix, multiline messages, and empty
       },
     });
 
-    // /engineer with multiline message + focused agent tab
+    // /worker with multiline message + focused agent tab
     harness.setFocusedTab({
       id: "tab_a",
       panelId: "paseo/agent",
       params: { agentId: "agent_focus" },
     });
-    await engineerCmd.onSubmit({
+    await workerCmd.onSubmit({
       workspace: { id: "ws_1" },
       workspaceLayout: harness.workspaceLayout,
       args: "@frontenddev Line 1\nLine 2",
@@ -217,39 +217,39 @@ test("/engineer and /guild parse target, @ prefix, multiline messages, and empty
       panelId: "paseo/file",
       params: { path: "README.md" },
     });
-    await guildCmd.onSubmit({
+    await teamCmd.onSubmit({
       workspace: { id: "ws_1" },
       workspaceLayout: harness.workspaceLayout,
       args: "@qa Check this\nnow",
     });
     assert.deepEqual(harness.rpcCalls.at(-1), {
-      name: messageGuildRpc.name,
+      name: messageTeamRpc.name,
       input: {
         workspaceId: "ws_1",
-        guild: "qa",
+        team: "qa",
         message: "Check this\nnow",
         source: "slash",
       },
     });
 
-    // /guild rejects missing guild or missing message
+    // /team rejects missing team or missing message
     await assert.rejects(
       () =>
-        guildCmd.onSubmit({
+        teamCmd.onSubmit({
           workspace: { id: "ws_1" },
           workspaceLayout: harness.workspaceLayout,
           args: "   ",
         }),
-      /Usage: \/guild <guild> <message>/,
+      /Usage: \/team <team> <message>/,
     );
     await assert.rejects(
       () =>
-        guildCmd.onSubmit({
+        teamCmd.onSubmit({
           workspace: { id: "ws_1" },
           workspaceLayout: harness.workspaceLayout,
           args: "@qa   ",
         }),
-      /Usage: \/guild <guild> <message>/,
+      /Usage: \/team <team> <message>/,
     );
   } finally {
     dispose();
@@ -258,36 +258,37 @@ test("/engineer and /guild parse target, @ prefix, multiline messages, and empty
 
 test("dynamic slash commands normalize names, skip invalid/reserved names, deduplicate, and truncate descriptions", async () => {
   const longGoal = "Build ultra-fast accessible interfaces with consistent design tokens across all platforms";
-  const engineers = [
-    makeEngineer({ slug: "fe_dev", name: "FE Dev", guilds: ["QA", "2nd-tier", "plan"] }),
-    makeEngineer({ slug: "fe-dev", name: "FE Dash", guilds: [] }),
-    makeEngineer({ slug: "123dev", name: "Digit Dev", guilds: [] }),
-    makeEngineer({ slug: "qa", name: "QA Lead", guilds: ["QA"] }),
-    makeEngineer({ slug: "help", name: "Help Bot", guilds: [] }),
-    makeEngineer({ slug: "review", name: "Review Bot", guilds: [] }),
-    makeEngineer({ slug: "engineer", name: "Eng Bot", guilds: [] }),
-    makeEngineer({ slug: "docs", name: "Docs", goal: longGoal, guilds: ["Frontend"] }),
-    makeEngineer({
+  const workers = [
+    makeWorker({ slug: "fe_dev", name: "FE Dev", teams: ["QA", "2nd-tier", "plan"] }),
+    makeWorker({ slug: "fe-dev", name: "FE Dash", teams: [] }),
+    makeWorker({ slug: "123dev", name: "Digit Dev", teams: [] }),
+    makeWorker({ slug: "qa", name: "QA Lead", teams: ["QA"] }),
+    makeWorker({ slug: "help", name: "Help Bot", teams: [] }),
+    makeWorker({ slug: "review", name: "Review Bot", teams: [] }),
+    makeWorker({ slug: "worker", name: "Worker Bot", teams: [] }),
+    makeWorker({ slug: "factory", name: "Factory Bot", teams: ["workforce"] }),
+    makeWorker({ slug: "docs", name: "Docs", goal: longGoal, teams: ["Frontend"] }),
+    makeWorker({
       slug: "long-name",
       name: "Principal Distributed Systems Reliability Architect",
       goal: "Own incident response and SLOs across clusters",
-      guilds: [],
+      teams: [],
     }),
-    makeEngineer({ slug: "quiet", name: "Quiet Bot", goal: "", guilds: [] }),
-    makeEngineer({ slug: "exact-72", name: "Exact", goal: "x".repeat(64), guilds: [] }),
-    makeEngineer({ slug: "over-73", name: "Exact", goal: "x".repeat(65), guilds: [] }),
+    makeWorker({ slug: "quiet", name: "Quiet Bot", goal: "", teams: [] }),
+    makeWorker({ slug: "exact-72", name: "Exact", goal: "x".repeat(64), teams: [] }),
+    makeWorker({ slug: "over-73", name: "Exact", goal: "x".repeat(65), teams: [] }),
   ];
 
   const harness = createSlashTestHarness({
-    onRpc: async (contract, input) => {
-      if (contract.name === listEngineersRpc.name) {
-        return { engineers, storageDir: "/tmp/engineers" };
+    onRpc: async (contract) => {
+      if (contract.name === listWorkersRpc.name) {
+        return { workers, storageDir: "/tmp/workers" };
       }
       return { deliveries: [], warnings: [], summary: "ok" };
     },
   });
 
-  const dispose = registerTeamSlashCommands(harness.client, harness.syncHub);
+  const dispose = registerFactorySlashCommands(harness.client, harness.syncHub);
   await flushMicrotasks();
 
   try {
@@ -301,41 +302,43 @@ test("dynamic slash commands normalize names, skip invalid/reserved names, dedup
     });
     assert.equal(harness.rpcCalls.at(-1).input.target, "fe_dev");
 
-    // Digit-leading engineer & guild skipped
+    // Digit-leading worker & team skipped
     assert.equal(harness.registered.has("123dev"), false);
     assert.equal(harness.registered.has("2nd-tier"), false);
 
     // Reserved names are never dynamically overwritten
-    for (const reserved of ["help", "plan", "review", "clear", "status", "team"]) {
+    for (const reserved of ["help", "plan", "review", "clear", "status", "factory", "workforce", "workers", "teams"]) {
       assert.ok(RESERVED_SLASH_COMMANDS.has(reserved));
       assert.equal(harness.registered.has(reserved), false);
     }
+    assert.ok(RESERVED_SLASH_COMMANDS.has("worker"));
+    assert.ok(RESERVED_SLASH_COMMANDS.has("team"));
 
-    // Engineer wins over guild with identical slug ("qa")
+    // Worker wins over team with identical slug ("qa")
     const qaCmd = harness.registered.get("qa");
     assert.ok(qaCmd);
     assert.equal(harness.resolveText(qaCmd.argumentHint, "en"), "[message]");
     assert.equal(harness.resolveText(qaCmd.argumentHint, "zh-CN"), "[消息]");
 
-    // Guild command requires a message and dispatches with guildSlug
-    const frontendGuildCmd = harness.registered.get("frontend");
-    assert.ok(frontendGuildCmd);
-    assert.equal(harness.resolveText(frontendGuildCmd.argumentHint, "en"), "<message>");
-    assert.equal(harness.resolveText(frontendGuildCmd.argumentHint, "zh-CN"), "<消息>");
+    // Team command requires a message and dispatches with teamSlug
+    const frontendTeamCmd = harness.registered.get("frontend");
+    assert.ok(frontendTeamCmd);
+    assert.equal(harness.resolveText(frontendTeamCmd.argumentHint, "en"), "<message>");
+    assert.equal(harness.resolveText(frontendTeamCmd.argumentHint, "zh-CN"), "<消息>");
     assert.equal(
-      harness.resolveText(frontendGuildCmd.description, "zh-CN"),
-      "向公会 Frontend 中活跃的工程师发送消息",
+      harness.resolveText(frontendTeamCmd.description, "zh-CN"),
+      "向小组 Frontend 中活跃的专员发送消息",
     );
     await assert.rejects(
       () =>
-        frontendGuildCmd.onSubmit({
+        frontendTeamCmd.onSubmit({
           workspace: { id: "ws_1" },
           workspaceLayout: harness.workspaceLayout,
           args: "  ",
         }),
       /Usage: \/frontend <message>/,
     );
-    await frontendGuildCmd.onSubmit({
+    await frontendTeamCmd.onSubmit({
       workspace: { id: "ws_1" },
       workspaceLayout: harness.workspaceLayout,
       args: "review spacing",
@@ -393,31 +396,31 @@ test("monotonic syncVersion guard drops stale responses, honors dispose, and han
 
   const harness = createSlashTestHarness({
     onRpc: async (contract) => {
-      if (contract.name === listEngineersRpc.name) {
+      if (contract.name === listWorkersRpc.name) {
         listCalls += 1;
         if (listCalls === 1) return deferred1.promise;
         if (listCalls === 2) return deferred2.promise;
         if (listCalls === 3) return deferred3.promise;
         if (listCalls === 4) return deferred4.promise;
-        return { engineers: [makeEngineer({ slug: "gamma", name: "Gamma", guilds: [] })], storageDir: "/tmp" };
+        return { workers: [makeWorker({ slug: "gamma", name: "Gamma", teams: [] })], storageDir: "/tmp" };
       }
       return { deliveries: [], warnings: [], summary: "ok" };
     },
   });
 
-  const dispose = registerTeamSlashCommands(harness.client, harness.syncHub);
+  const dispose = registerFactorySlashCommands(harness.client, harness.syncHub);
 
   // Trigger second sync before first resolves; project/agent_lifecycle must NOT trigger sync
   harness.syncHub.emit({ reason: "project", timestamp: 1 });
   harness.syncHub.emit({ reason: "agent_lifecycle", timestamp: 2 });
   assert.equal(listCalls, 1);
 
-  harness.syncHub.emit({ reason: "engineers", timestamp: 3 });
+  harness.syncHub.emit({ reason: "workers", timestamp: 3 });
   assert.equal(listCalls, 2);
 
   // Fast RPC #2 finishes first -> registers /beta
   deferred2.resolve({
-    engineers: [makeEngineer({ slug: "beta", name: "Beta", guilds: [] })],
+    workers: [makeWorker({ slug: "beta", name: "Beta", teams: [] })],
     storageDir: "/tmp",
   });
   await flushMicrotasks();
@@ -425,7 +428,7 @@ test("monotonic syncVersion guard drops stale responses, honors dispose, and han
 
   // Slow stale RPC #1 finishes after -> ignored; /beta stays active without cleanup
   deferred1.resolve({
-    engineers: [makeEngineer({ slug: "alpha", name: "Alpha", guilds: [] })],
+    workers: [makeWorker({ slug: "alpha", name: "Alpha", teams: [] })],
     storageDir: "/tmp",
   });
   await flushMicrotasks();
@@ -442,16 +445,16 @@ test("monotonic syncVersion guard drops stale responses, honors dispose, and han
   assert.equal(harness.registered.has("beta"), true);
 
   // Fourth call starts, then dispose() before it resolves -> late resolution ignored
-  harness.syncHub.emit({ reason: "engineers", timestamp: 5 });
+  harness.syncHub.emit({ reason: "workers", timestamp: 5 });
   assert.equal(listCalls, 4);
   dispose();
   assert.equal(harness.subscribers.size, 0);
   assert.equal(harness.cleanupCalls.includes("beta"), true);
-  assert.equal(harness.cleanupCalls.includes("engineer"), true);
-  assert.equal(harness.cleanupCalls.includes("guild"), true);
+  assert.equal(harness.cleanupCalls.includes("worker"), true);
+  assert.equal(harness.cleanupCalls.includes("team"), true);
 
   deferred4.resolve({
-    engineers: [makeEngineer({ slug: "late", name: "Late", guilds: [] })],
+    workers: [makeWorker({ slug: "late", name: "Late", teams: [] })],
     storageDir: "/tmp",
   });
   await flushMicrotasks();
@@ -462,32 +465,32 @@ test("openDeliveredTabs opens reveal/background only for single started deliveri
   let nextDeliveries = [];
   const harness = createSlashTestHarness({
     onRpc: async (contract) => {
-      if (contract.name === listEngineersRpc.name) {
-        return { engineers: [], storageDir: "/tmp" };
+      if (contract.name === listWorkersRpc.name) {
+        return { workers: [], storageDir: "/tmp" };
       }
       return { deliveries: nextDeliveries, warnings: [], summary: "ok" };
     },
   });
 
-  const dispose = registerTeamSlashCommands(harness.client, harness.syncHub);
+  const dispose = registerFactorySlashCommands(harness.client, harness.syncHub);
   await flushMicrotasks();
 
   try {
-    const engineerCmd = harness.registered.get("engineer");
-    assert.ok(engineerCmd);
+    const workerCmd = harness.registered.get("worker");
+    assert.ok(workerCmd);
 
     // 1 started, no message -> reveal
     nextDeliveries = [
       {
-        targetType: "engineer",
+        targetType: "worker",
         targetHandle: "@fe",
-        engineerSlug: "fe",
-        engineerName: "FE",
+        workerSlug: "fe",
+        workerName: "FE",
         agentId: "agent_new_1",
         action: "started",
       },
     ];
-    await engineerCmd.onSubmit({
+    await workerCmd.onSubmit({
       workspace: { id: "ws_1" },
       workspaceLayout: harness.workspaceLayout,
       args: "fe",
@@ -498,7 +501,7 @@ test("openDeliveredTabs opens reveal/background only for single started deliveri
     });
 
     // 1 started, with message -> background
-    await engineerCmd.onSubmit({
+    await workerCmd.onSubmit({
       workspace: { id: "ws_1" },
       workspaceLayout: harness.workspaceLayout,
       args: "fe hello",
@@ -513,15 +516,15 @@ test("openDeliveredTabs opens reveal/background only for single started deliveri
     // 1 messaged -> do NOT open
     nextDeliveries = [
       {
-        targetType: "engineer",
+        targetType: "worker",
         targetHandle: "@fe",
-        engineerSlug: "fe",
-        engineerName: "FE",
+        workerSlug: "fe",
+        workerName: "FE",
         agentId: "agent_existing",
         action: "messaged",
       },
     ];
-    await engineerCmd.onSubmit({
+    await workerCmd.onSubmit({
       workspace: { id: "ws_1" },
       workspaceLayout: harness.workspaceLayout,
       args: "fe ping",
@@ -530,7 +533,7 @@ test("openDeliveredTabs opens reveal/background only for single started deliveri
 
     // 0 deliveries -> do NOT open
     nextDeliveries = [];
-    await engineerCmd.onSubmit({
+    await workerCmd.onSubmit({
       workspace: { id: "ws_1" },
       workspaceLayout: harness.workspaceLayout,
       args: "fe ping",
@@ -540,23 +543,23 @@ test("openDeliveredTabs opens reveal/background only for single started deliveri
     // 2 started deliveries -> do NOT open
     nextDeliveries = [
       {
-        targetType: "engineer",
+        targetType: "worker",
         targetHandle: "@fe",
-        engineerSlug: "fe",
-        engineerName: "FE",
+        workerSlug: "fe",
+        workerName: "FE",
         agentId: "a1",
         action: "started",
       },
       {
-        targetType: "engineer",
+        targetType: "worker",
         targetHandle: "@be",
-        engineerSlug: "be",
-        engineerName: "BE",
+        workerSlug: "be",
+        workerName: "BE",
         agentId: "a2",
         action: "started",
       },
     ];
-    await engineerCmd.onSubmit({
+    await workerCmd.onSubmit({
       workspace: { id: "ws_1" },
       workspaceLayout: harness.workspaceLayout,
       args: "fe ping",
@@ -567,15 +570,15 @@ test("openDeliveredTabs opens reveal/background only for single started deliveri
     harness.setThrowOnOpen(true);
     nextDeliveries = [
       {
-        targetType: "engineer",
+        targetType: "worker",
         targetHandle: "@fe",
-        engineerSlug: "fe",
-        engineerName: "FE",
+        workerSlug: "fe",
+        workerName: "FE",
         agentId: "a3",
         action: "started",
       },
     ];
-    await engineerCmd.onSubmit({
+    await workerCmd.onSubmit({
       workspace: { id: "ws_1" },
       workspaceLayout: harness.workspaceLayout,
       args: "fe",
@@ -585,11 +588,11 @@ test("openDeliveredTabs opens reveal/background only for single started deliveri
   }
 });
 
-test("/dream and /learn parse arguments, enforce focused engineer guard, handle collisions, and clean up on dispose", async () => {
-  const engineers = [
-    makeEngineer({ slug: "dream", name: "Dream Bot", guilds: ["learn"] }),
-    makeEngineer({ slug: "learn", name: "Learn Bot", guilds: ["Ops"] }),
-    makeEngineer({ slug: "collide", name: "Collide Bot", guilds: [] }),
+test("/dream and /learn parse arguments, enforce focused worker guard, handle collisions, and clean up on dispose", async () => {
+  const workers = [
+    makeWorker({ slug: "dream", name: "Dream Bot", teams: ["learn"] }),
+    makeWorker({ slug: "learn", name: "Learn Bot", teams: ["Ops"] }),
+    makeWorker({ slug: "collide", name: "Collide Bot", teams: [] }),
   ];
 
   const warnings = [];
@@ -597,9 +600,9 @@ test("/dream and /learn parse arguments, enforce focused engineer guard, handle 
   console.warn = (...args) => warnings.push(args.join(" "));
 
   const innerHarness = createSlashTestHarness({
-    onRpc: async (contract, input) => {
-      if (contract.name === listEngineersRpc.name) {
-        return { engineers, storageDir: "/tmp/engineers" };
+    onRpc: async (contract) => {
+      if (contract.name === listWorkersRpc.name) {
+        return { workers, storageDir: "/tmp/workers" };
       }
       if (contract.name === dreamStartRpc.name) {
         return { dream: { status: "queued", jobId: "d1", error: null } };
@@ -619,7 +622,7 @@ test("/dream and /learn parse arguments, enforce focused engineer guard, handle 
     return origAdd(contribution);
   };
 
-  const dispose = registerTeamSlashCommands(innerHarness.client, innerHarness.syncHub);
+  const dispose = registerFactorySlashCommands(innerHarness.client, innerHarness.syncHub);
   await flushMicrotasks();
 
   try {
@@ -637,14 +640,14 @@ test("/dream and /learn parse arguments, enforce focused engineer guard, handle 
     assert.equal(innerHarness.registered.has("collide"), false);
     assert.ok(warnings.some((w) => w.includes("/collide") && w.includes("Command already registered")));
 
-    const engineerAgent = {
+    const workerAgent = {
       id: "agent_fe",
-      metadata: { [ENGINEER_METADATA_KEY]: { engineerSlug: "fe" } },
+      metadata: { [WORKER_METADATA_KEY]: { workerSlug: "fe" } },
     };
 
-    // Focused engineer guard rejects non-engineer / malformed metadata without calling RPC
+    // Focused worker guard rejects non-worker / malformed metadata without calling RPC
     const beforeRpcCount = innerHarness.rpcCalls.length;
-    for (const badMeta of [{}, { [ENGINEER_METADATA_KEY]: { bad: true } }]) {
+    for (const badMeta of [{}, { [WORKER_METADATA_KEY]: { bad: true } }]) {
       await assert.rejects(
         () =>
           dreamCmd.onSubmit({
@@ -652,7 +655,7 @@ test("/dream and /learn parse arguments, enforce focused engineer guard, handle 
             agent: { id: "agent_plain", metadata: badMeta },
             args: "",
           }),
-        /Run \/dream from an active Engineer tab\./,
+        /Run \/dream from an active Worker tab\./,
       );
       await assert.rejects(
         () =>
@@ -661,36 +664,36 @@ test("/dream and /learn parse arguments, enforce focused engineer guard, handle 
             agent: { id: "agent_plain", metadata: badMeta },
             args: "project test",
           }),
-        /Run \/learn from an active Engineer tab\./,
+        /Run \/learn from an active Worker tab\./,
       );
     }
     assert.equal(innerHarness.rpcCalls.length, beforeRpcCount);
 
     // /dream parsing
-    await dreamCmd.onSubmit({ workspace: { id: "ws_1" }, agent: engineerAgent, args: "   " });
+    await dreamCmd.onSubmit({ workspace: { id: "ws_1" }, agent: workerAgent, args: "   " });
     assert.deepEqual(innerHarness.rpcCalls.at(-1), {
       name: dreamStartRpc.name,
       input: { workspaceId: "ws_1", agentId: "agent_fe", scope: "project" },
     });
-    await dreamCmd.onSubmit({ workspace: { id: "ws_1" }, agent: engineerAgent, args: "project" });
+    await dreamCmd.onSubmit({ workspace: { id: "ws_1" }, agent: workerAgent, args: "project" });
     assert.equal(innerHarness.rpcCalls.at(-1).input.scope, "project");
-    await dreamCmd.onSubmit({ workspace: { id: "ws_1" }, agent: engineerAgent, args: "  GLOBAL  " });
+    await dreamCmd.onSubmit({ workspace: { id: "ws_1" }, agent: workerAgent, args: "  GLOBAL  " });
     assert.equal(innerHarness.rpcCalls.at(-1).input.scope, "global");
 
     for (const badArgs of ["shared", "project extra", "bogus"]) {
       await assert.rejects(
-        () => dreamCmd.onSubmit({ workspace: { id: "ws_1" }, agent: engineerAgent, args: badArgs }),
+        () => dreamCmd.onSubmit({ workspace: { id: "ws_1" }, agent: workerAgent, args: badArgs }),
         /Usage: \/dream \[project\|global\]/,
       );
     }
 
     // /learn parsing
-    await learnCmd.onSubmit({ workspace: { id: "ws_1" }, agent: engineerAgent, args: "   " });
+    await learnCmd.onSubmit({ workspace: { id: "ws_1" }, agent: workerAgent, args: "   " });
     assert.deepEqual(innerHarness.rpcCalls.at(-1), {
       name: learnRpc.name,
       input: { workspaceId: "ws_1", agentId: "agent_fe", scope: "project", instructions: "" },
     });
-    await learnCmd.onSubmit({ workspace: { id: "ws_1" }, agent: engineerAgent, args: "project" });
+    await learnCmd.onSubmit({ workspace: { id: "ws_1" }, agent: workerAgent, args: "project" });
     assert.deepEqual(innerHarness.rpcCalls.at(-1).input, {
       workspaceId: "ws_1",
       agentId: "agent_fe",
@@ -699,7 +702,7 @@ test("/dream and /learn parse arguments, enforce focused engineer guard, handle 
     });
     await learnCmd.onSubmit({
       workspace: { id: "ws_1" },
-      agent: engineerAgent,
+      agent: workerAgent,
       args: "global keep tests fast",
     });
     assert.deepEqual(innerHarness.rpcCalls.at(-1).input, {
@@ -710,7 +713,7 @@ test("/dream and /learn parse arguments, enforce focused engineer guard, handle 
     });
     await learnCmd.onSubmit({
       workspace: { id: "ws_1" },
-      agent: engineerAgent,
+      agent: workerAgent,
       args: "always run bin/check",
     });
     assert.deepEqual(innerHarness.rpcCalls.at(-1).input, {
@@ -721,7 +724,7 @@ test("/dream and /learn parse arguments, enforce focused engineer guard, handle 
     });
     await learnCmd.onSubmit({
       workspace: { id: "ws_1" },
-      agent: engineerAgent,
+      agent: workerAgent,
       args: "shared helper note",
     });
     assert.deepEqual(innerHarness.rpcCalls.at(-1).input, {

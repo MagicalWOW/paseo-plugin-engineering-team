@@ -15,10 +15,10 @@ import {
   knowledgeListRpc,
   knowledgeWriteRpc,
   learnRpc,
-  saveEngineerRpc,
-  saveProjectTeamRpc,
+  saveWorkerRpc,
+  saveProjectWorkforceRpc,
 } from "../shared/rpc.ts";
-import { ENGINEER_METADATA_KEY } from "../shared/types.ts";
+import { WORKER_METADATA_KEY } from "../shared/types.ts";
 import {
   getDreamStateForTarget,
   recoverAbandonedDreamJobs,
@@ -27,15 +27,15 @@ import {
 import { clearAllTurnBaselines } from "../server/journal.ts";
 import { DREAM_METADATA_KEY, MAX_MEMORY_FILE_BYTES } from "../server/knowledge.ts";
 import { handleTurnMentions } from "../server/mentions.ts";
-import { saveEngineer, writeProjectTeam } from "../server/storage.ts";
-import { createEngineerTools } from "../server/tools.ts";
+import { saveWorker, writeProjectWorkforce } from "../server/storage.ts";
+import { createFactoryTools } from "../server/tools.ts";
 import {
   createDeferred,
   createMockPaseo,
   createMockPluginServer,
   createTempEnv,
   makeAgent,
-  makeEngineer,
+  makeWorker,
   makeHookAgent,
   makeWorkspace,
   waitFor,
@@ -53,28 +53,28 @@ test("dreaming is threshold-only, has no timers, returns immediately without hol
   assert.doesNotMatch(dreamingSrc, /\bsetInterval\s*\(/);
   assert.doesNotMatch(dreamingSrc, /\bsetTimeout\s*\(/);
 
-  const env = await createTempEnv("paseo-engineers-dream-thresh-");
+  const env = await createTempEnv("factory-dream-thresh-");
   const server = createMockPluginServer();
   const cleanup = contribute(server);
 
   try {
-    await saveEngineer(makeEngineer({ slug: "fe", name: "FE", provider: "codex", model: "gpt-5.4" }));
-    await writeProjectTeam(env.projectDir, {
+    await saveWorker(makeWorker({ slug: "fe", name: "FE", provider: "codex", model: "gpt-5.4" }));
+    await writeProjectWorkforce(env.projectDir, {
       version: 1,
-      engineers: { fe: { projectMemoryEnabled: true, projectSkillsEnabled: true } },
+      workers: { fe: { projectMemoryEnabled: true, projectSkillsEnabled: true } },
     });
-    const target = { scope: "project", projectPath: env.projectDir, engineerSlug: "fe" };
-    const memPath = path.join(env.projectDir, ".paseo", "engineers", "fe", "memory.md");
-    const decPath = path.join(env.projectDir, ".paseo", "engineers", "fe", "decisions.md");
+    const target = { scope: "project", projectPath: env.projectDir, workerSlug: "fe" };
+    const memPath = path.join(env.projectDir, ".paseo-factory", "workers", "fe", "memory.md");
+    const decPath = path.join(env.projectDir, ".paseo-factory", "workers", "fe", "decisions.md");
     await mkdir(path.dirname(memPath), { recursive: true });
 
     const ws = makeWorkspace({ id: "ws_d1", projectId: "prj_d1", projectRootPath: env.projectDir });
-    const engAgent = makeAgent({ id: "agent_fe", workspaceId: "ws_d1", engineerSlug: "fe", engineerName: "FE" });
+    const engAgent = makeAgent({ id: "agent_fe", workspaceId: "ws_d1", workerSlug: "fe", workerName: "FE" });
     const hookEng = makeHookAgent({
       id: "agent_fe",
       workspaceId: "ws_d1",
       cwd: env.projectDir,
-      metadata: { [ENGINEER_METADATA_KEY]: { engineerSlug: "fe" } },
+      metadata: { [WORKER_METADATA_KEY]: { workerSlug: "fe" } },
     });
 
     const runGate = createDeferred();
@@ -185,7 +185,7 @@ test("dreaming is threshold-only, has no timers, returns immediately without hol
     assert.equal(dreamMock.calls.agentsSend.length, 0);
     assert.equal(dreamMock.calls.standaloneAgentsCreate.length, 0);
 
-    const skillTool = createEngineerTools().find((t) => t.name === "engineers_skill_manage");
+    const skillTool = createFactoryTools().find((t) => t.name === "factory_skill_manage");
     const toolRes = await skillTool.execute(
       { action: "list" },
       { paseo: dreamMock.paseo, agent: dreamAgent, notifications: {}, signal: new AbortController().signal },
@@ -203,7 +203,7 @@ test("dreaming is threshold-only, has no timers, returns immediately without hol
     );
     assert.deepEqual(
       await server.invokeRpc(contextDriftRpc, { workspaceId: "ws_d1", agentId: dreamAgent.id }, { paseo: dreamMock.paseo }),
-      { engineerSlug: null, stale: false },
+      { workerSlug: null, stale: false },
     );
   } finally {
     clearAllTurnBaselines();
@@ -213,7 +213,7 @@ test("dreaming is threshold-only, has no timers, returns immediately without hol
 });
 
 test("dream settings RPC and resolveDreamAgentConfig priority chain", async () => {
-  const env = await createTempEnv("paseo-engineers-dream-model-");
+  const env = await createTempEnv("factory-dream-model-");
   const server = createMockPluginServer();
   const cleanup = contribute(server);
 
@@ -269,15 +269,15 @@ test("dream settings RPC and resolveDreamAgentConfig priority chain", async () =
       ],
     });
 
-    const customEng = makeEngineer({
+    const customEng = makeWorker({
       provider: "gemini",
       model: "2.5-pro",
       modeId: "plan",
       thinkingOptionId: "high",
       providerOptions: { strict: true },
     });
-    const profileEng = makeEngineer({ modelConfigMode: "profile", agentProfileId: "prof_eng", provider: "" });
-    const bareEng = makeEngineer({ modelConfigMode: "custom", provider: "", model: "" });
+    const profileEng = makeWorker({ modelConfigMode: "profile", agentProfileId: "prof_eng", provider: "" });
+    const bareEng = makeWorker({ modelConfigMode: "custom", provider: "", model: "" });
 
     // 1. Dream profile override wins
     assert.deepEqual(
@@ -294,16 +294,16 @@ test("dream settings RPC and resolveDreamAgentConfig priority chain", async () =
       await resolveDreamAgentConfig(mock.paseo, customEng, { mode: "custom", provider: "codex", model: "mini" }),
       { provider: "codex/mini" },
     );
-    // 3. Inherit -> engineer profile (and missing throws UNAVAILABLE)
+    // 3. Inherit -> worker profile (and missing throws UNAVAILABLE)
     assert.deepEqual(
       await resolveDreamAgentConfig(mock.paseo, profileEng, { mode: "inherit" }),
       { provider: "codex/gpt-5.4" },
     );
     await assert.rejects(
-      () => resolveDreamAgentConfig(mock.paseo, makeEngineer({ modelConfigMode: "profile", agentProfileId: "gone" }), { mode: "inherit" }),
+      () => resolveDreamAgentConfig(mock.paseo, makeWorker({ modelConfigMode: "profile", agentProfileId: "gone" }), { mode: "inherit" }),
       /UNAVAILABLE/,
     );
-    // 4. Inherit -> engineer custom
+    // 4. Inherit -> worker custom
     assert.deepEqual(
       await resolveDreamAgentConfig(mock.paseo, customEng, { mode: "inherit" }),
       { provider: "gemini/2.5-pro", modeId: "plan", thinkingOptionId: "high", options: { strict: true } },
@@ -329,7 +329,7 @@ test("dream settings RPC and resolveDreamAgentConfig priority chain", async () =
 });
 
 test("auto dreaming suppresses unchanged oversize digests, enforces 10-minute cooldown, and manual bypasses both (respecting BUSY)", async () => {
-  const env = await createTempEnv("paseo-engineers-dream-cooldown-");
+  const env = await createTempEnv("factory-dream-cooldown-");
   const server = createMockPluginServer();
   const cleanup = contribute(server);
   const realNow = Date.now;
@@ -337,13 +337,13 @@ test("auto dreaming suppresses unchanged oversize digests, enforces 10-minute co
   Date.now = () => fakeNow;
 
   try {
-    await saveEngineer(makeEngineer({ slug: "fe", name: "FE", provider: "codex" }));
-    await writeProjectTeam(env.projectDir, {
+    await saveWorker(makeWorker({ slug: "fe", name: "FE", provider: "codex" }));
+    await writeProjectWorkforce(env.projectDir, {
       version: 1,
-      engineers: { fe: { projectMemoryEnabled: true } },
+      workers: { fe: { projectMemoryEnabled: true } },
     });
-    const target = { scope: "project", projectPath: env.projectDir, engineerSlug: "fe" };
-    const memPath = path.join(env.projectDir, ".paseo", "engineers", "fe", "memory.md");
+    const target = { scope: "project", projectPath: env.projectDir, workerSlug: "fe" };
+    const memPath = path.join(env.projectDir, ".paseo-factory", "workers", "fe", "memory.md");
     await mkdir(path.dirname(memPath), { recursive: true });
     await writeFile(memPath, makeLines(201, "a"), "utf8");
 
@@ -352,7 +352,7 @@ test("auto dreaming suppresses unchanged oversize digests, enforces 10-minute co
       id: "agent_cd",
       workspaceId: "ws_cd",
       cwd: env.projectDir,
-      metadata: { [ENGINEER_METADATA_KEY]: { engineerSlug: "fe" } },
+      metadata: { [WORKER_METADATA_KEY]: { workerSlug: "fe" } },
     });
 
     const manualGate = createDeferred();
@@ -440,18 +440,18 @@ test("auto dreaming suppresses unchanged oversize digests, enforces 10-minute co
 });
 
 test("single undoable dream batch consolidates memory, decisions, append-only archive, and new topics; handles archive failure", async () => {
-  const env = await createTempEnv("paseo-engineers-dream-batch-");
+  const env = await createTempEnv("factory-dream-batch-");
   const server = createMockPluginServer();
   const cleanup = contribute(server);
 
   try {
-    await saveEngineer(makeEngineer({ slug: "fe", name: "FE", provider: "codex" }));
-    await writeProjectTeam(env.projectDir, {
+    await saveWorker(makeWorker({ slug: "fe", name: "FE", provider: "codex" }));
+    await writeProjectWorkforce(env.projectDir, {
       version: 1,
-      engineers: { fe: { projectMemoryEnabled: true } },
+      workers: { fe: { projectMemoryEnabled: true } },
     });
-    const target = { scope: "project", projectPath: env.projectDir, engineerSlug: "fe" };
-    const baseDir = path.join(env.projectDir, ".paseo", "engineers", "fe");
+    const target = { scope: "project", projectPath: env.projectDir, workerSlug: "fe" };
+    const baseDir = path.join(env.projectDir, ".paseo-factory", "workers", "fe");
     await mkdir(baseDir, { recursive: true });
     await writeFile(path.join(baseDir, "memory.md"), "old mem\n", "utf8");
     await writeFile(path.join(baseDir, "decisions.md"), "old decision rationale\n", "utf8");
@@ -508,18 +508,18 @@ test("single undoable dream batch consolidates memory, decisions, append-only ar
 });
 
 test("dreaming rejects malformed, blank destructive, oversized, topic-overwrite, non-idle, and rejected outputs without mutating disk", async () => {
-  const env = await createTempEnv("paseo-engineers-dream-errors-");
+  const env = await createTempEnv("factory-dream-errors-");
   const server = createMockPluginServer();
   const cleanup = contribute(server);
 
   try {
-    await saveEngineer(makeEngineer({ slug: "fe", name: "FE", provider: "codex" }));
-    await writeProjectTeam(env.projectDir, {
+    await saveWorker(makeWorker({ slug: "fe", name: "FE", provider: "codex" }));
+    await writeProjectWorkforce(env.projectDir, {
       version: 1,
-      engineers: { fe: { projectMemoryEnabled: true } },
+      workers: { fe: { projectMemoryEnabled: true } },
     });
-    const target = { scope: "project", projectPath: env.projectDir, engineerSlug: "fe" };
-    const baseDir = path.join(env.projectDir, ".paseo", "engineers", "fe");
+    const target = { scope: "project", projectPath: env.projectDir, workerSlug: "fe" };
+    const baseDir = path.join(env.projectDir, ".paseo-factory", "workers", "fe");
     await mkdir(path.join(baseDir, "memory"), { recursive: true });
     await writeFile(path.join(baseDir, "memory.md"), "keep me\n", "utf8");
     await writeFile(path.join(baseDir, "decisions.md"), "keep rationale\n", "utf8");
@@ -563,22 +563,22 @@ test("dreaming rejects malformed, blank destructive, oversized, topic-overwrite,
 });
 
 test("dreaming handles stale base revision abort, mid-flight off/mute cancellation, and reload recovery", async () => {
-  const env = await createTempEnv("paseo-engineers-dream-races-");
+  const env = await createTempEnv("factory-dream-races-");
   const server = createMockPluginServer();
   const cleanup = contribute(server);
 
   try {
-    const eng = makeEngineer({ slug: "fe", name: "FE", provider: "codex", globalMemoryEnabled: true });
-    await saveEngineer(eng);
-    await writeProjectTeam(env.projectDir, {
+    const eng = makeWorker({ slug: "fe", name: "FE", provider: "codex", globalMemoryEnabled: true });
+    await saveWorker(eng);
+    await writeProjectWorkforce(env.projectDir, {
       version: 1,
-      engineers: { fe: { projectMemoryEnabled: true } },
+      workers: { fe: { projectMemoryEnabled: true } },
     });
 
-    const projTarget = { scope: "project", projectPath: env.projectDir, engineerSlug: "fe" };
-    const globalTarget = { scope: "global", engineerSlug: "fe" };
-    const projMemPath = path.join(env.projectDir, ".paseo", "engineers", "fe", "memory.md");
-    const globalMemPath = path.join(path.dirname(env.engineersDir), "memory", "fe", "memory.md");
+    const projTarget = { scope: "project", projectPath: env.projectDir, workerSlug: "fe" };
+    const globalTarget = { scope: "global", workerSlug: "fe" };
+    const projMemPath = path.join(env.projectDir, ".paseo-factory", "workers", "fe", "memory.md");
+    const globalMemPath = path.join(path.dirname(env.workersDir), "memory", "fe", "memory.md");
     await mkdir(path.dirname(projMemPath), { recursive: true });
     await mkdir(path.dirname(globalMemPath), { recursive: true });
     await writeFile(projMemPath, "initial\n", "utf8");
@@ -618,8 +618,8 @@ test("dreaming handles stale base revision abort, mid-flight off/mute cancellati
     await server.invokeRpc(dreamStartRpc, { target: projTarget }, { paseo: offProjMock.paseo });
     await waitFor(() => offProjMock.calls.agentRuns.length === 1);
     await server.invokeRpc(
-      saveProjectTeamRpc,
-      { projectPath: env.projectDir, config: { version: 1, engineers: { fe: { projectMemoryEnabled: false } } } },
+      saveProjectWorkforceRpc,
+      { projectPath: env.projectDir, config: { version: 1, workers: { fe: { projectMemoryEnabled: false } } } },
       { paseo: offProjMock.paseo },
     );
     assert.equal((await getDreamStateForTarget(projTarget, `project:${env.projectDir}:fe`)).status, "canceled");
@@ -639,8 +639,8 @@ test("dreaming handles stale base revision abort, mid-flight off/mute cancellati
     await server.invokeRpc(dreamStartRpc, { target: globalTarget }, { paseo: offGlobalMock.paseo });
     await waitFor(() => offGlobalMock.calls.agentRuns.length === 1);
     await server.invokeRpc(
-      saveEngineerRpc,
-      { engineer: { ...eng, globalMemoryEnabled: false } },
+      saveWorkerRpc,
+      { worker: { ...eng, globalMemoryEnabled: false } },
       { paseo: offGlobalMock.paseo },
     );
     assert.equal((await getDreamStateForTarget(globalTarget, "global:fe")).status, "canceled");
@@ -650,15 +650,15 @@ test("dreaming handles stale base revision abort, mid-flight off/mute cancellati
 
     // 4. Mid-flight muteGlobalMemory -> true immediately cancels project-triggered global dream and clears lastInputDigest
     await writeFile(globalMemPath, makeLines(205, "mute-global"), "utf8");
-    await server.invokeRpc(saveEngineerRpc, { engineer: { ...eng, globalMemoryEnabled: true } }, { paseo: offGlobalMock.paseo });
+    await server.invokeRpc(saveWorkerRpc, { worker: { ...eng, globalMemoryEnabled: true } }, { paseo: offGlobalMock.paseo });
     await server.invokeRpc(
-      saveProjectTeamRpc,
-      { projectPath: env.projectDir, config: { version: 1, engineers: { fe: { muteGlobalMemory: false } } } },
+      saveProjectWorkforceRpc,
+      { projectPath: env.projectDir, config: { version: 1, workers: { fe: { muteGlobalMemory: false } } } },
       { paseo: offGlobalMock.paseo },
     );
     const muteGate = createDeferred();
     const ws = makeWorkspace({ id: "ws_m", projectId: "prj_r", projectRootPath: env.projectDir });
-    const agentM = makeAgent({ id: "agent_m", workspaceId: "ws_m", engineerSlug: "fe", engineerName: "FE" });
+    const agentM = makeAgent({ id: "agent_m", workspaceId: "ws_m", workerSlug: "fe", workerName: "FE" });
     const muteMock = createMockPaseo({
       projects: [{ projectId: "prj_r", projectDisplayName: "R", projectRootPath: env.projectDir }],
       workspaces: [ws],
@@ -675,8 +675,8 @@ test("dreaming handles stale base revision abort, mid-flight off/mute cancellati
     );
     await waitFor(() => muteMock.calls.agentRuns.length === 1);
     await server.invokeRpc(
-      saveProjectTeamRpc,
-      { projectPath: env.projectDir, config: { version: 1, engineers: { fe: { muteGlobalMemory: true } } } },
+      saveProjectWorkforceRpc,
+      { projectPath: env.projectDir, config: { version: 1, workers: { fe: { muteGlobalMemory: true } } } },
       { paseo: muteMock.paseo },
     );
 
@@ -703,15 +703,15 @@ test("dreaming handles stale base revision abort, mid-flight off/mute cancellati
       }),
     });
     await server.invokeRpc(
-      saveProjectTeamRpc,
-      { projectPath: env.projectDir, config: { version: 1, engineers: { fe: { muteGlobalMemory: false } } } },
+      saveProjectWorkforceRpc,
+      { projectPath: env.projectDir, config: { version: 1, workers: { fe: { muteGlobalMemory: false } } } },
       { paseo: retryMock.paseo },
     );
     const hookM = makeHookAgent({
       id: "agent_m",
       workspaceId: "ws_m",
       cwd: env.projectDir,
-      metadata: { [ENGINEER_METADATA_KEY]: { engineerSlug: "fe" } },
+      metadata: { [WORKER_METADATA_KEY]: { workerSlug: "fe" } },
     });
     await server.invokeHook("agent.turn.after", { agent: hookM, turnId: "t_after_unmute" }, { paseo: retryMock.paseo });
     await waitFor(() => retryMock.calls.agentRuns.length === 1);
@@ -752,21 +752,21 @@ test("dreaming handles stale base revision abort, mid-flight off/mute cancellati
   }
 });
 
-test("saveEngineerRpc and saveProjectTeamRpc detect omitted (ON) -> explicit false (OFF) transitions and cancel active dreams", async () => {
-  const env = await createTempEnv("paseo-engineers-dream-default-on-cancel-");
+test("saveWorkerRpc and saveProjectWorkforceRpc detect omitted (ON) -> explicit false (OFF) transitions and cancel active dreams", async () => {
+  const env = await createTempEnv("factory-dream-default-on-cancel-");
   const server = createMockPluginServer();
   const cleanup = contribute(server);
 
   try {
-    const eng = makeEngineer({ slug: "fe", name: "FE", provider: "codex" });
+    const eng = makeWorker({ slug: "fe", name: "FE", provider: "codex" });
     assert.equal("globalMemoryEnabled" in eng, false);
-    await saveEngineer(eng);
-    await writeProjectTeam(env.projectDir, { version: 1, engineers: { fe: {} } });
+    await saveWorker(eng);
+    await writeProjectWorkforce(env.projectDir, { version: 1, workers: { fe: {} } });
 
-    const projTarget = { scope: "project", projectPath: env.projectDir, engineerSlug: "fe" };
-    const globalTarget = { scope: "global", engineerSlug: "fe" };
-    const projMemPath = path.join(env.projectDir, ".paseo", "engineers", "fe", "memory.md");
-    const globalMemPath = path.join(path.dirname(env.engineersDir), "memory", "fe", "memory.md");
+    const projTarget = { scope: "project", projectPath: env.projectDir, workerSlug: "fe" };
+    const globalTarget = { scope: "global", workerSlug: "fe" };
+    const projMemPath = path.join(env.projectDir, ".paseo-factory", "workers", "fe", "memory.md");
+    const globalMemPath = path.join(path.dirname(env.workersDir), "memory", "fe", "memory.md");
     await mkdir(path.dirname(projMemPath), { recursive: true });
     await mkdir(path.dirname(globalMemPath), { recursive: true });
     await writeFile(projMemPath, "p-init\n", "utf8");
@@ -784,8 +784,8 @@ test("saveEngineerRpc and saveProjectTeamRpc detect omitted (ON) -> explicit fal
     await server.invokeRpc(dreamStartRpc, { target: projTarget }, { paseo: projMock.paseo });
     await waitFor(() => projMock.calls.agentRuns.length === 1);
     await server.invokeRpc(
-      saveProjectTeamRpc,
-      { projectPath: env.projectDir, config: { version: 1, engineers: { fe: { projectMemoryEnabled: false } } } },
+      saveProjectWorkforceRpc,
+      { projectPath: env.projectDir, config: { version: 1, workers: { fe: { projectMemoryEnabled: false } } } },
       { paseo: projMock.paseo },
     );
     assert.equal((await getDreamStateForTarget(projTarget, `project:${env.projectDir}:fe`)).status, "canceled");
@@ -806,8 +806,8 @@ test("saveEngineerRpc and saveProjectTeamRpc detect omitted (ON) -> explicit fal
     await server.invokeRpc(dreamStartRpc, { target: globalTarget }, { paseo: globMock.paseo });
     await waitFor(() => globMock.calls.agentRuns.length === 1);
     await server.invokeRpc(
-      saveEngineerRpc,
-      { engineer: { ...eng, globalMemoryEnabled: false } },
+      saveWorkerRpc,
+      { worker: { ...eng, globalMemoryEnabled: false } },
       { paseo: globMock.paseo },
     );
     assert.equal((await getDreamStateForTarget(globalTarget, "global:fe")).status, "canceled");
@@ -817,10 +817,10 @@ test("saveEngineerRpc and saveProjectTeamRpc detect omitted (ON) -> explicit fal
     assert.equal(await readFile(globalMemPath, "utf8"), "g-init\n");
 
     // 3. Project-triggered global dream with omitted muteGlobalMemory -> canceled when muteGlobalMemory becomes true
-    await server.invokeRpc(saveEngineerRpc, { engineer: { ...eng } }, { paseo: globMock.paseo });
+    await server.invokeRpc(saveWorkerRpc, { worker: { ...eng } }, { paseo: globMock.paseo });
     const muteGate = createDeferred();
     const ws = makeWorkspace({ id: "ws_do", projectId: "prj_do", projectRootPath: env.projectDir });
-    const agent = makeAgent({ id: "a_do", workspaceId: "ws_do", engineerSlug: "fe", engineerName: "FE" });
+    const agent = makeAgent({ id: "a_do", workspaceId: "ws_do", workerSlug: "fe", workerName: "FE" });
     const muteMock = createMockPaseo({
       projects: [{ projectId: "prj_do", projectDisplayName: "DO", projectRootPath: env.projectDir }],
       workspaces: [ws],
@@ -837,8 +837,8 @@ test("saveEngineerRpc and saveProjectTeamRpc detect omitted (ON) -> explicit fal
     );
     await waitFor(() => muteMock.calls.agentRuns.length === 1);
     await server.invokeRpc(
-      saveProjectTeamRpc,
-      { projectPath: env.projectDir, config: { version: 1, engineers: { fe: { muteGlobalMemory: true } } } },
+      saveProjectWorkforceRpc,
+      { projectPath: env.projectDir, config: { version: 1, workers: { fe: { muteGlobalMemory: true } } } },
       { paseo: muteMock.paseo },
     );
     assert.equal((await getDreamStateForTarget(globalTarget, "global:fe")).status, "canceled");

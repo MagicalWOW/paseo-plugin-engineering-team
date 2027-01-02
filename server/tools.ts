@@ -4,28 +4,28 @@ import {
   type AgentToolDefinition,
 } from "@getpaseo/plugin/server";
 import { z } from "zod";
-import { engineerGuildSlugs, slugify } from "../shared/types";
-import { resolveEngineerContext } from "./context-resolver";
-import { extractAgentEngineerMetadata, isDreamAgent } from "./knowledge";
+import { slugify, workerTeamSlugs } from "../shared/types";
+import { resolveWorkerContext } from "./context-resolver";
+import { extractAgentWorkerMetadata, isDreamAgent } from "./knowledge";
 import {
-  findEngineerByHandle,
-  listAllWorkspacesActiveEngineers,
-  listWorkspaceTeam,
-  messageGuild,
-  resolveBoundTeam,
+  findWorkerByHandle,
+  listAllWorkspacesActiveWorkers,
+  listWorkspaceWorkforce,
+  messageTeam,
+  resolveBoundWorkforce,
   resolveWorkspaceContext,
-  startOrMessageEngineer,
-  type WorkspaceTeamSnapshot,
+  startOrMessageWorker,
+  type WorkspaceWorkforceSnapshot,
 } from "./orchestrator";
 import { formatAttributedMessage } from "./prompts";
 import { executeSkillManage } from "./skills";
-import { getEngineer } from "./storage";
+import { getWorker } from "./storage";
 
 const ActiveTurnBehaviorToolSchema = z
   .enum(["steer", "interrupt"])
   .optional()
   .describe(
-    'Delivery mode when the recipient has a running turn. Omit or use "steer" (default) to steer the running turn; Paseo waits automatically if the provider cannot steer. Use "interrupt" only when explicitly asked to stop the running turn. Do not queue team messages.',
+    'Delivery mode when the recipient has a running turn. Omit or use "steer" (default) to steer the running turn; Paseo waits automatically if the provider cannot steer. Use "interrupt" only when explicitly asked to stop the running turn. Do not queue workforce messages.',
   );
 
 export function normalizeToolActiveTurnBehavior(behavior?: unknown): "steer" | "interrupt" {
@@ -34,24 +34,24 @@ export function normalizeToolActiveTurnBehavior(behavior?: unknown): "steer" | "
 
 async function resolveCallerAttribution(
   context: AgentToolContext,
-  prefetchedTeam?: WorkspaceTeamSnapshot | null,
+  prefetchedWorkforce?: WorkspaceWorkforceSnapshot | null,
 ): Promise<{
   fromLabel: string;
   fromAgentId: string;
   fromWorkspaceId: string | null;
   fromWorkspaceName: string | null;
-  engineerSlug: string | null;
+  workerSlug: string | null;
 }> {
-  const meta = extractAgentEngineerMetadata({ metadata: context.agent.metadata });
-  const engineerSlug = meta?.engineerSlug ?? null;
-  const fromLabel = engineerSlug
-    ? `${meta?.engineerName || context.agent.title || engineerSlug} (@${engineerSlug})`
+  const meta = extractAgentWorkerMetadata({ metadata: context.agent.metadata });
+  const workerSlug = meta?.workerSlug ?? null;
+  const fromLabel = workerSlug
+    ? `${meta?.workerName || context.agent.title || workerSlug} (@${workerSlug})`
     : context.agent.title?.trim() || `Tab ${context.agent.id}`;
 
   let fromWorkspaceName: string | null = null;
   if (context.agent.workspaceId) {
-    if (prefetchedTeam?.workspaceId === context.agent.workspaceId) {
-      fromWorkspaceName = prefetchedTeam.workspaceName;
+    if (prefetchedWorkforce?.workspaceId === context.agent.workspaceId) {
+      fromWorkspaceName = prefetchedWorkforce.workspaceName;
     } else {
       const ws = await resolveWorkspaceContext(
         context.paseo,
@@ -67,66 +67,70 @@ async function resolveCallerAttribution(
     fromAgentId: context.agent.id,
     fromWorkspaceId: context.agent.workspaceId,
     fromWorkspaceName,
-    engineerSlug,
+    workerSlug,
   };
 }
 
-async function resolveTeamAndCaller(
+async function resolveWorkforceAndCaller(
   context: AgentToolContext,
   targetWorkspaceId: string,
 ): Promise<{
-  team: WorkspaceTeamSnapshot;
+  workforce: WorkspaceWorkforceSnapshot;
   caller: Awaited<ReturnType<typeof resolveCallerAttribution>>;
 }> {
   if (targetWorkspaceId === context.agent.workspaceId) {
-    const team = await listWorkspaceTeam(context.paseo, targetWorkspaceId, context.agent.cwd);
-    return { team, caller: await resolveCallerAttribution(context, team) };
+    const workforce = await listWorkspaceWorkforce(
+      context.paseo,
+      targetWorkspaceId,
+      context.agent.cwd,
+    );
+    return { workforce, caller: await resolveCallerAttribution(context, workforce) };
   }
-  const [team, caller] = await Promise.all([
-    listWorkspaceTeam(context.paseo, targetWorkspaceId),
+  const [workforce, caller] = await Promise.all([
+    listWorkspaceWorkforce(context.paseo, targetWorkspaceId),
     resolveCallerAttribution(context),
   ]);
-  return { team, caller };
+  return { workforce, caller };
 }
 
-export function createEngineerTools(): AgentToolDefinition[] {
+export function createFactoryTools(): AgentToolDefinition[] {
   const listTool = defineAgentTool({
-    name: "engineers_list",
-    title: "List Project Engineers",
+    name: "factory_list",
+    title: "List Project Workers",
     description:
-      "List ONLY the Engineers assigned to this project (name, @slug, guilds, goal, when to call, and active tabs in this workspace). Only Engineers assigned to this project may be called. Pass scope='all_workspaces' only when explicitly locating an active Engineer in another workspace.",
+      "List ONLY the Workers assigned to this project (name, @slug, teams, goal, when to call, and active tabs in this workspace). Only Workers assigned to this project may be called. Pass scope='all_workspaces' only when explicitly locating an active Worker in another workspace.",
     input: z.object({
       scope: z.enum(["workspace", "all_workspaces"]).optional(),
-      guild: z.string().optional(),
+      team: z.string().optional(),
     }),
     async execute(input, context) {
       const scope = input.scope ?? "workspace";
-      const guildFilter = input.guild ? slugify(input.guild.replace(/^@+/, "")) : null;
+      const teamFilter = input.team ? slugify(input.team.replace(/^@+/, "")) : null;
 
       if (scope === "all_workspaces") {
-        const allActive = await listAllWorkspacesActiveEngineers(context.paseo);
-        const filtered = guildFilter
-          ? allActive.filter((item) => item.guilds.some((guild) => slugify(guild) === guildFilter))
+        const allActive = await listAllWorkspacesActiveWorkers(context.paseo);
+        const filtered = teamFilter
+          ? allActive.filter((item) => item.teams.some((team) => slugify(team) === teamFilter))
           : allActive;
 
         const lines =
           filtered.length === 0
             ? [
-                guildFilter
-                  ? `No active Engineers in guild @${guildFilter} across workspaces.`
-                  : "No active Engineers found across workspaces.",
+                teamFilter
+                  ? `No active Workers in team @${teamFilter} across workspaces.`
+                  : "No active Workers found across workspaces.",
               ]
             : filtered.map((item) => {
                 const wsLabel = item.instance.workspaceName
                   ? `${item.instance.workspaceName} (${item.instance.workspaceId})`
                   : item.instance.workspaceId || "unknown workspace";
-                const guildText = item.guilds.length > 0 ? ` [${item.guilds.join(", ")}]` : "";
-                return `- ${item.engineerName} (@${item.engineerSlug})${guildText} - workspace: ${wsLabel} - agentId: ${item.instance.agentId} (${item.instance.status})`;
+                const teamText = item.teams.length > 0 ? ` [${item.teams.join(", ")}]` : "";
+                return `- ${item.workerName} (@${item.workerSlug})${teamText} - workspace: ${wsLabel} - agentId: ${item.instance.agentId} (${item.instance.status})`;
               });
 
         return {
           text: lines.join("\n"),
-          structuredContent: { scope, guild: guildFilter, activeEngineers: filtered },
+          structuredContent: { scope, team: teamFilter, activeWorkers: filtered },
         };
       }
 
@@ -134,42 +138,42 @@ export function createEngineerTools(): AgentToolDefinition[] {
       if (!workspaceId) {
         return {
           isError: true,
-          text: "Current session is not attached to a workspace. Pass scope='all_workspaces' to list Engineers across workspaces.",
+          text: "Current session is not attached to a workspace. Pass scope='all_workspaces' to list Workers across workspaces.",
         };
       }
 
-      const team = await listWorkspaceTeam(context.paseo, workspaceId, context.agent.cwd);
-      const entries = guildFilter
-        ? team.assigned.filter((entry) => engineerGuildSlugs(entry.engineer).includes(guildFilter))
-        : team.assigned;
+      const workforce = await listWorkspaceWorkforce(context.paseo, workspaceId, context.agent.cwd);
+      const entries = teamFilter
+        ? workforce.assigned.filter((entry) => workerTeamSlugs(entry.worker).includes(teamFilter))
+        : workforce.assigned;
 
       if (entries.length === 0) {
         return {
-          text: guildFilter
-            ? `No Engineers in guild @${guildFilter} are assigned to this project.`
-            : "No Engineers are assigned to this project.",
+          text: teamFilter
+            ? `No Workers in team @${teamFilter} are assigned to this project.`
+            : "No Workers are assigned to this project.",
           structuredContent: {
             scope,
             workspaceId,
-            projectName: team.projectName,
+            projectName: workforce.projectName,
             assigned: [],
-            guilds: team.guilds,
+            teams: workforce.teams,
           },
         };
       }
 
-      const lines = entries.map(({ engineer, activeInstances }) => {
-        const guildText = engineer.guilds.length > 0 ? engineer.guilds.join(", ") : "none";
+      const lines = entries.map(({ worker, activeInstances }) => {
+        const teamText = worker.teams.length > 0 ? worker.teams.join(", ") : "none";
         const activeText =
           activeInstances.length > 0
             ? activeInstances.map((inst) => `${inst.agentId} (${inst.status})`).join(", ")
             : "inactive";
         const parts = [
-          `- ${engineer.name} (@${engineer.slug}) | Guilds: ${guildText} | Active: ${activeText}`,
+          `- ${worker.name} (@${worker.slug}) | Teams: ${teamText} | Active: ${activeText}`,
         ];
-        if (engineer.goal.trim()) parts.push(`  Goal: ${engineer.goal.trim().replace(/\s+/g, " ")}`);
-        if (engineer.whenToCall.trim()) {
-          parts.push(`  When to call: ${engineer.whenToCall.trim().replace(/\s+/g, " ")}`);
+        if (worker.goal.trim()) parts.push(`  Goal: ${worker.goal.trim().replace(/\s+/g, " ")}`);
+        if (worker.whenToCall.trim()) {
+          parts.push(`  When to call: ${worker.whenToCall.trim().replace(/\s+/g, " ")}`);
         }
         return parts.join("\n");
       });
@@ -179,22 +183,22 @@ export function createEngineerTools(): AgentToolDefinition[] {
         structuredContent: {
           scope,
           workspaceId,
-          workspaceName: team.workspaceName,
-          projectName: team.projectName,
+          workspaceName: workforce.workspaceName,
+          projectName: workforce.projectName,
           assigned: entries,
-          guilds: team.guilds,
+          teams: workforce.teams,
         },
       };
     },
   });
 
   const callTool = defineAgentTool({
-    name: "engineers_call",
-    title: "Call Project Engineer",
+    name: "factory_call",
+    title: "Call Project Worker",
     description:
-      'Call an Engineer assigned to this project by @slug or name in the current workspace (or another workspaceId). Cross-workspace calls require assignment to both projects. Messages an existing active tab by default instead of spawning a duplicate; starts a new tab only if inactive or forceNew is true. Messages steer a running turn by default (omit activeTurnBehavior to steer; use "interrupt" only when explicitly asked to stop a running turn).',
+      'Call a Worker assigned to this project by @slug or name in the current workspace (or another workspaceId). Cross-workspace calls require assignment to both projects. Messages an existing active tab by default instead of spawning a duplicate; starts a new tab only if inactive or forceNew is true. Messages steer a running turn by default (omit activeTurnBehavior to steer; use "interrupt" only when explicitly asked to stop a running turn).',
     input: z.object({
-      engineer: z.string().min(1),
+      worker: z.string().min(1),
       message: z.string().min(1),
       workspaceId: z.string().optional(),
       forceNew: z.boolean().optional(),
@@ -203,30 +207,33 @@ export function createEngineerTools(): AgentToolDefinition[] {
     async execute(input, context) {
       const callerWorkspaceId = context.agent.workspaceId;
       if (!callerWorkspaceId) {
-        return { isError: true, text: "A current workspace is required to call an Engineer." };
+        return { isError: true, text: "A current workspace is required to call a Worker." };
       }
 
       try {
         const targetWorkspaceId = input.workspaceId?.trim() || callerWorkspaceId;
         // A tool caller's cwd is not evidence of project membership.
-        const callerTeam = await listWorkspaceTeam(context.paseo, callerWorkspaceId);
+        const callerWorkforce = await listWorkspaceWorkforce(context.paseo, callerWorkspaceId);
 
-        let team = callerTeam;
+        let workforce = callerWorkforce;
         if (targetWorkspaceId !== callerWorkspaceId) {
-          await resolveBoundTeam(context.paseo, callerTeam);
-          team = await listWorkspaceTeam(context.paseo, targetWorkspaceId);
-          const target = findEngineerByHandle(team.assigned, input.engineer);
-          if (!target || !callerTeam.assigned.some(({ engineer }) => engineer.slug === target.engineer.slug)) {
+          await resolveBoundWorkforce(context.paseo, callerWorkforce);
+          workforce = await listWorkspaceWorkforce(context.paseo, targetWorkspaceId);
+          const target = findWorkerByHandle(workforce.assigned, input.worker);
+          if (
+            !target ||
+            !callerWorkforce.assigned.some(({ worker }) => worker.slug === target.worker.slug)
+          ) {
             return {
               isError: true,
-              text: "The Engineer must be assigned to both the current and destination projects.",
+              text: "The Worker must be assigned to both the current and destination projects.",
             };
           }
         }
-        const caller = await resolveCallerAttribution(context, callerTeam);
-        const result = await startOrMessageEngineer(context.paseo, {
+        const caller = await resolveCallerAttribution(context, callerWorkforce);
+        const result = await startOrMessageWorker(context.paseo, {
           workspaceId: targetWorkspaceId,
-          engineerSlug: input.engineer,
+          workerSlug: input.worker,
           message: input.message,
           fromAgentId: caller.fromAgentId,
           fromLabel: caller.fromLabel,
@@ -235,12 +242,12 @@ export function createEngineerTools(): AgentToolDefinition[] {
           source: "tool",
           skipAgentId: context.agent.id,
           activeTurnBehavior: normalizeToolActiveTurnBehavior(input.activeTurnBehavior),
-          team,
+          workforce,
         });
 
         const verb = result.action === "started" ? "Started" : "Messaged";
         return {
-          text: `${verb} ${result.engineerName} (@${result.engineerSlug}) in workspace ${result.workspaceId} (agentId: ${result.agentId}).`,
+          text: `${verb} ${result.workerName} (@${result.workerSlug}) in workspace ${result.workspaceId} (agentId: ${result.agentId}).`,
           structuredContent: result,
         };
       } catch (error) {
@@ -250,22 +257,22 @@ export function createEngineerTools(): AgentToolDefinition[] {
   });
 
   const messageTool = defineAgentTool({
-    name: "engineers_message",
-    title: "Message Active Project Engineer",
+    name: "factory_message",
+    title: "Message Active Project Worker",
     description:
-      'Send a direct message with sender attribution to an already-active Engineer assigned to this project (by @slug/name) or reply to an exact agentId. Does not spawn a new tab. Messages steer a running turn by default (omit activeTurnBehavior to steer; use "interrupt" only when explicitly asked to stop a running turn).',
+      'Send a direct message with sender attribution to an already-active Worker assigned to this project (by @slug/name) or reply to an exact agentId. Does not spawn a new tab. Messages steer a running turn by default (omit activeTurnBehavior to steer; use "interrupt" only when explicitly asked to stop a running turn).',
     input: z.object({
-      engineer: z.string().optional(),
+      worker: z.string().optional(),
       agentId: z.string().optional(),
       message: z.string().min(1),
       workspaceId: z.string().optional(),
       activeTurnBehavior: ActiveTurnBehaviorToolSchema,
     }),
     async execute(input, context) {
-      if (!input.engineer?.trim() && !input.agentId?.trim()) {
+      if (!input.worker?.trim() && !input.agentId?.trim()) {
         return {
           isError: true,
-          text: "Provide either 'engineer' (slug/name) or 'agentId' to send a message.",
+          text: "Provide either 'worker' (slug/name) or 'agentId' to send a message.",
         };
       }
 
@@ -305,7 +312,7 @@ export function createEngineerTools(): AgentToolDefinition[] {
             sourceAgentId: caller.fromAgentId,
           });
           return {
-            text: `Messaged active Engineer tab ${targetAgentId}.`,
+            text: `Messaged active Worker tab ${targetAgentId}.`,
             structuredContent: {
               action: "messaged",
               agentId: targetAgentId,
@@ -328,22 +335,22 @@ export function createEngineerTools(): AgentToolDefinition[] {
         };
       }
 
-      const { team, caller } = await resolveTeamAndCaller(context, targetWorkspaceId);
-      const handle = input.engineer!.trim();
-      const entry = findEngineerByHandle(team.assigned, handle);
+      const { workforce, caller } = await resolveWorkforceAndCaller(context, targetWorkspaceId);
+      const handle = input.worker!.trim();
+      const entry = findWorkerByHandle(workforce.assigned, handle);
       if (!entry) {
-        const assignedHandles = team.assigned.map((e) => `@${e.engineer.slug}`).join(", ");
+        const assignedHandles = workforce.assigned.map((e) => `@${e.worker.slug}`).join(", ");
         return {
           isError: true,
-          text: `Engineer "${handle}" is not assigned to this project. You may only work with Engineers assigned to this project: ${assignedHandles || "none"}.`,
+          text: `Worker "${handle}" is not assigned to this project. You may only work with Workers assigned to this project: ${assignedHandles || "none"}.`,
         };
       }
-      const targetSlug = entry.engineer.slug;
+      const targetSlug = entry.worker.slug;
       const activeInstances = entry.activeInstances.filter((inst) => inst.agentId !== context.agent.id);
       if (activeInstances.length === 0) {
         return {
           isError: true,
-          text: `Engineer "@${targetSlug}" is assigned to this project but is not currently active in workspace ${targetWorkspaceId}. Use engineers_call to start them.`,
+          text: `Worker "@${targetSlug}" is assigned to this project but is not currently active in workspace ${targetWorkspaceId}. Use factory_call to start them.`,
         };
       }
 
@@ -360,14 +367,14 @@ export function createEngineerTools(): AgentToolDefinition[] {
           activeTurnBehavior: normalizeToolActiveTurnBehavior(input.activeTurnBehavior),
           sourceAgentId: caller.fromAgentId,
         });
-        const displayName = entry.engineer.name || target.title || targetSlug;
+        const displayName = entry.worker.name || target.title || targetSlug;
         return {
           text: `Messaged ${displayName} (@${targetSlug}) in workspace ${targetWorkspaceId} (agentId: ${target.agentId}).`,
           structuredContent: {
             action: "messaged",
             agentId: target.agentId,
-            engineerSlug: targetSlug,
-            engineerName: displayName,
+            workerSlug: targetSlug,
+            workerName: displayName,
             workspaceId: targetWorkspaceId,
           },
         };
@@ -380,13 +387,13 @@ export function createEngineerTools(): AgentToolDefinition[] {
     },
   });
 
-  const messageGuildTool = defineAgentTool({
-    name: "engineers_message_guild",
-    title: "Message Project Engineer Guild",
+  const messageTeamTool = defineAgentTool({
+    name: "factory_message_team",
+    title: "Message Project Worker Team",
     description:
-      'Send a message with sender attribution to all currently active Engineers assigned to this project who belong to a guild in the current workspace (or another workspaceId). Messages steer a running turn by default (omit activeTurnBehavior to steer; use "interrupt" only when explicitly asked to stop a running turn).',
+      'Send a message with sender attribution to all currently active Workers assigned to this project who belong to a team in the current workspace (or another workspaceId). Messages steer a running turn by default (omit activeTurnBehavior to steer; use "interrupt" only when explicitly asked to stop a running turn).',
     input: z.object({
-      guild: z.string().min(1),
+      team: z.string().min(1),
       message: z.string().min(1),
       workspaceId: z.string().optional(),
       activeTurnBehavior: ActiveTurnBehaviorToolSchema,
@@ -397,29 +404,29 @@ export function createEngineerTools(): AgentToolDefinition[] {
         return { isError: true, text: "No workspaceId available. Provide workspaceId explicitly." };
       }
 
-      const { team, caller } = await resolveTeamAndCaller(context, targetWorkspaceId);
-      const result = await messageGuild(context.paseo, {
+      const { workforce, caller } = await resolveWorkforceAndCaller(context, targetWorkspaceId);
+      const result = await messageTeam(context.paseo, {
         workspaceId: targetWorkspaceId,
-        guild: input.guild,
+        team: input.team,
         message: input.message,
         fromAgentId: caller.fromAgentId,
         fromLabel: caller.fromLabel,
         fromWorkspaceName: caller.fromWorkspaceName,
         source: "tool",
         activeTurnBehavior: normalizeToolActiveTurnBehavior(input.activeTurnBehavior),
-        team,
+        workforce,
       });
 
       const lines: string[] = [];
       if (result.deliveries.length > 0) {
         lines.push(
-          `Notified ${result.deliveries.length} active Engineer${result.deliveries.length === 1 ? "" : "s"} in guild "${result.guild}": ${result.deliveries.map((d) => `${d.engineerName} (@${d.engineerSlug}, ${d.agentId})`).join(", ")}.`,
+          `Notified ${result.deliveries.length} active Worker${result.deliveries.length === 1 ? "" : "s"} in team "${result.team}": ${result.deliveries.map((d) => `${d.workerName} (@${d.workerSlug}, ${d.agentId})`).join(", ")}.`,
         );
       }
       for (const warning of result.warnings) lines.push(`Warning: ${warning}`);
 
       return {
-        text: lines.join("\n") || `No active Engineers notified for guild "${result.guild}".`,
+        text: lines.join("\n") || `No active Workers notified for team "${result.team}".`,
         structuredContent: result,
         isError: result.deliveries.length === 0 && result.warnings.length > 0,
       };
@@ -427,91 +434,93 @@ export function createEngineerTools(): AgentToolDefinition[] {
   });
 
   const getContextTool = defineAgentTool({
-    name: "engineers_get_context",
-    title: "Get Engineer Context",
+    name: "factory_get_context",
+    title: "Get Worker Context",
     description:
-      "Return this Engineer's full global definition and the current workspace's Engineering Team roster.",
+      "Return this Worker's full global definition and the current workspace's Factory Workforce roster.",
     input: z.object({}),
     async execute(_input, context) {
-      let meta = extractAgentEngineerMetadata({ metadata: context.agent.metadata });
-      const [refreshed, team] = await Promise.all([
+      let meta = extractAgentWorkerMetadata({ metadata: context.agent.metadata });
+      const [refreshed, workforce] = await Promise.all([
         meta
           ? Promise.resolve(null)
           : context.paseo.agents.ref(context.agent.id).refresh().catch(() => null),
         context.agent.workspaceId
-          ? listWorkspaceTeam(context.paseo, context.agent.workspaceId, context.agent.cwd)
+          ? listWorkspaceWorkforce(context.paseo, context.agent.workspaceId, context.agent.cwd)
           : Promise.resolve(null),
       ]);
       if (!meta && refreshed?.agent) {
-        meta = extractAgentEngineerMetadata({
+        meta = extractAgentWorkerMetadata({
           labels: refreshed.agent.labels,
           metadata: refreshed.agent.metadata,
         });
       }
 
       const assignedEntry =
-        meta && team ? findEngineerByHandle(team.assigned, meta.engineerSlug) : null;
-      const [engineer, bound] = await Promise.all([
-        assignedEntry?.engineer
-          ? Promise.resolve(assignedEntry.engineer)
+        meta && workforce ? findWorkerByHandle(workforce.assigned, meta.workerSlug) : null;
+      const [worker, bound] = await Promise.all([
+        assignedEntry?.worker
+          ? Promise.resolve(assignedEntry.worker)
           : meta
-            ? getEngineer(meta.engineerSlug)
+            ? getWorker(meta.workerSlug)
             : Promise.resolve(null),
-        team ? resolveBoundTeam(context.paseo, team).catch(() => null) : Promise.resolve(null),
+        workforce ? resolveBoundWorkforce(context.paseo, workforce).catch(() => null) : Promise.resolve(null),
       ]);
       const verifiedProjectPath = bound?.projectPath ?? null;
 
-      const resolvedContext = await resolveEngineerContext({
+      const resolvedContext = await resolveWorkerContext({
         paseo: context.paseo,
-        engineer,
-        assigned: team?.assigned ?? [],
+        worker,
+        assigned: workforce?.assigned ?? [],
         assignment:
-          assignedEntry && team ? (team.assignments[assignedEntry.engineer.slug] ?? {}) : null,
+          assignedEntry && workforce ? (workforce.assignments[assignedEntry.worker.slug] ?? {}) : null,
         projectPath: verifiedProjectPath,
-        projectName: team?.projectName ?? null,
-        isAssignedEngineer: Boolean(assignedEntry && verifiedProjectPath),
+        projectName: workforce?.projectName ?? null,
+        isAssignedWorker: Boolean(assignedEntry && verifiedProjectPath),
       });
 
       const lines: string[] = [];
-      if (engineer) {
-        lines.push(`Engineer: ${engineer.name} (@${engineer.slug})`);
-        if (engineer.guilds.length > 0) lines.push(`Guilds: ${engineer.guilds.join(", ")}`);
+      if (worker) {
+        lines.push(`Worker: ${worker.name} (@${worker.slug})`);
+        if (worker.teams.length > 0) lines.push(`Teams: ${worker.teams.join(", ")}`);
         for (const [label, value] of [
-          ["Goal", engineer.goal],
-          ["Job Description", engineer.jobDescription],
-          ["Success Criteria", engineer.successCriteria],
-          ["When to Call", engineer.whenToCall],
-          ["What Not to Do", engineer.whatNotToDo],
+          ["Goal", worker.goal],
+          ["Job Description", worker.jobDescription],
+          ["Success Criteria", worker.successCriteria],
+          ["When to Call", worker.whenToCall],
+          ["What Not to Do", worker.whatNotToDo],
         ] as const) {
           if (value?.trim()) lines.push(`\n${label}:\n${value.trim()}`);
         }
         if (resolvedContext.knowledgePrompt) lines.push(`\n${resolvedContext.knowledgePrompt}`);
         if (resolvedContext.skillsPrompt) lines.push(`\n${resolvedContext.skillsPrompt}`);
       } else {
-        lines.push("This tab is not running as a configured Engineer.");
+        lines.push("This tab is not running as a configured Worker.");
       }
 
-      if (team && team.assigned.length > 0) {
-        lines.push(`\nProject Team (${team.projectName || team.workspaceName || team.workspaceId}):`);
-        for (const entry of team.assigned) {
+      if (workforce && workforce.assigned.length > 0) {
+        lines.push(
+          `\nProject Workforce (${workforce.projectName || workforce.workspaceName || workforce.workspaceId}):`,
+        );
+        for (const entry of workforce.assigned) {
           const activeLabel =
             entry.activeInstances.length > 0
               ? `active (${entry.activeInstances.map((i) => i.agentId).join(", ")})`
               : "inactive";
-          lines.push(`- ${entry.engineer.name} (@${entry.engineer.slug}) - ${activeLabel}`);
+          lines.push(`- ${entry.worker.name} (@${entry.worker.slug}) - ${activeLabel}`);
         }
       } else {
-        lines.push("\nProject Team: no Engineers assigned to this project.");
+        lines.push("\nProject Workforce: no Workers assigned to this project.");
       }
 
       return {
         text: lines.join("\n"),
         structuredContent: {
-          engineer,
+          worker,
           workspaceId: context.agent.workspaceId,
-          projectName: team?.projectName ?? null,
-          assigned: team?.assigned ?? [],
-          guilds: team?.guilds ?? [],
+          projectName: workforce?.projectName ?? null,
+          assigned: workforce?.assigned ?? [],
+          teams: workforce?.teams ?? [],
           contextFingerprint: resolvedContext.contextFingerprint,
           activeSkills: resolvedContext.activeSkills,
           globalMemoryEnabled: resolvedContext.globalMemoryEnabled,
@@ -524,10 +533,10 @@ export function createEngineerTools(): AgentToolDefinition[] {
   });
 
   const skillManageTool = defineAgentTool({
-    name: "engineers_skill_manage",
-    title: "Manage Engineer Skills",
+    name: "factory_skill_manage",
+    title: "Manage Worker Skills",
     description:
-      "List, read, create, patch, edit, delete, or manage supporting files in Engineer skills across project (default) or global scopes.",
+      "List, read, create, patch, edit, delete, or manage supporting files in Worker skills across project (default) or global scopes.",
     input: z.object({
       action: z.enum([
         "list",
@@ -557,5 +566,5 @@ export function createEngineerTools(): AgentToolDefinition[] {
     },
   });
 
-  return [listTool, callTool, messageTool, messageGuildTool, getContextTool, skillManageTool];
+  return [listTool, callTool, messageTool, messageTeamTool, getContextTool, skillManageTool];
 }

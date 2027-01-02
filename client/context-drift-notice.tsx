@@ -6,59 +6,59 @@ import {
 import { ComposerPill, useToast } from "@getpaseo/plugin/client/ui";
 import { useEffect, useRef } from "react";
 import {
-  ENGINEER_LABEL_KEY,
-  ENGINEER_METADATA_KEY,
-  EngineerAgentMetadataSchema,
+  WORKER_LABEL_KEY,
+  WORKER_METADATA_KEY,
+  WorkerAgentMetadataSchema,
 } from "../shared/types";
 import {
-  type TeamSyncHub,
-  useStartOrMessageEngineer,
-  withTeamSyncHub,
+  type FactorySyncHub,
+  useStartOrMessageWorker,
+  withFactorySyncHub,
 } from "./host-data";
-import { useTeamTranslation } from "./i18n";
+import { useFactoryTranslation } from "./i18n";
 import { getErrorMessage, useContextDrift } from "./knowledge-data";
 
-export function createContextDriftPill(syncHub: TeamSyncHub) {
+export function createContextDriftPill(syncHub: FactorySyncHub) {
   function ContextDriftPillBase({
     host,
     workspaceId,
     agentId,
   }: PluginComposerPillItemProps) {
-    const { t } = useTeamTranslation();
+    const { t } = useFactoryTranslation();
     const toast = useToast();
     const workspaceLayout = useWorkspaceLayout(workspaceId);
-    const startOrMessage = useStartOrMessageEngineer();
+    const startOrMessage = useStartOrMessageWorker();
 
     const agentInfo = useAgent(
       agentId,
       (agent) => {
-        const parsed = EngineerAgentMetadataSchema.safeParse(
-          agent.metadata?.[ENGINEER_METADATA_KEY],
+        const parsed = WorkerAgentMetadataSchema.safeParse(
+          agent.metadata?.[WORKER_METADATA_KEY],
         );
         const labelSlug =
-          typeof agent.labels?.[ENGINEER_LABEL_KEY] === "string"
-            ? agent.labels[ENGINEER_LABEL_KEY].trim()
+          typeof agent.labels?.[WORKER_LABEL_KEY] === "string"
+            ? agent.labels[WORKER_LABEL_KEY].trim()
             : "";
         return {
           status: agent.status,
           lastActivityAt: agent.lastActivityAt,
-          engineerSlug: parsed.success
-            ? parsed.data.engineerSlug
+          workerSlug: parsed.success
+            ? parsed.data.workerSlug
             : labelSlug || null,
         };
       },
       (left, right) =>
         left?.status === right?.status &&
         left?.lastActivityAt === right?.lastActivityAt &&
-        left?.engineerSlug === right?.engineerSlug,
+        left?.workerSlug === right?.workerSlug,
     );
 
-    const hasEngineer = Boolean(agentInfo?.engineerSlug);
+    const hasWorker = Boolean(agentInfo?.workerSlug);
     const driftQuery = useContextDrift(
       host.id,
       workspaceId,
       agentId,
-      hasEngineer,
+      hasWorker,
     );
     const { refetch: refetchDrift } = driftQuery;
 
@@ -68,7 +68,7 @@ export function createContextDriftPill(syncHub: TeamSyncHub) {
       agentInfo?.lastActivityAt ?? null,
     );
 
-    // Recheck context drift when an Engineer agent finishes a turn.
+    // Recheck context drift when a Worker agent finishes a turn.
     useEffect(() => {
       if (prevAgentIdRef.current !== agentId) {
         prevAgentIdRef.current = agentId;
@@ -76,7 +76,7 @@ export function createContextDriftPill(syncHub: TeamSyncHub) {
         prevActivityRef.current = agentInfo?.lastActivityAt ?? null;
         return;
       }
-      if (!hasEngineer || !agentInfo) return;
+      if (!hasWorker || !agentInfo) return;
       const prevStatus = prevStatusRef.current;
       const prevActivity = prevActivityRef.current;
       prevStatusRef.current = agentInfo.status;
@@ -92,20 +92,20 @@ export function createContextDriftPill(syncHub: TeamSyncHub) {
       if (turnCompleted || activityChangedIdle) {
         void refetchDrift();
       }
-    }, [agentId, agentInfo, hasEngineer, refetchDrift]);
+    }, [agentId, agentInfo, hasWorker, refetchDrift]);
 
-    const engineerSlug =
-      driftQuery.data?.engineerSlug ?? agentInfo?.engineerSlug ?? null;
-    if (!hasEngineer || !driftQuery.data?.stale || !engineerSlug) {
+    const workerSlug =
+      driftQuery.data?.workerSlug ?? agentInfo?.workerSlug ?? null;
+    if (!hasWorker || !driftQuery.data?.stale || !workerSlug) {
       return null;
     }
 
     async function handleStartFresh() {
-      if (!engineerSlug || startOrMessage.isPending) return;
+      if (!workerSlug || startOrMessage.isPending) return;
       try {
         const result = await startOrMessage.mutateAsync({
           workspaceId,
-          engineerSlug,
+          workerSlug,
           forceNew: true,
           source: "ui",
         });
@@ -137,5 +137,5 @@ export function createContextDriftPill(syncHub: TeamSyncHub) {
     );
   }
 
-  return withTeamSyncHub(syncHub, ContextDriftPillBase);
+  return withFactorySyncHub(syncHub, ContextDriftPillBase);
 }

@@ -1,78 +1,78 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  ENGINEER_GUILDS_LABEL_KEY,
-  ENGINEER_LABEL_KEY,
-  ENGINEER_METADATA_KEY,
-  ENGINEER_NAME_LABEL_KEY,
+  WORKER_LABEL_KEY,
+  WORKER_METADATA_KEY,
+  WORKER_NAME_LABEL_KEY,
+  WORKER_TEAMS_LABEL_KEY,
 } from "../shared/types.ts";
 import { listAllWorkspaces } from "../server/project-binding.ts";
 import {
   clearAllPendingInlineContextState,
   deliverPendingInlineContextOnFirstTurn,
-  extractAgentEngineerSlug,
-  findEngineerByHandle,
-  findGlobalEngineerByHandle,
   dispatchTarget,
+  extractAgentWorkerSlug,
+  findGlobalWorkerByHandle,
+  findWorkerByHandle,
   inferNeedsInlineContext,
-  listAllWorkspacesActiveEngineers,
-  listWorkspaceTeam,
-  messageGuild,
+  listAllWorkspacesActiveWorkers,
+  listWorkspaceWorkforce,
+  messageTeam,
   previewRoleContext,
   recordProviderAppendPromptSupport,
-  resolveEngineerAgentConfig,
-  startOrMessageEngineer,
+  resolveWorkerAgentConfig,
+  startOrMessageWorker,
 } from "../server/orchestrator.ts";
-import { saveEngineer, writeProjectTeam } from "../server/storage.ts";
+import { saveWorker, writeProjectWorkforce } from "../server/storage.ts";
 import {
   captureConsoleErrors,
   createMockPaseo,
   createTempEnv,
   makeAgent,
   makeHookAgent,
-  makeEngineer,
+  makeWorker,
   makeWorkspace,
 } from "./helpers/mock-paseo.mjs";
 
-async function setupProject(env, engineers, assignments) {
-  for (const eng of engineers) {
-    await saveEngineer(eng);
+async function setupProject(env, workers, assignments) {
+  for (const worker of workers) {
+    await saveWorker(worker);
   }
-  await writeProjectTeam(env.projectDir, {
+  await writeProjectWorkforce(env.projectDir, {
     version: 1,
-    engineers:
+    workers:
       assignments ??
-      Object.fromEntries(engineers.map((e) => [e.slug, {}])),
+      Object.fromEntries(workers.map((w) => [w.slug, {}])),
   });
 }
 
-test("startOrMessageEngineer start path merges profile options, sets metadata/labels, honors inline vs native prompts, and validates errors", async () => {
-  const env = await createTempEnv("paseo-engineers-orch-start-");
+test("startOrMessageWorker start path merges profile options, sets metadata/labels, honors inline vs native prompts, and validates errors", async () => {
+  const env = await createTempEnv("paseo-factory-orch-start-");
 
   try {
     recordProviderAppendPromptSupport("synth-native-orch", true);
     recordProviderAppendPromptSupport("synth-inline-orch", false);
 
-    const profileEng = makeEngineer({
-      slug: "profile-eng",
-      name: "Profile Eng",
-      guilds: ["Core", "UX"],
+    const profileWorker = makeWorker({
+      slug: "profile-worker",
+      name: "Profile Worker",
+      teams: ["Core", "UX"],
       modelConfigMode: "profile",
       agentProfileId: "prof_1",
       provider: "",
       model: "",
     });
-    const inlineEng = makeEngineer({
-      slug: "inline-eng",
-      name: "Inline Eng",
-      guilds: ["Core"],
+    const inlineWorker = makeWorker({
+      slug: "inline-worker",
+      name: "Inline Worker",
+      teams: ["Core"],
       provider: "synth-inline-orch",
       model: "m1",
       modeId: "auto",
       thinkingOptionId: "high",
       providerOptions: { fast_mode: true },
     });
-    await setupProject(env, [profileEng, inlineEng]);
+    await setupProject(env, [profileWorker, inlineWorker]);
 
     const ws = makeWorkspace({ id: "ws_s", projectId: "prj_s", projectRootPath: env.projectDir });
     const mock = createMockPaseo({
@@ -94,9 +94,9 @@ test("startOrMessageEngineer start path merges profile options, sets metadata/la
     });
 
     // Profile mode start (native -> prompt is just the user message)
-    const startedProfile = await startOrMessageEngineer(mock.paseo, {
+    const startedProfile = await startOrMessageWorker(mock.paseo, {
       workspaceId: "ws_s",
-      engineerSlug: "profile-eng",
+      workerSlug: "profile-worker",
       message: "Build feature X",
       fromLabel: "Lead",
       fromAgentId: "agent_lead",
@@ -111,51 +111,51 @@ test("startOrMessageEngineer start path merges profile options, sets metadata/la
       options: { a: 1, b: 2, shared: "from-options" },
       systemPrompt: "Base profile prompt",
     });
-    assert.equal(call0.labels[ENGINEER_LABEL_KEY], "profile-eng");
-    assert.equal(call0.labels[ENGINEER_NAME_LABEL_KEY], "Profile Eng");
-    assert.equal(call0.labels[ENGINEER_GUILDS_LABEL_KEY], "core,ux");
-    assert.equal(call0.metadata[ENGINEER_METADATA_KEY].inlineContextInjected, false);
-    assert.equal(call0.metadata[ENGINEER_METADATA_KEY].projectId, "prj_s");
+    assert.equal(call0.labels[WORKER_LABEL_KEY], "profile-worker");
+    assert.equal(call0.labels[WORKER_NAME_LABEL_KEY], "Profile Worker");
+    assert.equal(call0.labels[WORKER_TEAMS_LABEL_KEY], "core,ux");
+    assert.equal(call0.metadata[WORKER_METADATA_KEY].inlineContextInjected, false);
+    assert.equal(call0.metadata[WORKER_METADATA_KEY].projectId, "prj_s");
     assert.match(call0.prompt, /^\[Message from Lead/);
-    assert.doesNotMatch(call0.prompt, /\[Engineering Team Context\]/);
+    assert.doesNotMatch(call0.prompt, /\[Factory Workforce Context\]/);
 
     // Native mode without message omits prompt completely
-    await startOrMessageEngineer(mock.paseo, {
+    await startOrMessageWorker(mock.paseo, {
       workspaceId: "ws_s",
-      engineerSlug: "profile-eng",
+      workerSlug: "profile-worker",
       forceNew: true,
     });
     assert.equal(mock.calls.agentsCreate[1].prompt, undefined);
 
-    // Inline mode start without message injects [Engineering Team Context] + acknowledgment
-    await startOrMessageEngineer(mock.paseo, {
+    // Inline mode start without message injects [Factory Workforce Context] + acknowledgment
+    await startOrMessageWorker(mock.paseo, {
       workspaceId: "ws_s",
-      engineerSlug: "inline-eng",
+      workerSlug: "inline-worker",
     });
     const call2 = mock.calls.agentsCreate[2];
-    assert.equal(call2.metadata[ENGINEER_METADATA_KEY].inlineContextInjected, true);
-    assert.match(call2.prompt, /\[Engineering Team Context\]/);
-    assert.match(call2.prompt, /Inline Eng/);
+    assert.equal(call2.metadata[WORKER_METADATA_KEY].inlineContextInjected, true);
+    assert.match(call2.prompt, /\[Factory Workforce Context\]/);
+    assert.match(call2.prompt, /Inline Worker/);
     assert.match(call2.prompt, /Acknowledge briefly/);
 
-    // Error paths on resolveEngineerAgentConfig
+    // Error paths on resolveWorkerAgentConfig
     await assert.rejects(
-      () => resolveEngineerAgentConfig(mock.paseo, makeEngineer({ modelConfigMode: "profile", agentProfileId: "" })),
+      () => resolveWorkerAgentConfig(mock.paseo, makeWorker({ modelConfigMode: "profile", agentProfileId: "" })),
       /no Paseo agent profile selected/,
     );
     await assert.rejects(
-      () => resolveEngineerAgentConfig(mock.paseo, makeEngineer({ modelConfigMode: "profile", agentProfileId: "missing" })),
+      () => resolveWorkerAgentConfig(mock.paseo, makeWorker({ modelConfigMode: "profile", agentProfileId: "missing" })),
       /was not found in Paseo config/,
     );
     const { paseo: paseoEmptyProv } = createMockPaseo({
       agentProfiles: [{ id: "prof_empty", name: "Empty", provider: "   " }],
     });
     await assert.rejects(
-      () => resolveEngineerAgentConfig(paseoEmptyProv, makeEngineer({ modelConfigMode: "profile", agentProfileId: "prof_empty" })),
+      () => resolveWorkerAgentConfig(paseoEmptyProv, makeWorker({ modelConfigMode: "profile", agentProfileId: "prof_empty" })),
       /no provider configured/,
     );
     await assert.rejects(
-      () => resolveEngineerAgentConfig(mock.paseo, makeEngineer({ modelConfigMode: "custom", provider: "" })),
+      () => resolveWorkerAgentConfig(mock.paseo, makeWorker({ modelConfigMode: "custom", provider: "" })),
       /no provider configured/,
     );
   } finally {
@@ -196,33 +196,33 @@ test("inferNeedsInlineContext checks observed support, heuristics, provider snap
 });
 
 test("INSTANCE_STATUS_PRIORITY sorts idle before running, forceNew starts new tab, and sourceAgentId respects source", async () => {
-  const env = await createTempEnv("paseo-engineers-orch-priority-");
+  const env = await createTempEnv("paseo-factory-orch-priority-");
 
   try {
     recordProviderAppendPromptSupport("synth-prio-native", true);
-    const eng = makeEngineer({ slug: "fe", name: "FE", provider: "synth-prio-native" });
-    await setupProject(env, [eng]);
+    const worker = makeWorker({ slug: "fe", name: "FE", provider: "synth-prio-native" });
+    await setupProject(env, [worker]);
     const ws = makeWorkspace({ id: "ws_p", projectRootPath: env.projectDir });
 
     const agents = [
-      makeAgent({ id: "a_err", workspaceId: "ws_p", status: "error", engineerSlug: "fe", engineerName: "FE" }),
-      makeAgent({ id: "a_closed", workspaceId: "ws_p", status: "closed", engineerSlug: "fe", engineerName: "FE" }),
-      makeAgent({ id: "a_init", workspaceId: "ws_p", status: "initializing", engineerSlug: "fe", engineerName: "FE" }),
-      makeAgent({ id: "a_run", workspaceId: "ws_p", status: "running", engineerSlug: "fe", engineerName: "FE" }),
-      makeAgent({ id: "a_idle", workspaceId: "ws_p", status: "idle", engineerSlug: "fe", engineerName: "FE" }),
+      makeAgent({ id: "a_err", workspaceId: "ws_p", status: "error", workerSlug: "fe", workerName: "FE" }),
+      makeAgent({ id: "a_closed", workspaceId: "ws_p", status: "closed", workerSlug: "fe", workerName: "FE" }),
+      makeAgent({ id: "a_init", workspaceId: "ws_p", status: "initializing", workerSlug: "fe", workerName: "FE" }),
+      makeAgent({ id: "a_run", workspaceId: "ws_p", status: "running", workerSlug: "fe", workerName: "FE" }),
+      makeAgent({ id: "a_idle", workspaceId: "ws_p", status: "idle", workerSlug: "fe", workerName: "FE" }),
     ];
 
     const mock = createMockPaseo({ workspaces: [ws], projects: [ws], agents });
-    const team = await listWorkspaceTeam(mock.paseo, "ws_p");
+    const workforce = await listWorkspaceWorkforce(mock.paseo, "ws_p");
     assert.deepEqual(
-      team.assigned[0].activeInstances.map((i) => i.status),
+      workforce.assigned[0].activeInstances.map((i) => i.status),
       ["idle", "running", "initializing", "closed", "error"],
     );
 
     // Picks idle first; tool source passes sourceAgentId
-    const res1 = await startOrMessageEngineer(mock.paseo, {
+    const res1 = await startOrMessageWorker(mock.paseo, {
       workspaceId: "ws_p",
-      engineerSlug: "fe",
+      workerSlug: "fe",
       message: "Ping",
       fromAgentId: "caller_1",
       source: "tool",
@@ -231,9 +231,9 @@ test("INSTANCE_STATUS_PRIORITY sorts idle before running, forceNew starts new ta
     assert.equal(mock.calls.agentsSend[0].options.sourceAgentId, "caller_1");
 
     // Skipping idle picks running; mention source omits sourceAgentId
-    const res2 = await startOrMessageEngineer(mock.paseo, {
+    const res2 = await startOrMessageWorker(mock.paseo, {
       workspaceId: "ws_p",
-      engineerSlug: "fe",
+      workerSlug: "fe",
       message: "Ping 2",
       fromAgentId: "caller_1",
       skipAgentId: "a_idle",
@@ -243,9 +243,9 @@ test("INSTANCE_STATUS_PRIORITY sorts idle before running, forceNew starts new ta
     assert.equal(mock.calls.agentsSend[1].options.sourceAgentId, undefined);
 
     // forceNew starts a brand new tab despite active instances
-    const res3 = await startOrMessageEngineer(mock.paseo, {
+    const res3 = await startOrMessageWorker(mock.paseo, {
       workspaceId: "ws_p",
-      engineerSlug: "fe",
+      workerSlug: "fe",
       message: "Fresh tab",
       forceNew: true,
     });
@@ -256,56 +256,56 @@ test("INSTANCE_STATUS_PRIORITY sorts idle before running, forceNew starts new ta
   }
 });
 
-test("messageGuild handles unknown guild, empty message, inactive members, self-skip, multi-tab broadcast, and partial failure", async () => {
-  const env = await createTempEnv("paseo-engineers-orch-guild-");
+test("messageTeam handles unknown team, empty message, inactive members, self-skip, multi-tab broadcast, and partial failure", async () => {
+  const env = await createTempEnv("paseo-factory-orch-team-");
 
   try {
     await setupProject(env, [
-      makeEngineer({ slug: "e1", name: "E1", guilds: ["UX"] }),
-      makeEngineer({ slug: "e2", name: "E2", guilds: ["UX"] }),
-      makeEngineer({ slug: "e3", name: "E3", guilds: ["Sleepers"] }),
+      makeWorker({ slug: "w1", name: "W1", teams: ["UX"] }),
+      makeWorker({ slug: "w2", name: "W2", teams: ["UX"] }),
+      makeWorker({ slug: "w3", name: "W3", teams: ["Sleepers"] }),
     ]);
     const ws = makeWorkspace({ id: "ws_g", projectRootPath: env.projectDir });
     const agents = [
-      makeAgent({ id: "a_e1_1", workspaceId: "ws_g", engineerSlug: "e1", engineerName: "E1", engineerGuilds: ["UX"] }),
-      makeAgent({ id: "a_e1_2", workspaceId: "ws_g", engineerSlug: "e1", engineerName: "E1", engineerGuilds: ["UX"] }),
-      makeAgent({ id: "a_e2_1", workspaceId: "ws_g", engineerSlug: "e2", engineerName: "E2", engineerGuilds: ["UX"] }),
+      makeAgent({ id: "a_w1_1", workspaceId: "ws_g", workerSlug: "w1", workerName: "W1", workerTeams: ["UX"] }),
+      makeAgent({ id: "a_w1_2", workspaceId: "ws_g", workerSlug: "w1", workerName: "W1", workerTeams: ["UX"] }),
+      makeAgent({ id: "a_w2_1", workspaceId: "ws_g", workerSlug: "w2", workerName: "W2", workerTeams: ["UX"] }),
     ];
 
     const mock = createMockPaseo({
       workspaces: [ws],
       agents,
       onAgentSend: async (agentId) => {
-        if (agentId === "a_e2_1") throw new Error("send failed");
+        if (agentId === "a_w2_1") throw new Error("send failed");
       },
     });
 
-    const unknown = await messageGuild(mock.paseo, { workspaceId: "ws_g", guild: "nope", message: "Hi" });
+    const unknown = await messageTeam(mock.paseo, { workspaceId: "ws_g", team: "nope", message: "Hi" });
     assert.equal(unknown.deliveries.length, 0);
-    assert.match(unknown.warnings[0], /No guild matching "nope".*@ux/);
+    assert.match(unknown.warnings[0], /No team matching "nope".*@ux/);
 
-    const emptyMsg = await messageGuild(mock.paseo, { workspaceId: "ws_g", guild: "ux", message: "   " });
+    const emptyMsg = await messageTeam(mock.paseo, { workspaceId: "ws_g", team: "ux", message: "   " });
     assert.equal(emptyMsg.deliveries.length, 0);
     assert.match(emptyMsg.warnings[0], /empty message/);
 
-    const inactive = await messageGuild(mock.paseo, { workspaceId: "ws_g", guild: "sleepers", message: "Wake up" });
+    const inactive = await messageTeam(mock.paseo, { workspaceId: "ws_g", team: "sleepers", message: "Wake up" });
     assert.equal(inactive.deliveries.length, 0);
-    assert.match(inactive.warnings[0], /@e3/);
+    assert.match(inactive.warnings[0], /@w3/);
 
-    // Skips fromAgentId (a_e1_1) and alreadyNotifiedAgentIds; delivers a_e1_2 and warns on a_e2_1
-    const broadcast = await messageGuild(mock.paseo, {
+    // Skips fromAgentId (a_w1_1) and alreadyNotifiedAgentIds; delivers a_w1_2 and warns on a_w2_1
+    const broadcast = await messageTeam(mock.paseo, {
       workspaceId: "ws_g",
-      guild: "ux",
+      team: "ux",
       message: "Sync now",
-      fromAgentId: "a_e1_1",
-      fromLabel: "E1",
+      fromAgentId: "a_w1_1",
+      fromLabel: "W1",
       alreadyNotifiedAgentIds: new Set(["already_done"]),
     });
     assert.deepEqual(
       broadcast.deliveries.map((d) => d.agentId),
-      ["a_e1_2"],
+      ["a_w1_2"],
     );
-    assert.match(mock.calls.agentsSend[0].text, /Guild broadcast: @ux/);
+    assert.match(mock.calls.agentsSend[0].text, /Team broadcast: @ux/);
     assert.equal(broadcast.warnings.length, 1);
     assert.match(broadcast.warnings[0], /send failed/);
   } finally {
@@ -313,64 +313,64 @@ test("messageGuild handles unknown guild, empty message, inactive members, self-
   }
 });
 
-test("dispatchTarget uses single team lookup, warns on empty guild message, prefers engineer over guild, and reports missing targets", async () => {
-  const env = await createTempEnv("paseo-engineers-orch-dispatch-");
+test("dispatchTarget uses single workforce lookup, warns on empty team message, prefers worker over team, and reports missing targets", async () => {
+  const env = await createTempEnv("paseo-factory-orch-dispatch-");
 
   try {
     await setupProject(env, [
-      makeEngineer({ slug: "qa", name: "QA Lead", guilds: ["QA"] }),
-      makeEngineer({ slug: "dev", name: "Dev", guilds: ["Engineering"] }),
+      makeWorker({ slug: "qa", name: "QA Lead", teams: ["QA"] }),
+      makeWorker({ slug: "dev", name: "Dev", teams: ["Engineering"] }),
     ]);
-    await saveEngineer(makeEngineer({ slug: "unassigned", name: "Unassigned", guilds: ["Ops"] }));
+    await saveWorker(makeWorker({ slug: "unassigned", name: "Unassigned", teams: ["Ops"] }));
 
     const ws = makeWorkspace({ id: "ws_d", projectRootPath: env.projectDir });
     const agents = [
-      makeAgent({ id: "a_qa", workspaceId: "ws_d", engineerSlug: "qa", engineerName: "QA Lead", engineerGuilds: ["QA"] }),
-      makeAgent({ id: "a_dev", workspaceId: "ws_d", engineerSlug: "dev", engineerName: "Dev", engineerGuilds: ["Engineering"] }),
+      makeAgent({ id: "a_qa", workspaceId: "ws_d", workerSlug: "qa", workerName: "QA Lead", workerTeams: ["QA"] }),
+      makeAgent({ id: "a_dev", workspaceId: "ws_d", workerSlug: "dev", workerName: "Dev", workerTeams: ["Engineering"] }),
     ];
 
-    // Engineer wins over guild when handle matches both ("qa") and lookup count = 1
-    const mockEng = createMockPaseo({ workspaces: [ws], agents });
-    const engRes = await dispatchTarget(mockEng.paseo, {
+    // Worker wins over team when handle matches both ("qa") and lookup count = 1
+    const mockWorker = createMockPaseo({ workspaces: [ws], agents });
+    const workerRes = await dispatchTarget(mockWorker.paseo, {
       workspaceId: "ws_d",
       target: "@qa",
       message: "Run tests",
     });
-    assert.equal(mockEng.calls.workspacesRefresh.length, 1);
-    assert.equal(mockEng.calls.agentsList.length, 1);
-    assert.equal(engRes.deliveries[0].targetType, "engineer");
-    assert.equal(engRes.deliveries[0].engineerSlug, "qa");
+    assert.equal(mockWorker.calls.workspacesRefresh.length, 1);
+    assert.equal(mockWorker.calls.agentsList.length, 1);
+    assert.equal(workerRes.deliveries[0].targetType, "worker");
+    assert.equal(workerRes.deliveries[0].workerSlug, "qa");
 
-    // Guild with empty message returns warning without sending
-    const mockGuildEmpty = createMockPaseo({ workspaces: [ws], agents });
-    const guildEmpty = await dispatchTarget(mockGuildEmpty.paseo, {
+    // Team with empty message returns warning without sending
+    const mockTeamEmpty = createMockPaseo({ workspaces: [ws], agents });
+    const teamEmpty = await dispatchTarget(mockTeamEmpty.paseo, {
       workspaceId: "ws_d",
       target: "@engineering",
       message: "   ",
     });
-    assert.equal(guildEmpty.deliveries.length, 0);
-    assert.match(guildEmpty.warnings[0], /Provide a message when notifying guild @engineering/);
-    assert.equal(mockGuildEmpty.calls.agentsSend.length, 0);
+    assert.equal(teamEmpty.deliveries.length, 0);
+    assert.match(teamEmpty.warnings[0], /Provide a message when notifying team @engineering/);
+    assert.equal(mockTeamEmpty.calls.agentsSend.length, 0);
 
-    // Guild with message uses single lookup
-    const mockGuildOk = createMockPaseo({ workspaces: [ws], agents });
-    const guildOk = await dispatchTarget(mockGuildOk.paseo, {
+    // Team with message uses single lookup
+    const mockTeamOk = createMockPaseo({ workspaces: [ws], agents });
+    const teamOk = await dispatchTarget(mockTeamOk.paseo, {
       workspaceId: "ws_d",
       target: "@engineering",
       message: "Deploy check",
     });
-    assert.equal(mockGuildOk.calls.workspacesRefresh.length, 1);
-    assert.equal(mockGuildOk.calls.agentsList.length, 1);
-    assert.equal(guildOk.deliveries[0].targetType, "guild");
+    assert.equal(mockTeamOk.calls.workspacesRefresh.length, 1);
+    assert.equal(mockTeamOk.calls.agentsList.length, 1);
+    assert.equal(teamOk.deliveries[0].targetType, "team");
 
     // Unassigned global vs unknown target errors
     await assert.rejects(
-      () => dispatchTarget(mockEng.paseo, { workspaceId: "ws_d", target: "@unassigned", message: "Hi" }),
+      () => dispatchTarget(mockWorker.paseo, { workspaceId: "ws_d", target: "@unassigned", message: "Hi" }),
       /not assigned to project/,
     );
     await assert.rejects(
-      () => dispatchTarget(mockEng.paseo, { workspaceId: "ws_d", target: "@ghost", message: "Hi" }),
-      /No assigned Engineer or guild matching "@ghost"/,
+      () => dispatchTarget(mockWorker.paseo, { workspaceId: "ws_d", target: "@ghost", message: "Hi" }),
+      /No assigned Worker or team matching "@ghost"/,
     );
   } finally {
     await env.cleanup();
@@ -378,26 +378,26 @@ test("dispatchTarget uses single team lookup, warns on empty guild message, pref
 });
 
 test("previewRoleContext covers assigned/unassigned and native/inline across custom, profile, and override modes", async () => {
-  const env = await createTempEnv("paseo-engineers-orch-preview-");
+  const env = await createTempEnv("paseo-factory-orch-preview-");
 
   try {
     recordProviderAppendPromptSupport("synth-prev-native", true);
     recordProviderAppendPromptSupport("synth-prev-inline", false);
 
-    const engNative = makeEngineer({
-      slug: "eng-native",
+    const workerNative = makeWorker({
+      slug: "worker-native",
       name: "Native",
       provider: "synth-prev-native",
     });
-    const engProfile = makeEngineer({
-      slug: "eng-profile",
+    const workerProfile = makeWorker({
+      slug: "worker-profile",
       name: "Profile",
       modelConfigMode: "profile",
       agentProfileId: "prof_inline",
       provider: "",
     });
-    await setupProject(env, [engNative, engProfile]);
-    await saveEngineer(makeEngineer({ slug: "outsider", name: "Outsider" }));
+    await setupProject(env, [workerNative, workerProfile]);
+    await saveWorker(makeWorker({ slug: "outsider", name: "Outsider" }));
 
     const ws = makeWorkspace({ id: "ws_prev", projectId: "prj_prev", projectRootPath: env.projectDir });
     const mock = createMockPaseo({
@@ -406,20 +406,20 @@ test("previewRoleContext covers assigned/unassigned and native/inline across cus
       agentProfiles: [{ id: "prof_inline", name: "Inline Prof", provider: "synth-prev-inline/m1" }],
     });
 
-    // Unassigned engineer via projectPath
+    // Unassigned worker via projectPath
     const unassigned = await previewRoleContext(mock.paseo, {
-      engineerSlug: "outsider",
+      workerSlug: "outsider",
       projectPath: env.projectDir,
     });
     assert.equal(unassigned.needsInlineContext, false);
     assert.equal(unassigned.contextBlock, "");
-    assert.equal(unassigned.engineerSlug, "outsider");
+    assert.equal(unassigned.workerSlug, "outsider");
     assert.equal(unassigned.assigned, false);
     assert.match(unassigned.contextFingerprint, /^[a-f0-9]{64}$/);
 
     // Assigned native via workspaceId
     const nativeRes = await previewRoleContext(mock.paseo, {
-      engineerSlug: "eng-native",
+      workerSlug: "worker-native",
       workspaceId: "ws_prev",
     });
     assert.equal(nativeRes.assigned, true);
@@ -429,31 +429,31 @@ test("previewRoleContext covers assigned/unassigned and native/inline across cus
 
     // Assigned profile resolving to inline provider via projectPath
     const profileRes = await previewRoleContext(mock.paseo, {
-      engineerSlug: "eng-profile",
+      workerSlug: "worker-profile",
       projectPath: env.projectDir,
     });
     assert.equal(profileRes.assigned, true);
     assert.equal(profileRes.needsInlineContext, true);
-    assert.match(profileRes.contextBlock, /\[Engineering Team Context\]/);
-    assert.match(profileRes.contextBlock, /Engineer Role: Profile \(@eng-profile\)/);
+    assert.match(profileRes.contextBlock, /\[Factory Workforce Context\]/);
+    assert.match(profileRes.contextBlock, /Worker Role: Profile \(@worker-profile\)/);
     assert.match(profileRes.contextFingerprint, /^[a-f0-9]{64}$/);
 
     // Explicit provider + modelConfigMode override
     const overrideRes = await previewRoleContext(mock.paseo, {
-      engineerSlug: "eng-native",
+      workerSlug: "worker-native",
       projectPath: env.projectDir,
       modelConfigMode: "custom",
       provider: "synth-prev-inline/model-x",
     });
     assert.equal(overrideRes.needsInlineContext, true);
-    assert.match(overrideRes.contextBlock, /Engineer Role: Native \(@eng-native\)/);
+    assert.match(overrideRes.contextBlock, /Worker Role: Native \(@worker-native\)/);
   } finally {
     await env.cleanup();
   }
 });
 
 test("previewRoleContext includes caller Success Criteria after Job Description and omits teammate criteria", async () => {
-  const env = await createTempEnv("paseo-engineers-orch-prev-sc-");
+  const env = await createTempEnv("paseo-factory-orch-prev-sc-");
 
   try {
     recordProviderAppendPromptSupport("synth-prev-sc-inline", false);
@@ -461,24 +461,24 @@ test("previewRoleContext includes caller Success Criteria after Job Description 
     const selfSentinel = "SELF_CRITERIA_SENTINEL: 0 flaky tests.";
     const teammateSentinel = "TEAMMATE_CRITERIA_SENTINEL: never leak into roster.";
 
-    const withCriteria = makeEngineer({
-      slug: "eng-sc",
-      name: "Criteria Eng",
+    const withCriteria = makeWorker({
+      slug: "worker-sc",
+      name: "Criteria Worker",
       jobDescription: "Own verification.",
       successCriteria: selfSentinel,
       whenToCall: "After edits.",
       provider: "synth-prev-sc-inline",
     });
-    const withoutCriteria = makeEngineer({
-      slug: "eng-no-sc",
-      name: "No Criteria Eng",
+    const withoutCriteria = makeWorker({
+      slug: "worker-no-sc",
+      name: "No Criteria Worker",
       jobDescription: "Own ops.",
       successCriteria: "",
       whenToCall: "On incident.",
       provider: "synth-prev-sc-inline",
     });
-    const teammate = makeEngineer({
-      slug: "eng-mate",
+    const teammate = makeWorker({
+      slug: "worker-mate",
       name: "Teammate",
       jobDescription: "Own docs.",
       successCriteria: teammateSentinel,
@@ -492,7 +492,7 @@ test("previewRoleContext includes caller Success Criteria after Job Description 
     });
 
     const resWith = await previewRoleContext(mock.paseo, {
-      engineerSlug: "eng-sc",
+      workerSlug: "worker-sc",
       projectPath: env.projectDir,
     });
     assert.equal(resWith.needsInlineContext, true);
@@ -504,7 +504,7 @@ test("previewRoleContext includes caller Success Criteria after Job Description 
     assert.equal(resWith.contextBlock.includes(teammateSentinel), false);
 
     const resWithout = await previewRoleContext(mock.paseo, {
-      engineerSlug: "eng-no-sc",
+      workerSlug: "worker-no-sc",
       projectPath: env.projectDir,
     });
     assert.equal(resWithout.needsInlineContext, true);
@@ -517,10 +517,10 @@ test("previewRoleContext includes caller Success Criteria after Job Description 
 });
 
 test("listAllWorkspaces and listActiveAgents paginate, guard cursor loops/page limits, filter agents, and handle errors", async () => {
-  const env = await createTempEnv("paseo-engineers-orch-paging-");
+  const env = await createTempEnv("paseo-factory-orch-paging-");
 
   try {
-    await setupProject(env, [makeEngineer({ slug: "fe", name: "FE", guilds: ["UX"] })]);
+    await setupProject(env, [makeWorker({ slug: "fe", name: "FE", teams: ["UX"] })]);
 
     // 1. Multi-page listAllWorkspaces
     const ws1 = makeWorkspace({ id: "ws_1", title: "WS One", projectRootPath: env.projectDir });
@@ -561,7 +561,7 @@ test("listAllWorkspaces and listActiveAgents paginate, guard cursor loops/page l
     const cappedWs = await listAllWorkspaces(capMock.paseo, 3);
     assert.equal(cappedWs.length, 3);
 
-    // 2. listAllWorkspacesActiveEngineers paginates, filters archived/background/internal, resolves workspace names, and handles deleted global engineers
+    // 2. listAllWorkspacesActiveWorkers paginates, filters archived/background/internal, resolves workspace names, and handles deleted global workers
     let agentSeq = 0;
     const multiAgentMock = createMockPaseo({
       workspacePages: [
@@ -573,10 +573,10 @@ test("listAllWorkspaces and listActiveAgents paginate, guard cursor loops/page l
         if (agentSeq === 1) {
           return {
             entries: [
-              { agent: makeAgent({ id: "ok_1", workspaceId: "ws_1", engineerSlug: "fe", engineerName: "FE" }) },
-              { agent: makeAgent({ id: "arch", workspaceId: "ws_1", archivedAt: "2026-01-01T00:00:00Z", engineerSlug: "fe" }) },
-              { agent: makeAgent({ id: "bg", workspaceId: "ws_1", background: true, engineerSlug: "fe" }) },
-              { agent: makeAgent({ id: "int", workspaceId: "ws_1", internal: true, engineerSlug: "fe" }) },
+              { agent: makeAgent({ id: "ok_1", workspaceId: "ws_1", workerSlug: "fe", workerName: "FE" }) },
+              { agent: makeAgent({ id: "arch", workspaceId: "ws_1", archivedAt: "2026-01-01T00:00:00Z", workerSlug: "fe" }) },
+              { agent: makeAgent({ id: "bg", workspaceId: "ws_1", background: true, workerSlug: "fe" }) },
+              { agent: makeAgent({ id: "int", workspaceId: "ws_1", internal: true, workerSlug: "fe" }) },
               { agent: makeAgent({ id: "plain", workspaceId: "ws_1", title: "Normal Tab" }) },
             ],
             pageInfo: { hasMore: true, nextCursor: "next" },
@@ -588,9 +588,9 @@ test("listAllWorkspaces and listActiveAgents paginate, guard cursor loops/page l
               agent: makeAgent({
                 id: "ok_2",
                 workspaceId: "ws_2",
-                engineerSlug: "retired",
-                engineerName: "Retired Eng",
-                engineerGuilds: ["Legacy"],
+                workerSlug: "retired",
+                workerName: "Retired Worker",
+                workerTeams: ["Legacy"],
               }),
             },
           ],
@@ -599,21 +599,21 @@ test("listAllWorkspaces and listActiveAgents paginate, guard cursor loops/page l
       },
     });
 
-    const crossWs = await listAllWorkspacesActiveEngineers(multiAgentMock.paseo);
+    const crossWs = await listAllWorkspacesActiveWorkers(multiAgentMock.paseo);
     assert.deepEqual(
       crossWs.map((item) => ({
-        slug: item.engineerSlug,
-        name: item.engineerName,
+        slug: item.workerSlug,
+        name: item.workerName,
         agentId: item.instance.agentId,
         wsName: item.instance.workspaceName,
       })),
       [
         { slug: "fe", name: "FE", agentId: "ok_1", wsName: "WS One" },
-        { slug: "retired", name: "Retired Eng", agentId: "ok_2", wsName: "WS Two" },
+        { slug: "retired", name: "Retired Worker", agentId: "ok_2", wsName: "WS Two" },
       ],
     );
 
-    // 3. listWorkspaceTeam caps agents.list at 5 pages, filters wrong workspaceId, and tolerates agents.list errors
+    // 3. listWorkspaceWorkforce caps agents.list at 5 pages, filters wrong workspaceId, and tolerates agents.list errors
     let calls5 = 0;
     const fivePageMock = createMockPaseo({
       workspaces: [ws1],
@@ -621,16 +621,16 @@ test("listAllWorkspaces and listActiveAgents paginate, guard cursor loops/page l
         calls5 += 1;
         return {
           entries: [
-            { agent: makeAgent({ id: `a_${calls5}`, workspaceId: "ws_1", engineerSlug: "fe" }) },
-            { agent: makeAgent({ id: `wrong_${calls5}`, workspaceId: "ws_other", engineerSlug: "fe" }) },
+            { agent: makeAgent({ id: `a_${calls5}`, workspaceId: "ws_1", workerSlug: "fe" }) },
+            { agent: makeAgent({ id: `wrong_${calls5}`, workspaceId: "ws_other", workerSlug: "fe" }) },
           ],
           pageInfo: { hasMore: true, nextCursor: `c_${calls5}` },
         };
       },
     });
-    const team5 = await listWorkspaceTeam(fivePageMock.paseo, "ws_1");
+    const workforce5 = await listWorkspaceWorkforce(fivePageMock.paseo, "ws_1");
     assert.equal(calls5, 5);
-    assert.equal(team5.assigned[0].activeInstances.length, 5);
+    assert.equal(workforce5.assigned[0].activeInstances.length, 5);
 
     const errMock = createMockPaseo({
       workspaces: [ws1],
@@ -638,7 +638,7 @@ test("listAllWorkspaces and listActiveAgents paginate, guard cursor loops/page l
         throw new Error("agents down");
       },
     });
-    const errRes = await captureConsoleErrors(() => listWorkspaceTeam(errMock.paseo, "ws_1"));
+    const errRes = await captureConsoleErrors(() => listWorkspaceWorkforce(errMock.paseo, "ws_1"));
     assert.deepEqual(errRes.result.activeAgents, []);
     assert.equal(errRes.errors.length, 1);
   } finally {
@@ -646,29 +646,29 @@ test("listAllWorkspaces and listActiveAgents paginate, guard cursor loops/page l
   }
 });
 
-test("resolveEngineerAgentConfig and startOrMessageEngineer resolve blank model from host catalog default without guessing or altering explicit models", async () => {
-  const env = await createTempEnv("paseo-engineers-orch-blank-model-");
+test("resolveWorkerAgentConfig and startOrMessageWorker resolve blank model from host catalog default without guessing or altering explicit models", async () => {
+  const env = await createTempEnv("paseo-factory-orch-blank-model-");
 
   try {
-    const defaultModelEng = makeEngineer({
+    const defaultModelWorker = makeWorker({
       slug: "codex-default",
       name: "Codex Default",
       provider: "codex",
       model: "",
     });
-    const explicitModelEng = makeEngineer({
+    const explicitModelWorker = makeWorker({
       slug: "codex-explicit",
       name: "Codex Explicit",
       provider: "codex",
       model: "gpt-5.4",
     });
-    const preformattedProviderEng = makeEngineer({
+    const preformattedProviderWorker = makeWorker({
       slug: "preformatted",
       name: "Preformatted",
       provider: "openrouter/anthropic/claude-sonnet-4",
       model: "",
     });
-    const blankProfileEng = makeEngineer({
+    const blankProfileWorker = makeWorker({
       slug: "profile-default",
       name: "Profile Default",
       modelConfigMode: "profile",
@@ -677,10 +677,10 @@ test("resolveEngineerAgentConfig and startOrMessageEngineer resolve blank model 
       model: "",
     });
     await setupProject(env, [
-      defaultModelEng,
-      explicitModelEng,
-      preformattedProviderEng,
-      blankProfileEng,
+      defaultModelWorker,
+      explicitModelWorker,
+      preformattedProviderWorker,
+      blankProfileWorker,
     ]);
 
     const ws = makeWorkspace({
@@ -716,9 +716,9 @@ test("resolveEngineerAgentConfig and startOrMessageEngineer resolve blank model 
       return { provider: "codex", models: [] };
     };
 
-    const startedDefault = await startOrMessageEngineer(snapMock.paseo, {
+    const startedDefault = await startOrMessageWorker(snapMock.paseo, {
       workspaceId: "ws_bm",
-      engineerSlug: "codex-default",
+      workerSlug: "codex-default",
       startOnly: true,
     });
     assert.equal(startedDefault.action, "started");
@@ -729,26 +729,26 @@ test("resolveEngineerAgentConfig and startOrMessageEngineer resolve blank model 
     assert.equal(listModelsCalls, 0);
 
     // Profile with blank model resolves the same host catalog default
-    const resolvedProfile = await resolveEngineerAgentConfig(
+    const resolvedProfile = await resolveWorkerAgentConfig(
       snapMock.paseo,
-      blankProfileEng,
+      blankProfileWorker,
       env.projectDir,
     );
     assert.equal(resolvedProfile.config.provider, "codex/gpt-6.3-astra");
     assert.equal(resolvedProfile.rawProvider, "codex");
 
     // 2. Explicit models and pre-formatted provider/model specs are untouched and do not query listModels
-    const resolvedExplicit = await resolveEngineerAgentConfig(
+    const resolvedExplicit = await resolveWorkerAgentConfig(
       snapMock.paseo,
-      explicitModelEng,
+      explicitModelWorker,
       env.projectDir,
     );
     assert.equal(resolvedExplicit.config.provider, "codex/gpt-5.4");
     assert.equal(listModelsCalls, 0);
 
-    const resolvedPreformatted = await resolveEngineerAgentConfig(
+    const resolvedPreformatted = await resolveWorkerAgentConfig(
       snapMock.paseo,
-      preformattedProviderEng,
+      preformattedProviderWorker,
       env.projectDir,
     );
     assert.equal(resolvedPreformatted.config.provider, "openrouter/anthropic/claude-sonnet-4");
@@ -774,9 +774,9 @@ test("resolveEngineerAgentConfig and startOrMessageEngineer resolve blank model 
       };
     };
 
-    const resolvedFallback = await resolveEngineerAgentConfig(
+    const resolvedFallback = await resolveWorkerAgentConfig(
       fallbackMock.paseo,
-      defaultModelEng,
+      defaultModelWorker,
       env.projectDir,
     );
     assert.equal(resolvedFallback.config.provider, "codex/gpt-6.3-astra");
@@ -803,7 +803,7 @@ test("resolveEngineerAgentConfig and startOrMessageEngineer resolve blank model 
     });
 
     await assert.rejects(
-      () => resolveEngineerAgentConfig(noDefaultMock.paseo, defaultModelEng, env.projectDir),
+      () => resolveWorkerAgentConfig(noDefaultMock.paseo, defaultModelWorker, env.projectDir),
       /Codex Default.*@codex-default.*provider "codex" with no model selected.*host catalog has no default model.*Select an explicit model/i,
     );
 
@@ -820,7 +820,7 @@ test("resolveEngineerAgentConfig and startOrMessageEngineer resolve blank model 
     });
 
     await assert.rejects(
-      () => resolveEngineerAgentConfig(errorCatalogMock.paseo, defaultModelEng, env.projectDir),
+      () => resolveWorkerAgentConfig(errorCatalogMock.paseo, defaultModelWorker, env.projectDir),
       /no default model for "codex" \(Codex CLI not authenticated\).*Select an explicit model/i,
     );
   } finally {
@@ -828,12 +828,12 @@ test("resolveEngineerAgentConfig and startOrMessageEngineer resolve blank model 
   }
 });
 
-test("startOrMessageEngineer startOnly returns existing active tab, starts idle inline tab without prompt, and deduplicates concurrent starts", async () => {
-  const env = await createTempEnv("paseo-engineers-startonly-");
+test("startOrMessageWorker startOnly returns existing active tab, starts idle inline tab without prompt, and deduplicates concurrent starts", async () => {
+  const env = await createTempEnv("paseo-factory-startonly-");
   try {
     recordProviderAppendPromptSupport("synth-startonly-inline", false);
-    const fe = makeEngineer({ slug: "fe", name: "Frontend", provider: "codex" });
-    const be = makeEngineer({ slug: "be", name: "Backend", provider: "synth-startonly-inline" });
+    const fe = makeWorker({ slug: "fe", name: "Frontend", provider: "codex" });
+    const be = makeWorker({ slug: "be", name: "Backend", provider: "synth-startonly-inline" });
     await setupProject(env, [fe, be]);
 
     const ws = makeWorkspace({ id: "ws_so", projectRootPath: env.projectDir });
@@ -841,8 +841,8 @@ test("startOrMessageEngineer startOnly returns existing active tab, starts idle 
       id: "agent_fe_1",
       workspaceId: "ws_so",
       status: "idle",
-      engineerSlug: "fe",
-      engineerName: "Frontend",
+      workerSlug: "fe",
+      workerName: "Frontend",
     });
 
     let releaseCreate;
@@ -868,32 +868,32 @@ test("startOrMessageEngineer startOnly returns existing active tab, starts idle 
     });
 
     // 1. Existing active tab returns "existing" without sending or creating.
-    const existingRes = await startOrMessageEngineer(mock.paseo, {
+    const existingRes = await startOrMessageWorker(mock.paseo, {
       workspaceId: "ws_so",
-      engineerSlug: "fe",
+      workerSlug: "fe",
       startOnly: true,
       source: "ui",
     });
     assert.deepEqual(existingRes, {
       action: "existing",
       agentId: "agent_fe_1",
-      engineerSlug: "fe",
-      engineerName: "Frontend",
+      workerSlug: "fe",
+      workerName: "Frontend",
       workspaceId: "ws_so",
     });
     assert.equal(mock.calls.agentsSend.length, 0);
     assert.equal(mock.calls.agentsCreate.length, 0);
 
-    // 2. Concurrent startOnly calls for an idle inline engineer dedup to one create with no prompt.
-    const p1 = startOrMessageEngineer(mock.paseo, {
+    // 2. Concurrent startOnly calls for an idle inline worker dedup to one create with no prompt.
+    const p1 = startOrMessageWorker(mock.paseo, {
       workspaceId: "ws_so",
-      engineerSlug: "be",
+      workerSlug: "be",
       startOnly: true,
       source: "ui",
     });
-    const p2 = startOrMessageEngineer(mock.paseo, {
+    const p2 = startOrMessageWorker(mock.paseo, {
       workspaceId: "ws_so",
-      engineerSlug: "be",
+      workerSlug: "be",
       startOnly: true,
       source: "ui",
     });
@@ -906,50 +906,50 @@ test("startOrMessageEngineer startOnly returns existing active tab, starts idle 
     assert.deepEqual(r1, {
       action: "started",
       agentId: "agent_be_1",
-      engineerSlug: "be",
-      engineerName: "Backend",
+      workerSlug: "be",
+      workerName: "Backend",
       workspaceId: "ws_so",
     });
     assert.equal(mock.calls.agentsSend.length, 0);
     assert.equal(mock.calls.agentsCreate[0].prompt, undefined);
-    assert.equal(mock.calls.agentsCreate[0].metadata[ENGINEER_METADATA_KEY].inlineContextInjected, false);
-    assert.equal(mock.calls.agentsCreate[0].metadata[ENGINEER_METADATA_KEY].pendingInlineContext, true);
+    assert.equal(mock.calls.agentsCreate[0].metadata[WORKER_METADATA_KEY].inlineContextInjected, false);
+    assert.equal(mock.calls.agentsCreate[0].metadata[WORKER_METADATA_KEY].pendingInlineContext, true);
   } finally {
     clearAllPendingInlineContextState();
     await env.cleanup();
   }
 });
 
-test("metadata identifies an active Engineer and exact handles take priority over display names", () => {
-  const alias = makeEngineer({ slug: "alias", name: "Review" });
-  const exact = makeEngineer({ slug: "review", name: "Quality Engineer" });
-  const assigned = [alias, exact].map((engineer) => ({ engineer }));
-  assert.equal(findEngineerByHandle(assigned, "@review").engineer, exact);
-  assert.equal(findGlobalEngineerByHandle([alias, exact], "@review"), exact);
-  assert.equal(findEngineerByHandle(assigned, "Quality Engineer").engineer, exact);
-  const labels = { [ENGINEER_LABEL_KEY]: "alias" };
-  assert.equal(extractAgentEngineerSlug({ labels }), "alias");
-  assert.equal(extractAgentEngineerSlug(makeAgent({ labels, engineerSlug: "review" })), "review");
+test("metadata identifies an active Worker and exact handles take priority over display names", () => {
+  const alias = makeWorker({ slug: "alias", name: "Review" });
+  const exact = makeWorker({ slug: "review", name: "Quality Worker" });
+  const assigned = [alias, exact].map((worker) => ({ worker }));
+  assert.equal(findWorkerByHandle(assigned, "@review").worker, exact);
+  assert.equal(findGlobalWorkerByHandle([alias, exact], "@review"), exact);
+  assert.equal(findWorkerByHandle(assigned, "Quality Worker").worker, exact);
+  const labels = { [WORKER_LABEL_KEY]: "alias" };
+  assert.equal(extractAgentWorkerSlug({ labels }), "alias");
+  assert.equal(extractAgentWorkerSlug(makeAgent({ labels, workerSlug: "review" })), "review");
 });
 
 test("starts reject mismatched snapshots and unregistered projects before creating an agent", async () => {
   const env = await createTempEnv();
   try {
-    await setupProject(env, [makeEngineer()]);
+    await setupProject(env, [makeWorker()]);
     const ws = makeWorkspace({ projectRootPath: env.projectDir });
     const mock = createMockPaseo({ workspaces: [ws], projects: [ws] });
-    const team = await listWorkspaceTeam(mock.paseo, ws.id);
-    const input = { team, workspaceId: ws.id, engineerSlug: "frontenddev", startOnly: true };
+    const workforce = await listWorkspaceWorkforce(mock.paseo, ws.id);
+    const input = { workforce, workspaceId: ws.id, workerSlug: "frontenddev", startOnly: true };
     await assert.rejects(
-      startOrMessageEngineer(mock.paseo, { ...input, workspaceId: "different" }),
+      startOrMessageWorker(mock.paseo, { ...input, workspaceId: "different" }),
       /does not match the requested workspace/,
     );
     await assert.rejects(
-      startOrMessageEngineer(mock.paseo, { ...input, team: { ...team, projectPath: env.root } }),
+      startOrMessageWorker(mock.paseo, { ...input, workforce: { ...workforce, projectPath: env.root } }),
       /does not match the workspace project/,
     );
     const unbound = createMockPaseo({ workspaces: [ws], projects: [] });
-    await assert.rejects(startOrMessageEngineer(unbound.paseo, input), /not bound/);
+    await assert.rejects(startOrMessageWorker(unbound.paseo, input), /not bound/);
     assert.equal(mock.calls.agentsCreate.length + unbound.calls.agentsCreate.length, 0);
   } finally {
     await env.cleanup();
@@ -959,22 +959,22 @@ test("starts reject mismatched snapshots and unregistered projects before creati
 test("pending first-turn context requires a bound workspace and a current exact assignment", async () => {
   const env = await createTempEnv();
   try {
-    const removed = makeEngineer({ slug: "review", name: "Reviewer" });
-    const alias = makeEngineer({ slug: "other", name: "Review" });
+    const removed = makeWorker({ slug: "review", name: "Reviewer" });
+    const alias = makeWorker({ slug: "other", name: "Review" });
     await setupProject(env, [removed, alias], { other: {} });
     const ws = makeWorkspace({ projectRootPath: env.projectDir });
     const mock = createMockPaseo({ workspaces: [ws], projects: [ws] });
-    for (const engineerSlug of ["review", "ghost"]) {
+    for (const workerSlug of ["review", "ghost"]) {
       const agent = makeHookAgent({
-        id: "pending-" + engineerSlug,
-        metadata: { [ENGINEER_METADATA_KEY]: { engineerSlug, pendingInlineContext: true } },
+        id: "pending-" + workerSlug,
+        metadata: { [WORKER_METADATA_KEY]: { workerSlug, pendingInlineContext: true } },
       });
       assert.equal(await deliverPendingInlineContextOnFirstTurn(mock.paseo, agent, null), false);
     }
     assert.equal(mock.calls.agentsSend.length, 0);
     const unbound = createMockPaseo({ workspaces: [ws], projects: [] });
     const agent = makeHookAgent({
-      metadata: { [ENGINEER_METADATA_KEY]: { engineerSlug: "other", pendingInlineContext: true } },
+      metadata: { [WORKER_METADATA_KEY]: { workerSlug: "other", pendingInlineContext: true } },
     });
     assert.equal(await deliverPendingInlineContextOnFirstTurn(unbound.paseo, agent, null), false);
     assert.equal(unbound.calls.agentsSend.length, 0);

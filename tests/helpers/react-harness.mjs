@@ -165,9 +165,9 @@ export function transpileAndLoad(relPath, stubs) {
   return mod.exports;
 }
 
-export function loadTeamUi(react, jsxRuntime, i18nStub) {
+export function loadFactoryUi(react, jsxRuntime, i18nStub) {
   const { reactNative, ui } = createBaseReactNativeStub();
-  return transpileAndLoad("client/team-ui.tsx", {
+  return transpileAndLoad("client/factory-ui.tsx", {
     react,
     "react/jsx-runtime": jsxRuntime,
     "react-native": reactNative,
@@ -176,9 +176,9 @@ export function loadTeamUi(react, jsxRuntime, i18nStub) {
   });
 }
 
-export function loadTeamDialog(react, jsxRuntime, i18nStub) {
+export function loadFactoryDialog(react, jsxRuntime, i18nStub) {
   const { reactNative, ui } = createBaseReactNativeStub();
-  return transpileAndLoad("client/team-dialog.tsx", {
+  return transpileAndLoad("client/factory-dialog.tsx", {
     react,
     "react/jsx-runtime": jsxRuntime,
     "react-native": reactNative,

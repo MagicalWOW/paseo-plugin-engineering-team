@@ -1,13 +1,17 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import contribute from "../index.server.ts";
-import { saveEngineer, writeProjectTeam } from "../server/storage.ts";
-import { ENGINEER_METADATA_KEY, INITIAL_ENGINEER_METADATA_KEY } from "../shared/types.ts";
+import { saveWorker, writeProjectWorkforce } from "../server/storage.ts";
+import { INITIAL_WORKER_METADATA_KEY, WORKER_METADATA_KEY } from "../shared/types.ts";
 import {
-  createMockPaseo, createMockPluginServer, createTempEnv, makeEngineer, makeWorkspace,
+  createMockPaseo,
+  createMockPluginServer,
+  createTempEnv,
+  makeWorker,
+  makeWorkspace,
 } from "./helpers/mock-paseo.mjs";
 
-const selection = { engineerSlug: "review", projectId: "prj_demo" };
+const selection = { workerSlug: "review", projectId: "prj_demo" };
 
 async function setup(t) {
   const env = await createTempEnv();
@@ -19,14 +23,22 @@ async function setup(t) {
   });
 
   const cwd = env.projectDir;
-  await saveEngineer(makeEngineer({
-    slug: "review", name: "Reviewer", goal: "Check keyboard access.",
-    provider: "codex", model: "gpt-5.4",
-    modeId: "read-only", thinkingOptionId: "high", providerOptions: { fast_mode: true },
-  }));
-  await saveEngineer(makeEngineer({ slug: "design", name: "Designer" }));
-  await writeProjectTeam(cwd, {
-    version: 1, engineers: { review: {}, design: {} },
+  await saveWorker(
+    makeWorker({
+      slug: "review",
+      name: "Reviewer",
+      goal: "Check keyboard access.",
+      provider: "codex",
+      model: "gpt-5.4",
+      modeId: "read-only",
+      thinkingOptionId: "high",
+      providerOptions: { fast_mode: true },
+    }),
+  );
+  await saveWorker(makeWorker({ slug: "design", name: "Designer" }));
+  await writeProjectWorkforce(cwd, {
+    version: 1,
+    workers: { review: {}, design: {} },
   });
 
   const ws = makeWorkspace({ projectRootPath: cwd });
@@ -41,11 +53,13 @@ async function setup(t) {
       thinkingOptionId: "medium",
       providerOptions: { effort: "high" },
     },
-    metadata: { other: "keep" }, labels: {}, initialPrompt: "Review this draft",
+    metadata: { other: "keep" },
+    labels: {},
+    initialPrompt: "Review this draft",
   };
   async function createWorkspace(value, agent = initialAgent) {
     const requestMetadata = { other: "keep" };
-    if (value !== undefined) requestMetadata[INITIAL_ENGINEER_METADATA_KEY] = value;
+    if (value !== undefined) requestMetadata[INITIAL_WORKER_METADATA_KEY] = value;
     const request = {
       source: { kind: "directory", projectId: ws.projectId, path: cwd },
       metadata: requestMetadata,
@@ -56,8 +70,13 @@ async function setup(t) {
     assert.equal(metadata.other, "keep");
     await invoke("workspace.create.after", {
       workspace: {
-        id: ws.id, projectId: ws.projectId, cwd, name: ws.title, archivedAt: null,
-        untrusted: false, metadata,
+        id: ws.id,
+        projectId: ws.projectId,
+        cwd,
+        name: ws.title,
+        archivedAt: null,
+        untrusted: false,
+        metadata,
       },
     });
     return metadata;
@@ -71,7 +90,7 @@ async function setup(t) {
   return { cwd, invoke, createWorkspace, createAgent, initialAgent };
 }
 
-test("New workspace applies the selected Engineer to the first chat only", async (t) => {
+test("New workspace applies the selected Worker to the first chat only", async (t) => {
   const { cwd, invoke, createWorkspace, createAgent, initialAgent } = await setup(t);
   await createWorkspace(selection);
   const [first, concurrent] = await Promise.all([createAgent(), createAgent()]);
@@ -84,24 +103,40 @@ test("New workspace applies the selected Engineer to the first chat only", async
   assert.equal(config.thinkingOptionId, "high");
   assert.deepEqual(config.providerOptions, { fast_mode: true });
   assert.equal(metadata.other, "keep");
-  assert.equal(metadata[ENGINEER_METADATA_KEY].projectId, selection.projectId);
-  assert.equal(metadata[ENGINEER_METADATA_KEY].engineerSlug, "review");
-  assert.equal(metadata[ENGINEER_METADATA_KEY].engineerName, "Reviewer");
+  assert.equal(metadata[WORKER_METADATA_KEY].projectId, selection.projectId);
+  assert.equal(metadata[WORKER_METADATA_KEY].workerSlug, "review");
+  assert.equal(metadata[WORKER_METADATA_KEY].workerName, "Reviewer");
 
   const agent = {
-    id: "first", workspaceId, cwd, provider: config.provider, title: config.title ?? null,
-    metadata, background: false, parentAgentId: null,
+    id: "first",
+    workspaceId,
+    cwd,
+    provider: config.provider,
+    title: config.title ?? null,
+    metadata,
+    background: false,
+    parentAgentId: null,
   };
   const opened = await invoke("agent.open.before", {
     request: {
-      agentId: agent.id, workspaceId, cwd, provider: agent.provider, title: agent.title,
-      metadata, reason: "create", purpose: "interactive", background: false, labels: {},
+      agentId: agent.id,
+      workspaceId,
+      cwd,
+      provider: agent.provider,
+      title: agent.title,
+      metadata,
+      reason: "create",
+      purpose: "interactive",
+      background: false,
+      labels: {},
       capabilities: { tools: false, disabledTools: [], appendSystemPrompt: true, mcpServers: false },
-      tools: [], env: {}, mcpServers: {},
+      tools: [],
+      env: {},
+      mcpServers: {},
     },
   });
   const prompt = opened.appendSystemPrompt.join("\n");
-  assert.equal(prompt.match(/Engineer Role: Reviewer/g)?.length, 1);
+  assert.equal(prompt.match(/Worker Role: Reviewer/g)?.length, 1);
   assert.match(prompt, /Check keyboard access\./);
   await invoke("agent.create.after", { agent });
   const later = await createAgent();
@@ -111,10 +146,13 @@ test("New workspace applies the selected Engineer to the first chat only", async
 
 test("An explicit agent selection wins and consumes the workspace selection", async (t) => {
   const { createWorkspace, createAgent, initialAgent } = await setup(t);
-  const explicit = { ...initialAgent, metadata: { [ENGINEER_METADATA_KEY]: { engineerSlug: "design" } } };
+  const explicit = {
+    ...initialAgent,
+    metadata: { [WORKER_METADATA_KEY]: { workerSlug: "design" } },
+  };
   await createWorkspace(selection, explicit);
   const first = await createAgent(explicit);
-  assert.equal(first.metadata[ENGINEER_METADATA_KEY].engineerSlug, "design");
+  assert.equal(first.metadata[WORKER_METADATA_KEY].workerSlug, "design");
   assert.deepEqual((await createAgent()).metadata, initialAgent.metadata);
 });
 
@@ -131,7 +169,7 @@ test("None and terminal-only workspaces leave future chats unchanged", async (t)
   assert.deepEqual(afterOmitted.metadata, initialAgent.metadata);
 
   const metadata = await createWorkspace(selection, null);
-  assert.equal(metadata[INITIAL_ENGINEER_METADATA_KEY], undefined);
+  assert.equal(metadata[INITIAL_WORKER_METADATA_KEY], undefined);
   const afterTerminalOnly = await createAgent();
   assert.deepEqual(afterTerminalOnly.config, initialAgent.config);
   assert.deepEqual(afterTerminalOnly.metadata, initialAgent.metadata);
@@ -139,11 +177,11 @@ test("None and terminal-only workspaces leave future chats unchanged", async (t)
 
 test("Invalid, stale and newly unassigned workspace selections cannot launch", async (t) => {
   const { cwd, createWorkspace, createAgent } = await setup(t);
-  await assert.rejects(createWorkspace({ engineerSlug: 7 }), /invalid|selection/i);
+  await assert.rejects(createWorkspace({ workerSlug: 7 }), /invalid|selection/i);
   await createWorkspace({ ...selection, projectId: "different" });
   await assert.rejects(createAgent(), /project/i);
   await createWorkspace(selection);
-  await writeProjectTeam(cwd, { version: 1, engineers: { design: {} } });
+  await writeProjectWorkforce(cwd, { version: 1, workers: { design: {} } });
   await assert.rejects(createAgent(), /not assigned/i);
-  assert.equal((await createAgent()).metadata[ENGINEER_METADATA_KEY], undefined);
+  assert.equal((await createAgent()).metadata[WORKER_METADATA_KEY], undefined);
 });

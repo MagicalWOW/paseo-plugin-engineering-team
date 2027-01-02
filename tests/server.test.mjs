@@ -3,28 +3,28 @@ import { mkdir, readFile, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
 import {
-  buildDuplicateEngineer,
-  ENGINEER_METADATA_KEY,
-  EngineerConfigSchema,
-  extractMentions,
-  getDefaultProjectEngineerSlug,
-  normalizeGuilds,
   ROUTING_TIMELINE_KIND,
+  WORKER_METADATA_KEY,
+  WorkerConfigSchema,
+  buildDuplicateWorker,
+  extractMentions,
+  getDefaultProjectWorkerSlug,
+  normalizeTeams,
   slugify,
 } from "../shared/types.ts";
 import contribute from "../index.server.ts";
 import * as rpcContracts from "../shared/rpc.ts";
-import { createEngineerTools } from "../server/tools.ts";
+import { createFactoryTools } from "../server/tools.ts";
 import {
   buildAdditiveInitialPrompt,
-  buildEngineerRolePrompt,
-  buildTeamRosterPrompt,
+  buildWorkerRolePrompt,
+  buildWorkforceRosterPrompt,
   formatAttributedMessage,
 } from "../server/prompts.ts";
 import {
   dispatchTarget,
-  messageGuild,
-  startOrMessageEngineer,
+  messageTeam,
+  startOrMessageWorker,
 } from "../server/orchestrator.ts";
 import {
   resolveBoundProjectPath,
@@ -32,13 +32,13 @@ import {
   resolveBoundWorkspace,
 } from "../server/project-binding.ts";
 import {
-  deleteEngineer,
-  getEngineer,
-  invalidateEngineersCache,
-  listEngineers,
-  readProjectTeam,
-  saveEngineer,
-  writeProjectTeam,
+  deleteWorker,
+  getWorker,
+  invalidateWorkersCache,
+  listWorkers,
+  readProjectWorkforce,
+  saveWorker,
+  writeProjectWorkforce,
 } from "../server/storage.ts";
 import {
   captureConsoleErrors,
@@ -46,8 +46,8 @@ import {
   createMockPluginServer,
   createTempEnv,
   makeAgent,
-  makeEngineer,
   makeToolContext,
+  makeWorker,
   makeWorkspace,
 } from "./helpers/mock-paseo.mjs";
 
@@ -73,24 +73,24 @@ test("extractMentions handles start, middle, end, punctuation, emails, and code 
   );
 });
 
-test("slugify and normalizeGuilds behave consistently", () => {
+test("slugify and normalizeTeams behave consistently", () => {
   assert.equal(slugify("FrontendDev"), "frontenddev");
   assert.equal(slugify("UX Team / Design"), "ux-team-design");
-  assert.deepEqual(normalizeGuilds([" UX ", "FrontendDev", "ux", ""]), [
+  assert.deepEqual(normalizeTeams([" UX ", "FrontendDev", "ux", ""]), [
     "UX",
     "FrontendDev",
   ]);
 });
 
-test("server storage CRUD, rename, collision rejection, and project team fallback", async () => {
-  const env = await createTempEnv("paseo-engineers-server-crud-");
+test("server storage CRUD, rename, collision rejection, and project workforce fallback", async () => {
+  const env = await createTempEnv("paseo-factory-server-crud-");
 
   try {
-    const saved = await saveEngineer(
-      makeEngineer({
+    const saved = await saveWorker(
+      makeWorker({
         slug: "ux-designer",
         name: "UX Designer",
-        guilds: ["UX", "Design"],
+        teams: ["UX", "Design"],
         goal: "Design clean user flows.",
         jobDescription: "Review layout and usability.",
         whenToCall: "When designing new screens.",
@@ -98,128 +98,128 @@ test("server storage CRUD, rename, collision rejection, and project team fallbac
       }),
     );
 
-    assert.equal(saved.engineer.slug, "ux-designer");
-    assert.equal((await listEngineers()).length, 1);
-    assert.equal((await getEngineer("ux-designer"))?.name, "UX Designer");
+    assert.equal(saved.worker.slug, "ux-designer");
+    assert.equal((await listWorkers()).length, 1);
+    assert.equal((await getWorker("ux-designer"))?.name, "UX Designer");
 
     // Rename slug succeeds when target does not exist
-    await saveEngineer(
-      { ...saved.engineer, slug: "uxlead", name: "UX Lead" },
+    await saveWorker(
+      { ...saved.worker, slug: "uxlead", name: "UX Lead" },
       "ux-designer",
     );
-    assert.equal(await getEngineer("ux-designer"), null);
-    assert.equal((await getEngineer("uxlead"))?.name, "UX Lead");
+    assert.equal(await getWorker("ux-designer"), null);
+    assert.equal((await getWorker("uxlead"))?.name, "UX Lead");
 
     // Rename collision rejection preserves both existing files
-    await saveEngineer(
-      makeEngineer({ slug: "beta", name: "Beta Engineer" }),
+    await saveWorker(
+      makeWorker({ slug: "beta", name: "Beta Worker" }),
     );
     await assert.rejects(
       () =>
-        saveEngineer(
-          makeEngineer({ slug: "beta", name: "Renamed UX Lead" }),
+        saveWorker(
+          makeWorker({ slug: "beta", name: "Renamed UX Lead" }),
           "uxlead",
         ),
       /already exists/,
     );
-    assert.equal((await getEngineer("uxlead"))?.name, "UX Lead");
-    assert.equal((await getEngineer("beta"))?.name, "Beta Engineer");
+    assert.equal((await getWorker("uxlead"))?.name, "UX Lead");
+    assert.equal((await getWorker("beta"))?.name, "Beta Worker");
 
-    // Project team read with worktree fallback
+    // Project workforce read with worktree fallback
     const repoRoot = path.join(env.root, "repo");
     const worktreeDir = path.join(env.root, "worktree-a");
     await mkdir(repoRoot, { recursive: true });
     await mkdir(worktreeDir, { recursive: true });
 
-    await writeProjectTeam(repoRoot, {
+    await writeProjectWorkforce(repoRoot, {
       version: 1,
-      engineers: {
+      workers: {
         uxlead: { default: true },
       },
     });
 
-    const fallbackRead = await readProjectTeam(worktreeDir, repoRoot);
+    const fallbackRead = await readProjectWorkforce(worktreeDir, repoRoot);
     assert.equal(fallbackRead.exists, true);
-    assert.equal(fallbackRead.config.engineers.uxlead?.default, true);
+    assert.equal(fallbackRead.config.workers.uxlead?.default, true);
 
-    // Deleting engineers removes them
-    assert.deepEqual(await deleteEngineer("uxlead"), { deleted: true, slug: "uxlead" });
-    assert.deepEqual(await deleteEngineer("missing"), { deleted: false, slug: "missing" });
-    assert.equal((await listEngineers()).length, 1);
+    // Deleting workers removes them
+    assert.deepEqual(await deleteWorker("uxlead"), { deleted: true, slug: "uxlead" });
+    assert.deepEqual(await deleteWorker("missing"), { deleted: false, slug: "missing" });
+    assert.equal((await listWorkers()).length, 1);
   } finally {
     await env.cleanup();
   }
 });
 
-test("listEngineers skips unparseable and non-slug markdown files cleanly", async () => {
-  const env = await createTempEnv("paseo-engineers-server-skip-");
+test("listWorkers skips unparseable and non-slug markdown files cleanly", async () => {
+  const env = await createTempEnv("paseo-factory-server-skip-");
 
   try {
-    await saveEngineer(makeEngineer({ slug: "alpha", name: "Alpha" }));
-    await saveEngineer(makeEngineer({ slug: "gamma", name: "Gamma" }));
+    await saveWorker(makeWorker({ slug: "alpha", name: "Alpha" }));
+    await saveWorker(makeWorker({ slug: "gamma", name: "Gamma" }));
 
     // Non-slug / hidden files must be ignored silently with zero console.error calls
-    await writeFile(path.join(env.engineersDir, "README.md"), "# Team docs\n", "utf8");
-    await writeFile(path.join(env.engineersDir, "Notes File.md"), "# Notes\n", "utf8");
-    await writeFile(path.join(env.engineersDir, ".hidden.md"), "ignored\n", "utf8");
+    await writeFile(path.join(env.workersDir, "README.md"), "# Workforce docs\n", "utf8");
+    await writeFile(path.join(env.workersDir, "Notes File.md"), "# Notes\n", "utf8");
+    await writeFile(path.join(env.workersDir, ".hidden.md"), "ignored\n", "utf8");
 
-    invalidateEngineersCache(env.engineersDir);
-    const nonSlugCheck = await captureConsoleErrors(() => listEngineers());
+    invalidateWorkersCache(env.workersDir);
+    const nonSlugCheck = await captureConsoleErrors(() => listWorkers());
     assert.deepEqual(
-      nonSlugCheck.result.map((e) => e.slug),
+      nonSlugCheck.result.map((w) => w.slug),
       ["alpha", "gamma"],
     );
     assert.equal(nonSlugCheck.errors.length, 0);
 
     // Unparseable slug-named files are skipped while logging errors
-    await writeFile(path.join(env.engineersDir, "broken.md"), "not valid :::\n", "utf8");
+    await writeFile(path.join(env.workersDir, "broken.md"), "not valid :::\n", "utf8");
     await writeFile(
-      path.join(env.engineersDir, "unterminated.md"),
+      path.join(env.workersDir, "unterminated.md"),
       "---\nslug: unterminated\n",
       "utf8",
     );
 
-    invalidateEngineersCache(env.engineersDir);
-    const brokenCheck = await captureConsoleErrors(() => listEngineers());
+    invalidateWorkersCache(env.workersDir);
+    const brokenCheck = await captureConsoleErrors(() => listWorkers());
     assert.deepEqual(
-      brokenCheck.result.map((e) => e.slug),
+      brokenCheck.result.map((w) => w.slug),
       ["alpha", "gamma"],
     );
     assert.equal(brokenCheck.errors.length, 2);
 
     // Warm cache returns null for skipped broken file
-    assert.equal(await getEngineer("broken"), null);
+    assert.equal(await getWorker("broken"), null);
 
     // Cold cache throws when explicitly loading unparseable file
-    invalidateEngineersCache(env.engineersDir);
-    await assert.rejects(() => getEngineer("broken"), /opening YAML/);
+    invalidateWorkersCache(env.workersDir);
+    await assert.rejects(() => getWorker("broken"), /opening YAML/);
   } finally {
     await env.cleanup();
   }
 });
 
 test("storage cache serves cloned snapshots and invalidates on write, delete, and explicit clear", async () => {
-  const env = await createTempEnv("paseo-engineers-server-cache-");
+  const env = await createTempEnv("paseo-factory-server-cache-");
 
   try {
-    await saveEngineer(
-      makeEngineer({
+    await saveWorker(
+      makeWorker({
         slug: "alpha",
         name: "Alpha",
-        guilds: ["Core"],
+        teams: ["Core"],
         providerOptions: { retries: 1 },
       }),
     );
 
     // Warm cache
-    const first = await listEngineers();
+    const first = await listWorkers();
     assert.equal(first.length, 1);
 
     // Mutating returned object does not corrupt cached entry
-    first[0].guilds.push("Mutated");
+    first[0].teams.push("Mutated");
     first[0].providerOptions.retries = 99;
-    const second = await listEngineers();
-    assert.deepEqual(second[0].guilds, ["Core"]);
+    const second = await listWorkers();
+    assert.deepEqual(second[0].teams, ["Core"]);
     assert.equal(second[0].providerOptions.retries, 1);
 
     // External disk write is not seen while cache is warm
@@ -227,7 +227,7 @@ test("storage cache serves cloned snapshots and invalidates on write, delete, an
       "---",
       "slug: external",
       "name: External",
-      "guilds: []",
+      "teams: []",
       "modelConfigMode: custom",
       'agentProfileId: ""',
       "provider: codex",
@@ -238,32 +238,32 @@ test("storage cache serves cloned snapshots and invalidates on write, delete, an
       "---",
       "",
     ].join("\n");
-    await writeFile(path.join(env.engineersDir, "external.md"), externalMd, "utf8");
+    await writeFile(path.join(env.workersDir, "external.md"), externalMd, "utf8");
     assert.deepEqual(
-      (await listEngineers()).map((e) => e.slug),
+      (await listWorkers()).map((w) => w.slug),
       ["alpha"],
     );
 
-    // saveEngineer invalidates cache
-    await saveEngineer(makeEngineer({ slug: "beta", name: "Beta" }));
+    // saveWorker invalidates cache
+    await saveWorker(makeWorker({ slug: "beta", name: "Beta" }));
     assert.deepEqual(
-      (await listEngineers()).map((e) => e.slug),
+      (await listWorkers()).map((w) => w.slug),
       ["alpha", "beta", "external"],
     );
 
-    // deleteEngineer invalidates cache
-    await deleteEngineer("external");
+    // deleteWorker invalidates cache
+    await deleteWorker("external");
     assert.deepEqual(
-      (await listEngineers()).map((e) => e.slug),
+      (await listWorkers()).map((w) => w.slug),
       ["alpha", "beta"],
     );
 
-    // Direct overwrite + explicit invalidateEngineersCache reloads disk
-    await writeFile(path.join(env.engineersDir, "direct.md"), externalMd.replace("external", "direct"), "utf8");
-    assert.equal((await listEngineers()).length, 2);
-    invalidateEngineersCache(env.engineersDir);
+    // Direct overwrite + explicit invalidateWorkersCache reloads disk
+    await writeFile(path.join(env.workersDir, "direct.md"), externalMd.replace("external", "direct"), "utf8");
+    assert.equal((await listWorkers()).length, 2);
+    invalidateWorkersCache(env.workersDir);
     assert.deepEqual(
-      (await listEngineers()).map((e) => e.slug),
+      (await listWorkers()).map((w) => w.slug),
       ["alpha", "beta", "direct"],
     );
   } finally {
@@ -271,72 +271,72 @@ test("storage cache serves cloned snapshots and invalidates on write, delete, an
   }
 });
 
-test("malformed .paseo/engineers.json returns parseError, blocks silent overwrite, and allows force recovery", async () => {
-  const env = await createTempEnv("paseo-engineers-malformed-team-");
+test("malformed .paseo-factory/config.json returns parseError, blocks silent overwrite, and allows force recovery", async () => {
+  const env = await createTempEnv("paseo-factory-malformed-config-");
 
   try {
-    const dotPaseo = path.join(env.projectDir, ".paseo");
-    const teamPath = path.join(dotPaseo, "engineers.json");
-    await mkdir(dotPaseo, { recursive: true });
+    const dotFactory = path.join(env.projectDir, ".paseo-factory");
+    const configPath = path.join(dotFactory, "config.json");
+    await mkdir(dotFactory, { recursive: true });
 
     // Case 1: invalid JSON syntax
     const brokenJson = "{ broken";
-    await writeFile(teamPath, brokenJson, "utf8");
+    await writeFile(configPath, brokenJson, "utf8");
 
-    const readBroken = await captureConsoleErrors(() => readProjectTeam(env.projectDir));
+    const readBroken = await captureConsoleErrors(() => readProjectWorkforce(env.projectDir));
     assert.equal(readBroken.result.exists, true);
-    assert.deepEqual(readBroken.result.config, { version: 1, engineers: {} });
+    assert.deepEqual(readBroken.result.config, { version: 1, workers: {} });
     assert.match(readBroken.result.parseError ?? "", /Invalid JSON/);
     assert.equal(readBroken.errors.length, 1);
 
-    // Without force, writeProjectTeam refuses to overwrite and preserves original bytes
+    // Without force, writeProjectWorkforce refuses to overwrite and preserves original bytes
     await assert.rejects(
       () =>
-        writeProjectTeam(env.projectDir, {
+        writeProjectWorkforce(env.projectDir, {
           version: 1,
-          engineers: { alpha: {} },
+          workers: { alpha: {} },
         }),
-      /Refusing to overwrite malformed or unreadable project team file/,
+      /Refusing to overwrite malformed or unreadable project workforce file/,
     );
-    assert.equal(await readFile(teamPath, "utf8"), brokenJson);
+    assert.equal(await readFile(configPath, "utf8"), brokenJson);
 
     // Case 2: schema-invalid version
-    const wrongVersion = '{"version":2,"engineers":{}}';
-    await writeFile(teamPath, wrongVersion, "utf8");
-    const readWrongVersion = await captureConsoleErrors(() => readProjectTeam(env.projectDir));
+    const wrongVersion = '{"version":2,"workers":{}}';
+    await writeFile(configPath, wrongVersion, "utf8");
+    const readWrongVersion = await captureConsoleErrors(() => readProjectWorkforce(env.projectDir));
     assert.equal(readWrongVersion.result.exists, true);
-    assert.match(readWrongVersion.result.parseError ?? "", /Unsupported project team config version/);
+    assert.match(readWrongVersion.result.parseError ?? "", /Unsupported project workforce config version/);
 
     // Worktree fallback surfaces parseError from fallback root
     const worktreeDir = path.join(env.root, "worktree");
     await mkdir(worktreeDir, { recursive: true });
     const fallbackBroken = await captureConsoleErrors(() =>
-      readProjectTeam(worktreeDir, env.projectDir),
+      readProjectWorkforce(worktreeDir, env.projectDir),
     );
     assert.equal(fallbackBroken.result.exists, true);
-    assert.equal(fallbackBroken.result.configPath, teamPath);
-    assert.match(fallbackBroken.result.parseError ?? "", /Unsupported project team config version/);
+    assert.equal(fallbackBroken.result.configPath, configPath);
+    assert.match(fallbackBroken.result.parseError ?? "", /Unsupported project workforce config version/);
 
     // Explicit force: true recovers the file
-    const recovered = await writeProjectTeam(
+    const recovered = await writeProjectWorkforce(
       env.projectDir,
       {
         version: 1,
-        engineers: { alpha: { default: true } },
+        workers: { alpha: { default: true } },
       },
       { force: true },
     );
-    assert.equal(recovered.config.engineers.alpha?.default, true);
-    const readRecovered = await readProjectTeam(env.projectDir);
+    assert.equal(recovered.config.workers.alpha?.default, true);
+    const readRecovered = await readProjectWorkforce(env.projectDir);
     assert.equal(readRecovered.parseError, undefined);
-    assert.equal(readRecovered.config.engineers.alpha?.default, true);
+    assert.equal(readRecovered.config.workers.alpha?.default, true);
   } finally {
     await env.cleanup();
   }
 });
 
 test("project-binding enforces exact canonical paths, pagination, and symlink rejection", async () => {
-  const env = await createTempEnv("paseo-engineers-binding-");
+  const env = await createTempEnv("paseo-factory-binding-");
 
   try {
     const projectRoot = path.join(env.root, "proj-main");
@@ -346,7 +346,7 @@ test("project-binding enforces exact canonical paths, pagination, and symlink re
     const wsDirSub = path.join(wsDirPage2, "nested");
     const unregisteredDir = path.join(env.root, "unregistered");
     const otherProjectRoot = path.join(env.root, "proj-other");
-    const badRootSymlinkProj = path.join(env.root, "proj-symlink-paseo-root");
+    const badRootSymlinkProj = path.join(env.root, "proj-symlink-factory-root");
     const badWsDir = path.join(env.root, "ws-under-bad-root");
     const externalDir = path.join(env.root, "external-target");
     const externalFile = path.join(externalDir, "secret.json");
@@ -362,7 +362,7 @@ test("project-binding enforces exact canonical paths, pagination, and symlink re
     ]);
     await writeFile(externalFile, "{}", "utf8");
     await symlink(projectRoot, projectSymlink);
-    await symlink(externalDir, path.join(badRootSymlinkProj, ".paseo"));
+    await symlink(externalDir, path.join(badRootSymlinkProj, ".paseo-factory"));
 
     const projects = [
       {
@@ -446,38 +446,38 @@ test("project-binding enforces exact canonical paths, pagination, and symlink re
     await assert.rejects(() => resolveBoundProjectPath(paseo, projectSub), /not a registered Paseo project/);
     await assert.rejects(() => resolveBoundProjectPath(paseo, wsDirSub), /not a registered Paseo project/);
 
-    // Reject workspace whose linked projectRootPath has symlinked .paseo
+    // Reject workspace whose linked projectRootPath has symlinked .paseo-factory
     await assert.rejects(
       () => resolveBoundProjectPath(paseo, badWsDir),
-      /symlinked "\.paseo" directory/,
+      /symlinked "\.paseo-factory" directory/,
     );
 
-    // Reject non-directory .paseo
-    const fileDotPaseoProj = path.join(env.root, "proj-file-paseo");
-    await mkdir(fileDotPaseoProj, { recursive: true });
-    await writeFile(path.join(fileDotPaseoProj, ".paseo"), "not a dir", "utf8");
+    // Reject non-directory .paseo-factory
+    const fileDotFactoryProj = path.join(env.root, "proj-file-factory");
+    await mkdir(fileDotFactoryProj, { recursive: true });
+    await writeFile(path.join(fileDotFactoryProj, ".paseo-factory"), "not a dir", "utf8");
     const { paseo: paseoFileDot } = createMockPaseo({
-      projects: [{ projectId: "prj_f", projectDisplayName: "F", projectRootPath: fileDotPaseoProj }],
+      projects: [{ projectId: "prj_f", projectDisplayName: "F", projectRootPath: fileDotFactoryProj }],
     });
     await assert.rejects(
-      () => resolveBoundProjectPath(paseoFileDot, fileDotPaseoProj),
+      () => resolveBoundProjectPath(paseoFileDot, fileDotFactoryProj),
       /not a directory/,
     );
 
-    // Reject symlinked .paseo/engineers.json and non-file .paseo/engineers.json
+    // Reject symlinked .paseo-factory/config.json and non-file .paseo-factory/config.json
     const symFileProj = path.join(env.root, "proj-sym-file");
-    await mkdir(path.join(symFileProj, ".paseo"), { recursive: true });
-    await symlink(externalFile, path.join(symFileProj, ".paseo", "engineers.json"));
+    await mkdir(path.join(symFileProj, ".paseo-factory"), { recursive: true });
+    await symlink(externalFile, path.join(symFileProj, ".paseo-factory", "config.json"));
     const { paseo: paseoSymFile } = createMockPaseo({
       projects: [{ projectId: "prj_sf", projectDisplayName: "SF", projectRootPath: symFileProj }],
     });
     await assert.rejects(
       () => resolveBoundProjectPath(paseoSymFile, symFileProj),
-      /symlinked "\.paseo\/engineers\.json" file/,
+      /symlinked "\.paseo-factory\/config\.json" file/,
     );
 
     const dirFileProj = path.join(env.root, "proj-dir-file");
-    await mkdir(path.join(dirFileProj, ".paseo", "engineers.json"), { recursive: true });
+    await mkdir(path.join(dirFileProj, ".paseo-factory", "config.json"), { recursive: true });
     const { paseo: paseoDirFile } = createMockPaseo({
       projects: [{ projectId: "prj_df", projectDisplayName: "DF", projectRootPath: dirFileProj }],
     });
@@ -512,7 +512,7 @@ test("project-binding enforces exact canonical paths, pagination, and symlink re
     await assert.rejects(() => resolveBoundWorkspace(paseo, ""), /required/);
     await assert.rejects(() => resolveBoundWorkspace(paseo, "ws_unknown"), /not registered/);
     await assert.rejects(() => resolveBoundWorkspace(paseo, "ws_orphan"), /not bound to a registered Paseo project/);
-    await assert.rejects(() => resolveBoundWorkspace(paseo, "ws_bad_root"), /symlinked "\.paseo" directory/);
+    await assert.rejects(() => resolveBoundWorkspace(paseo, "ws_bad_root"), /symlinked "\.paseo-factory" directory/);
 
     const stale = { ...wsByRootOnly, projectId: "prj_missing" };
     await assert.rejects(() => resolveBoundWorkspace(paseo, stale.id, stale), /not bound/);
@@ -538,9 +538,9 @@ test("project-binding enforces exact canonical paths, pagination, and symlink re
   }
 });
 
-test("prompt builders preserve additive engineer context and user messages", () => {
-  const eng = makeEngineer({
-    guilds: ["UX", "FrontendDev"],
+test("prompt builders preserve additive worker context and user messages", () => {
+  const worker = makeWorker({
+    teams: ["UX", "FrontendDev"],
     goal: "Own UI quality.",
     jobDescription: "Build React Native screens.",
     whenToCall: "UI tasks.",
@@ -548,22 +548,22 @@ test("prompt builders preserve additive engineer context and user messages", () 
     model: "",
   });
 
-  const role = buildEngineerRolePrompt(eng);
+  const role = buildWorkerRolePrompt(worker);
   assert.match(role, /FrontendDev/);
   assert.match(role, /Own UI quality\./);
   assert.match(role, /Skip typechecks\./);
 
-  const roster = buildTeamRosterPrompt(
+  const roster = buildWorkforceRosterPrompt(
     [
       {
-        engineer: eng,
+        worker,
         activeInstances: [],
       },
     ],
     null,
   );
   assert.match(roster, /@frontenddev/);
-  assert.match(roster, /engineers_call/);
+  assert.match(roster, /factory_call/);
 
   const attributed = formatAttributedMessage({
     message: "Please review spacing.",
@@ -578,7 +578,7 @@ test("prompt builders preserve additive engineer context and user messages", () 
     rosterPrompt: roster,
     message: "Fix the modal padding.",
   });
-  assert.match(additive, /\[Engineering Team Context\]/);
+  assert.match(additive, /\[Factory Workforce Context\]/);
   assert.match(additive, /Fix the modal padding\./);
 });
 
@@ -594,7 +594,7 @@ test("all RPC and subscription contracts have valid lowercase Paseo names", () =
 test("timeline renderer kind and agent tool names satisfy Paseo identifier rules", () => {
   assert.match(ROUTING_TIMELINE_KIND, /^[a-z][a-z0-9-]*$/);
 
-  const tools = createEngineerTools();
+  const tools = createFactoryTools();
   assert.ok(tools.length >= 5);
   for (const tool of tools) {
     assert.match(tool.name, /^[a-z][a-z0-9_]*$/);
@@ -602,32 +602,32 @@ test("timeline renderer kind and agent tool names satisfy Paseo identifier rules
   }
 });
 
-test("buildDuplicateEngineer creates unique non-colliding copies without mutating source", () => {
-  const source = makeEngineer({
-    guilds: ["UX", "FrontendDev"],
+test("buildDuplicateWorker creates unique non-colliding copies without mutating source", () => {
+  const source = makeWorker({
+    teams: ["UX", "FrontendDev"],
     successCriteria: "Zero layout shifts across viewports.",
     modeId: "full-access",
     thinkingOptionId: "high",
     providerOptions: { fast_mode: true },
   });
 
-  const first = buildDuplicateEngineer(source, ["frontenddev"]);
+  const first = buildDuplicateWorker(source, ["frontenddev"]);
   assert.equal(first.slug, "frontenddev-copy");
   assert.equal(first.name, "FrontendDev Copy");
-  assert.deepEqual(first.guilds, ["UX", "FrontendDev"]);
+  assert.deepEqual(first.teams, ["UX", "FrontendDev"]);
   assert.equal(first.successCriteria, "Zero layout shifts across viewports.");
   assert.deepEqual(first.providerOptions, { fast_mode: true });
 
-  first.guilds.push("QA");
+  first.teams.push("QA");
   first.providerOptions.fast_mode = false;
-  assert.deepEqual(source.guilds, ["UX", "FrontendDev"]);
+  assert.deepEqual(source.teams, ["UX", "FrontendDev"]);
   assert.equal(source.providerOptions.fast_mode, true);
 
-  const second = buildDuplicateEngineer(source, ["frontenddev", "frontenddev-copy"]);
+  const second = buildDuplicateWorker(source, ["frontenddev", "frontenddev-copy"]);
   assert.equal(second.slug, "frontenddev-copy-2");
   assert.equal(second.name, "FrontendDev Copy 2");
 
-  const fromCopy = buildDuplicateEngineer(
+  const fromCopy = buildDuplicateWorker(
     { ...source, slug: "frontenddev-copy", name: "FrontendDev Copy" },
     ["frontenddev", "frontenddev-copy", "frontenddev-copy-2"],
   );
@@ -635,34 +635,34 @@ test("buildDuplicateEngineer creates unique non-colliding copies without mutatin
   assert.equal(fromCopy.name, "FrontendDev Copy 3");
 });
 
-test("prompts and orchestrator enforce project-assigned-only Engineers", async () => {
-  const env = await createTempEnv("paseo-engineers-scope-test-");
+test("prompts and orchestrator enforce project-assigned-only Workers", async () => {
+  const env = await createTempEnv("paseo-factory-scope-test-");
 
   try {
-    await saveEngineer(makeEngineer({ slug: "frontenddev", name: "FrontendDev", guilds: ["Frontend"] }));
-    await saveEngineer(makeEngineer({ slug: "backenddev", name: "BackendDev", guilds: ["Backend"] }));
+    await saveWorker(makeWorker({ slug: "frontenddev", name: "FrontendDev", teams: ["Frontend"] }));
+    await saveWorker(makeWorker({ slug: "backenddev", name: "BackendDev", teams: ["Backend"] }));
 
-    await writeProjectTeam(env.projectDir, {
+    await writeProjectWorkforce(env.projectDir, {
       version: 1,
-      engineers: {
+      workers: {
         frontenddev: {},
       },
     });
 
-    const assignedEng = await getEngineer("frontenddev");
-    assert.ok(assignedEng);
+    const assignedWorker = await getWorker("frontenddev");
+    assert.ok(assignedWorker);
     assert.match(
-      buildEngineerRolePrompt(assignedEng),
-      /Only collaborate with Engineers who are assigned to the current project/,
+      buildWorkerRolePrompt(assignedWorker),
+      /Only collaborate with Workers who are assigned to the current project/,
     );
 
-    const soloRoster = buildTeamRosterPrompt(
-      [{ engineer: assignedEng, activeInstances: [] }],
+    const soloRoster = buildWorkforceRosterPrompt(
+      [{ worker: assignedWorker, activeInstances: [] }],
       "frontenddev",
       "demo-project",
     );
     assert.match(soloRoster, /Strict project scope/);
-    assert.match(soloRoster, /You are the only Engineer assigned to project "demo-project"/);
+    assert.match(soloRoster, /You are the only Worker assigned to project "demo-project"/);
 
     const { paseo } = createMockPaseo({
       workspaces: [makeWorkspace({ id: "ws_demo", projectRootPath: env.projectDir })],
@@ -674,15 +674,15 @@ test("prompts and orchestrator enforce project-assigned-only Engineers", async (
         },
       ],
       onAgentCreate: async () => {
-        throw new Error("Should not create unassigned engineer");
+        throw new Error("Should not create unassigned worker");
       },
     });
 
     await assert.rejects(
       () =>
-        startOrMessageEngineer(paseo, {
+        startOrMessageWorker(paseo, {
           workspaceId: "ws_demo",
-          engineerSlug: "backenddev",
+          workerSlug: "backenddev",
           message: "Help with DB",
           source: "tool",
         }),
@@ -704,14 +704,14 @@ test("prompts and orchestrator enforce project-assigned-only Engineers", async (
   }
 });
 
-test("messaging active Engineers and guilds defaults to steer and honors activeTurnBehavior override", async () => {
-  const env = await createTempEnv("paseo-engineers-steer-test-");
+test("messaging active Workers and teams defaults to steer and honors activeTurnBehavior override", async () => {
+  const env = await createTempEnv("paseo-factory-steer-test-");
 
   try {
-    await saveEngineer(makeEngineer({ slug: "frontenddev", name: "FrontendDev", guilds: ["UX"] }));
-    await writeProjectTeam(env.projectDir, {
+    await saveWorker(makeWorker({ slug: "frontenddev", name: "FrontendDev", teams: ["UX"] }));
+    await writeProjectWorkforce(env.projectDir, {
       version: 1,
-      engineers: { frontenddev: {} },
+      workers: { frontenddev: {} },
     });
 
     const { paseo, calls } = createMockPaseo({
@@ -737,16 +737,16 @@ test("messaging active Engineers and guilds defaults to steer and honors activeT
           workspaceId: "ws_steer",
           title: "FrontendDev",
           status: "running",
-          engineerSlug: "frontenddev",
-          engineerName: "FrontendDev",
-          engineerGuilds: ["UX"],
+          workerSlug: "frontenddev",
+          workerName: "FrontendDev",
+          workerTeams: ["UX"],
         }),
       ],
     });
 
-    await startOrMessageEngineer(paseo, {
+    await startOrMessageWorker(paseo, {
       workspaceId: "ws_steer",
-      engineerSlug: "frontenddev",
+      workerSlug: "frontenddev",
       message: "Quick check",
       fromAgentId: "agent_caller",
       fromLabel: "Caller",
@@ -754,9 +754,9 @@ test("messaging active Engineers and guilds defaults to steer and honors activeT
     });
     assert.equal(calls.agentsSend[0].options.activeTurnBehavior, "steer");
 
-    await messageGuild(paseo, {
+    await messageTeam(paseo, {
       workspaceId: "ws_steer",
-      guild: "ux",
+      team: "ux",
       message: "Spacing update",
       fromAgentId: "agent_caller",
       fromLabel: "Caller",
@@ -764,9 +764,9 @@ test("messaging active Engineers and guilds defaults to steer and honors activeT
     });
     assert.equal(calls.agentsSend[1].options.activeTurnBehavior, "steer");
 
-    await startOrMessageEngineer(paseo, {
+    await startOrMessageWorker(paseo, {
       workspaceId: "ws_steer",
-      engineerSlug: "frontenddev",
+      workerSlug: "frontenddev",
       message: "Low priority follow-up",
       fromAgentId: "agent_caller",
       fromLabel: "Caller",
@@ -779,60 +779,60 @@ test("messaging active Engineers and guilds defaults to steer and honors activeT
   }
 });
 
-test("project default engineer flag normalizes to at most one default and persists cleanly", async () => {
-  const env = await createTempEnv("paseo-engineers-default-test-");
+test("project default worker flag normalizes to at most one default and persists cleanly", async () => {
+  const env = await createTempEnv("paseo-factory-default-test-");
 
   try {
-    const written = await writeProjectTeam(env.projectDir, {
+    const written = await writeProjectWorkforce(env.projectDir, {
       version: 1,
-      engineers: {
+      workers: {
         alpha: { default: true },
         beta: { default: true },
       },
     });
-    assert.equal(getDefaultProjectEngineerSlug(written.config), "alpha");
-    assert.equal(written.config.engineers.alpha?.default, true);
-    assert.equal(written.config.engineers.beta?.default, undefined);
+    assert.equal(getDefaultProjectWorkerSlug(written.config), "alpha");
+    assert.equal(written.config.workers.alpha?.default, true);
+    assert.equal(written.config.workers.beta?.default, undefined);
 
-    const readBack = await readProjectTeam(env.projectDir);
-    assert.equal(getDefaultProjectEngineerSlug(readBack.config), "alpha");
+    const readBack = await readProjectWorkforce(env.projectDir);
+    assert.equal(getDefaultProjectWorkerSlug(readBack.config), "alpha");
 
-    const cleared = await writeProjectTeam(env.projectDir, {
+    const cleared = await writeProjectWorkforce(env.projectDir, {
       version: 1,
-      engineers: {
+      workers: {
         alpha: {},
         beta: { default: true },
       },
     });
-    assert.equal(getDefaultProjectEngineerSlug(cleared.config), "beta");
+    assert.equal(getDefaultProjectWorkerSlug(cleared.config), "beta");
   } finally {
     await env.cleanup();
   }
 });
 
-test("buildTeamRosterPrompt is deterministic across activeInstances changes and omits volatile workspace status", () => {
-  const fe = makeEngineer({
+test("buildWorkforceRosterPrompt is deterministic across activeInstances changes and omits volatile workspace status", () => {
+  const fe = makeWorker({
     slug: "fe",
     name: "Frontend",
-    guilds: ["UX"],
+    teams: ["UX"],
     goal: "Own UI.",
     whenToCall: "UI changes.",
   });
-  const qa = makeEngineer({
+  const qa = makeWorker({
     slug: "qa",
     name: "QA",
-    guilds: ["UX", "QA"],
+    teams: ["UX", "QA"],
     goal: "Guard quality.",
     whenToCall: "After edits.",
   });
 
   const emptyEntries = [
-    { engineer: fe, activeInstances: [] },
-    { engineer: qa, activeInstances: [] },
+    { worker: fe, activeInstances: [] },
+    { worker: qa, activeInstances: [] },
   ];
   const populatedEntries = [
     {
-      engineer: fe,
+      worker: fe,
       activeInstances: [
         {
           agentId: "agent_fe_run",
@@ -855,7 +855,7 @@ test("buildTeamRosterPrompt is deterministic across activeInstances changes and 
       ],
     },
     {
-      engineer: qa,
+      worker: qa,
       activeInstances: [
         {
           agentId: "agent_qa_closed",
@@ -870,8 +870,8 @@ test("buildTeamRosterPrompt is deterministic across activeInstances changes and 
     },
   ];
 
-  const promptEmpty = buildTeamRosterPrompt(emptyEntries, "fe", "Demo");
-  const promptPopulated = buildTeamRosterPrompt(populatedEntries, "fe", "Demo");
+  const promptEmpty = buildWorkforceRosterPrompt(emptyEntries, "fe", "Demo");
+  const promptPopulated = buildWorkforceRosterPrompt(populatedEntries, "fe", "Demo");
   assert.equal(promptEmpty, promptPopulated);
 
   for (const forbidden of [
@@ -887,21 +887,21 @@ test("buildTeamRosterPrompt is deterministic across activeInstances changes and 
   ]) {
     assert.equal(promptPopulated.includes(forbidden), false, `Unexpected volatile text: ${forbidden}`);
   }
-  assert.match(promptPopulated, /engineers_list/);
+  assert.match(promptPopulated, /factory_list/);
 
-  assert.equal(buildTeamRosterPrompt([], null, "Demo"), "");
+  assert.equal(buildWorkforceRosterPrompt([], null, "Demo"), "");
   assert.match(
-    buildTeamRosterPrompt([], "fe", "Demo"),
-    /No Engineers are assigned to project "Demo"/,
+    buildWorkforceRosterPrompt([], "fe", "Demo"),
+    /No Workers are assigned to project "Demo"/,
   );
 });
 
-test("buildEngineerRolePrompt includes Success Criteria right after Job Description while buildTeamRosterPrompt omits it", () => {
+test("buildWorkerRolePrompt includes Success Criteria right after Job Description while buildWorkforceRosterPrompt omits it", () => {
   const sentinel = "All critical user journeys pass automated checks.";
-  const eng = makeEngineer({
+  const worker = makeWorker({
     slug: "qa",
     name: "QA Architect",
-    guilds: ["QA"],
+    teams: ["QA"],
     goal: "Protect reliability.",
     jobDescription: "Design meaningful tests.",
     successCriteria: sentinel,
@@ -909,7 +909,7 @@ test("buildEngineerRolePrompt includes Success Criteria right after Job Descript
     whatNotToDo: "Avoid slop tests.",
   });
 
-  const role = buildEngineerRolePrompt(eng);
+  const role = buildWorkerRolePrompt(worker);
   assert.match(role, new RegExp(`### Success Criteria\\n\\n${sentinel}`));
   const jobIdx = role.indexOf("### Job Description");
   const scIdx = role.indexOf("### Success Criteria");
@@ -917,42 +917,42 @@ test("buildEngineerRolePrompt includes Success Criteria right after Job Descript
   assert.ok(jobIdx !== -1 && jobIdx < scIdx && scIdx < callIdx);
 
   // Without jobDescription, Success Criteria still renders before When to Call.
-  const noJobRole = buildEngineerRolePrompt({ ...eng, jobDescription: "" });
+  const noJobRole = buildWorkerRolePrompt({ ...worker, jobDescription: "" });
   assert.ok(noJobRole.includes("### Success Criteria"));
   assert.equal(noJobRole.includes("### Job Description"), false);
   assert.ok(noJobRole.indexOf("### Success Criteria") < noJobRole.indexOf("### When to Call"));
 
   // Empty and whitespace-only successCriteria omit the section.
-  assert.doesNotMatch(buildEngineerRolePrompt({ ...eng, successCriteria: "" }), /Success Criteria/);
+  assert.doesNotMatch(buildWorkerRolePrompt({ ...worker, successCriteria: "" }), /Success Criteria/);
   assert.doesNotMatch(
-    buildEngineerRolePrompt({ ...eng, successCriteria: "   \n  " }),
+    buildWorkerRolePrompt({ ...worker, successCriteria: "   \n  " }),
     /Success Criteria/,
   );
 
   // Roster prompt omits successCriteria to keep routing summaries concise.
-  const roster = buildTeamRosterPrompt(
-    [{ engineer: eng, activeInstances: [] }],
+  const roster = buildWorkforceRosterPrompt(
+    [{ worker, activeInstances: [] }],
     "fe",
     "Demo",
   );
   assert.equal(roster.includes("Success Criteria"), false);
   assert.equal(roster.includes(sentinel), false);
 
-  // EngineerConfigSchema defaults missing successCriteria to "".
-  const parsed = EngineerConfigSchema.parse({
+  // WorkerConfigSchema defaults missing successCriteria to "".
+  const parsed = WorkerConfigSchema.parse({
     slug: "legacy",
     name: "Legacy",
   });
   assert.equal(parsed.successCriteria, "");
 });
 
-test("saveEngineer, getEngineer, and buildEngineerRolePrompt preserve full fields containing ## subheadings", async () => {
-  const env = await createTempEnv("paseo-engineers-h2-fields-");
+test("saveWorker, getWorker, and buildWorkerRolePrompt preserve full fields containing ## subheadings", async () => {
+  const env = await createTempEnv("paseo-factory-h2-fields-");
   try {
-    const input = makeEngineer({
+    const input = makeWorker({
       slug: "markdown-heavy",
       name: "Markdown Heavy",
-      guilds: ["Core"],
+      teams: ["Core"],
       goal: "Preserve headings.\n\n## Goal Details\nKeep goal complete.",
       jobDescription: [
         "Lead architecture.",
@@ -968,12 +968,12 @@ test("saveEngineer, getEngineer, and buildEngineerRolePrompt preserve full field
       whatNotToDo: "## Forbidden Shortcuts\nNever truncate after ##.",
     });
 
-    await saveEngineer(input);
-    invalidateEngineersCache();
-    const reloaded = await getEngineer("markdown-heavy");
+    await saveWorker(input);
+    invalidateWorkersCache();
+    const reloaded = await getWorker("markdown-heavy");
     assert.deepEqual(reloaded, input);
 
-    const rolePrompt = buildEngineerRolePrompt(reloaded);
+    const rolePrompt = buildWorkerRolePrompt(reloaded);
     assert.ok(rolePrompt.includes(`### Goal\n\n${input.goal}`));
     assert.ok(rolePrompt.includes(`### Job Description\n\n${input.jobDescription}`));
     assert.ok(rolePrompt.includes(`### Success Criteria\n\n${input.successCriteria}`));
@@ -984,22 +984,22 @@ test("saveEngineer, getEngineer, and buildEngineerRolePrompt preserve full field
   }
 });
 
-test("buildTeamRosterPrompt and formatAttributedMessage include steering and anti-queue collaboration guidance", () => {
+test("buildWorkforceRosterPrompt and formatAttributedMessage include steering and anti-queue collaboration guidance", () => {
   const antiQueuePattern = /(?:never|not|avoid|don't|do not|instead of|rather than)[^.\n]*\bqueu(?:e|ed|ing|eing)\b/i;
-  const fe = makeEngineer({ slug: "fe", name: "Frontend", guilds: ["UX"] });
-  const qa = makeEngineer({ slug: "qa", name: "QA", guilds: ["QA"] });
+  const fe = makeWorker({ slug: "fe", name: "Frontend", teams: ["UX"] });
+  const qa = makeWorker({ slug: "qa", name: "QA", teams: ["QA"] });
   const entries = [
-    { engineer: fe, activeInstances: [] },
-    { engineer: qa, activeInstances: [] },
+    { worker: fe, activeInstances: [] },
+    { worker: qa, activeInstances: [] },
   ];
 
   for (const selfSlug of ["fe", null]) {
-    const roster = buildTeamRosterPrompt(entries, selfSlug, "Demo");
-    const sectionIdx = roster.indexOf("### Collaborating with Project Engineers");
+    const roster = buildWorkforceRosterPrompt(entries, selfSlug, "Demo");
+    const sectionIdx = roster.indexOf("### Collaborating with Project Workers");
     assert.notEqual(sectionIdx, -1, `Expected collaboration section for selfSlug=${selfSlug}`);
     const collab = roster.slice(sectionIdx);
 
-    assert.match(collab, /engineers_(?:call|message|\*)/);
+    assert.match(collab, /factory_(?:call|message|\*)/);
     assert.match(collab, /\bsteer(?:ing)?\b/i);
     assert.match(collab, antiQueuePattern);
     assert.match(collab, /send_agent_prompt/);
@@ -1015,7 +1015,7 @@ test("buildTeamRosterPrompt and formatAttributedMessage include steering and ant
   assert.notEqual(bodyIdx, -1);
   const replyHint = attributed.slice(bodyIdx + "Please review spacing.".length);
 
-  assert.match(replyHint, /engineers_message/);
+  assert.match(replyHint, /factory_message/);
   assert.match(replyHint, /agentId: "agent_1"/);
   assert.match(replyHint, /\bsteer(?:ing)?\b/i);
   assert.match(replyHint, antiQueuePattern);
@@ -1025,27 +1025,27 @@ test("buildTeamRosterPrompt and formatAttributedMessage include steering and ant
     fromLabel: "Frontend (@fe)",
     fromAgentId: null,
   });
-  assert.doesNotMatch(withoutSender, /engineers_message/);
+  assert.doesNotMatch(withoutSender, /factory_message/);
 });
 
-test("legacy .paseo/engineers.json with saved instructions is silently ignored across read/context RPCs and dropped on next save without force", async () => {
-  const env = await createTempEnv("paseo-engineers-legacy-instr-");
+test("unknown instructions field in .paseo-factory/config.json is silently ignored across read/context RPCs and dropped on next save without force", async () => {
+  const env = await createTempEnv("paseo-factory-legacy-instr-");
   const server = createMockPluginServer();
   const cleanup = contribute(server);
 
   try {
-    const fe = makeEngineer({ slug: "fe", name: "Frontend", guilds: ["UX"] });
-    await saveEngineer(fe);
+    const fe = makeWorker({ slug: "fe", name: "Frontend", teams: ["UX"] });
+    await saveWorker(fe);
 
     const legacyText = "LEGACY_PROJECT_INSTRUCTIONS_SHOULD_NOT_APPEAR";
-    const configPath = path.join(env.projectDir, ".paseo", "engineers.json");
+    const configPath = path.join(env.projectDir, ".paseo-factory", "config.json");
     await mkdir(path.dirname(configPath), { recursive: true });
     await writeFile(
       configPath,
       JSON.stringify(
         {
           version: 1,
-          engineers: {
+          workers: {
             fe: {
               instructions: legacyText,
               default: true,
@@ -1071,26 +1071,26 @@ test("legacy .paseo/engineers.json with saved instructions is silently ignored a
       workspaces: [ws],
     });
 
-    // 1. Storage read and getProjectTeamRpc succeed without parseError and strip instructions
-    const directRead = await readProjectTeam(env.projectDir);
+    // 1. Storage read and getProjectWorkforceRpc succeed without parseError and strip instructions
+    const directRead = await readProjectWorkforce(env.projectDir);
     assert.equal(directRead.parseError, undefined);
     assert.equal(directRead.exists, true);
-    assert.deepEqual(directRead.config.engineers.fe, {
+    assert.deepEqual(directRead.config.workers.fe, {
       default: true,
       projectMemoryEnabled: false,
       projectSkillsEnabled: true,
     });
-    assert.equal("instructions" in directRead.config.engineers.fe, false);
+    assert.equal("instructions" in directRead.config.workers.fe, false);
 
     const rpcRead = await server.invokeRpc(
-      rpcContracts.getProjectTeamRpc,
+      rpcContracts.getProjectWorkforceRpc,
       { projectPath: env.projectDir },
       { paseo: mock.paseo },
     );
     assert.equal(rpcRead.parseError, undefined);
-    assert.equal("instructions" in rpcRead.config.engineers.fe, false);
+    assert.equal("instructions" in rpcRead.config.workers.fe, false);
 
-    // 2. Context injection (open.before, previewRoleContextRpc, engineers_get_context) ignores legacy instructions
+    // 2. Context injection (open.before, previewRoleContextRpc, factory_get_context) ignores unknown instructions
     const openRes = await server.invokeHook(
       "agent.open.before",
       {
@@ -1103,7 +1103,7 @@ test("legacy .paseo/engineers.json with saved instructions is silently ignored a
           purpose: "interactive",
           background: false,
           labels: {},
-          metadata: { [ENGINEER_METADATA_KEY]: { engineerSlug: "fe" } },
+          metadata: { [WORKER_METADATA_KEY]: { workerSlug: "fe" } },
           capabilities: { tools: true, disabledTools: [], appendSystemPrompt: true, mcpServers: false },
           tools: [],
         },
@@ -1111,49 +1111,49 @@ test("legacy .paseo/engineers.json with saved instructions is silently ignored a
       { paseo: mock.paseo },
     );
     const appendedText = (openRes?.appendSystemPrompt ?? []).join("\n");
-    assert.match(appendedText, /Engineer Role: Frontend \(@fe\)/);
+    assert.match(appendedText, /Worker Role: Frontend \(@fe\)/);
     assert.equal(appendedText.includes(legacyText), false);
 
     const preview = await server.invokeRpc(
       rpcContracts.previewRoleContextRpc,
-      { engineerSlug: "fe", projectPath: env.projectDir, provider: "acp" },
+      { workerSlug: "fe", projectPath: env.projectDir, provider: "acp" },
       { paseo: mock.paseo },
     );
     assert.equal(preview.assigned, true);
     assert.equal(preview.needsInlineContext, true);
-    assert.match(preview.contextBlock, /Engineer Role: Frontend \(@fe\)/);
+    assert.match(preview.contextBlock, /Worker Role: Frontend \(@fe\)/);
     assert.equal(preview.contextBlock.includes(legacyText), false);
 
-    const getCtxTool = createEngineerTools().find((t) => t.name === "engineers_get_context");
+    const getCtxTool = createFactoryTools().find((t) => t.name === "factory_get_context");
     const ctxRes = await getCtxTool.execute(
       {},
       makeToolContext(mock.paseo, {
         id: "a_leg",
         workspaceId: "ws_leg",
         cwd: env.projectDir,
-        metadata: { [ENGINEER_METADATA_KEY]: { engineerSlug: "fe" } },
+        metadata: { [WORKER_METADATA_KEY]: { workerSlug: "fe" } },
       }),
     );
-    assert.match(ctxRes.text, /Engineer: Frontend \(@fe\)/);
+    assert.match(ctxRes.text, /Worker: Frontend \(@fe\)/);
     assert.equal(ctxRes.text.includes(legacyText), false);
     assert.equal(JSON.stringify(ctxRes.structuredContent).includes(legacyText), false);
 
-    // 3. saveProjectTeamRpc (without force) succeeds and drops instructions from disk even if a stale caller payload still carries them
+    // 3. saveProjectWorkforceRpc (without force) succeeds and drops instructions from disk even if a stale caller payload still carries them
     const stalePayload = {
       version: 1,
-      engineers: {
+      workers: {
         fe: {
-          ...rpcRead.config.engineers.fe,
+          ...rpcRead.config.workers.fe,
           instructions: legacyText,
         },
       },
     };
     const saved = await server.invokeRpc(
-      rpcContracts.saveProjectTeamRpc,
+      rpcContracts.saveProjectWorkforceRpc,
       { projectPath: env.projectDir, config: stalePayload },
       { paseo: mock.paseo },
     );
-    assert.deepEqual(saved.config.engineers.fe, {
+    assert.deepEqual(saved.config.workers.fe, {
       default: true,
       projectMemoryEnabled: false,
       projectSkillsEnabled: true,
@@ -1161,7 +1161,7 @@ test("legacy .paseo/engineers.json with saved instructions is silently ignored a
     const rawOnDisk = await readFile(configPath, "utf8");
     assert.equal(rawOnDisk.includes("instructions"), false);
     assert.equal(rawOnDisk.includes(legacyText), false);
-    assert.deepEqual(JSON.parse(rawOnDisk).engineers.fe, {
+    assert.deepEqual(JSON.parse(rawOnDisk).workers.fe, {
       default: true,
       projectMemoryEnabled: false,
       projectSkillsEnabled: true,

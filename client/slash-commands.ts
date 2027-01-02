@@ -7,22 +7,22 @@ import {
   dispatchTargetRpc,
   dreamStartRpc,
   learnRpc,
-  listEngineersRpc,
-  messageGuildRpc,
+  listWorkersRpc,
+  messageTeamRpc,
 } from "../shared/rpc";
 import {
-  ENGINEER_LABEL_KEY,
-  ENGINEER_METADATA_KEY,
-  EngineerAgentMetadataSchema,
   RESERVED_SLASH_COMMANDS,
   type RoutingDelivery,
   slugify,
   toSlashCommandName,
+  WORKER_LABEL_KEY,
+  WORKER_METADATA_KEY,
+  WorkerAgentMetadataSchema,
 } from "../shared/types";
-import type { TeamSyncHub } from "./host-data";
+import type { FactorySyncHub } from "./host-data";
 import {
+  type FactoryTranslator,
   messages,
-  type TeamTranslator,
   translateWithI18n,
 } from "./i18n";
 
@@ -82,8 +82,8 @@ function parseTargetAndMessage(rawArgs: string): { target: string; message: stri
   };
 }
 
-const DYNAMIC_ENGINEER_HINT = messages.message("slash.dynamicEngineer.hint");
-const DYNAMIC_GUILD_HINT = messages.message("slash.dynamicGuild.hint");
+const DYNAMIC_WORKER_HINT = messages.message("slash.dynamicWorker.hint");
+const DYNAMIC_TEAM_HINT = messages.message("slash.dynamicTeam.hint");
 function registerSafeSlashCommand(
   client: PluginClientContext,
   contribution: Parameters<PluginClientContext["addSlashCommand"]>[0],
@@ -93,7 +93,7 @@ function registerSafeSlashCommand(
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     console.warn(
-      `[paseo-engineers] Could not register slash command /${contribution.name}: ${message}`,
+      `[factory] Could not register slash command /${contribution.name}: ${message}`,
     );
     return null;
   }
@@ -101,7 +101,7 @@ function registerSafeSlashCommand(
 
 function parseDreamScope(
   rawArgs: string,
-  t: TeamTranslator,
+  t: FactoryTranslator,
 ): "project" | "global" {
   const trimmed = rawArgs.trim().toLowerCase();
   if (!trimmed || trimmed === "project") return "project";
@@ -134,23 +134,23 @@ function parseLearnArgs(rawArgs: string): {
   };
 }
 
-function assertEngineerAgent(
+function assertWorkerAgent(
   agent: {
     metadata?: Readonly<Record<string, unknown>>;
     labels?: Readonly<Record<string, string>>;
   },
   commandName: string,
-  t: TeamTranslator,
+  t: FactoryTranslator,
 ): void {
-  const parsed = EngineerAgentMetadataSchema.safeParse(
-    agent.metadata?.[ENGINEER_METADATA_KEY],
+  const parsed = WorkerAgentMetadataSchema.safeParse(
+    agent.metadata?.[WORKER_METADATA_KEY],
   );
   const labelSlug =
-    typeof agent.labels?.[ENGINEER_LABEL_KEY] === "string"
-      ? agent.labels[ENGINEER_LABEL_KEY].trim()
+    typeof agent.labels?.[WORKER_LABEL_KEY] === "string"
+      ? agent.labels[WORKER_LABEL_KEY].trim()
       : "";
   if (!parsed.success && labelSlug.length === 0) {
-    throw new Error(t("slash.engineerTabRequired", { command: commandName }));
+    throw new Error(t("slash.workerTabRequired", { command: commandName }));
   }
 }
 
@@ -190,9 +190,9 @@ async function dispatchSlashTarget(
   surfaceWarningsIfUndelivered(result.deliveries, result.warnings);
 }
 
-export function registerTeamSlashCommands(
+export function registerFactorySlashCommands(
   client: PluginClientContext,
-  syncHub: TeamSyncHub,
+  syncHub: FactorySyncHub,
 ): () => void {
   const staticCleanups: PluginCleanup[] = [];
   let dynamicCleanups: PluginCleanup[] = [];
@@ -209,14 +209,14 @@ export function registerTeamSlashCommands(
 
   pushStatic(
     registerSafeSlashCommand(client, {
-      name: "engineer",
+      name: "worker",
       context: "workspace",
-      description: messages.message("slash.engineer.description"),
-      argumentHint: messages.message("slash.engineer.hint"),
+      description: messages.message("slash.worker.description"),
+      argumentHint: messages.message("slash.worker.hint"),
       async onSubmit({ workspace, workspaceLayout, args }) {
         const { target, message } = parseTargetAndMessage(args);
         if (!target) {
-          workspaceLayout.open({ panelId: "team" });
+          workspaceLayout.open({ panelId: "factory" });
           return;
         }
         await dispatchSlashTarget(client, workspace, workspaceLayout, target, message, true);
@@ -226,19 +226,19 @@ export function registerTeamSlashCommands(
 
   pushStatic(
     registerSafeSlashCommand(client, {
-      name: "guild",
+      name: "team",
       context: "workspace",
-      description: messages.message("slash.guild.description"),
-      argumentHint: messages.message("slash.guild.hint"),
+      description: messages.message("slash.team.description"),
+      argumentHint: messages.message("slash.team.hint"),
       async onSubmit({ workspace, workspaceLayout, args }) {
-        const { target: guild, message } = parseTargetAndMessage(args);
-        if (!guild || !message) {
-          throw new Error(t("slash.guild.usage"));
+        const { target: team, message } = parseTargetAndMessage(args);
+        if (!team || !message) {
+          throw new Error(t("slash.team.usage"));
         }
         const fromAgentId = getFocusedAgentId(workspaceLayout);
-        const result = await client.rpc(messageGuildRpc, {
+        const result = await client.rpc(messageTeamRpc, {
           workspaceId: workspace.id,
-          guild,
+          team,
           message,
           ...(fromAgentId ? { fromAgentId } : {}),
           source: "slash",
@@ -255,7 +255,7 @@ export function registerTeamSlashCommands(
       description: messages.message("slash.dream.description"),
       argumentHint: messages.message("slash.dream.hint"),
       async onSubmit({ workspace, agent, args }) {
-        assertEngineerAgent(agent, "dream", t);
+        assertWorkerAgent(agent, "dream", t);
         const scope = parseDreamScope(args, t);
         await client.rpc(dreamStartRpc, {
           workspaceId: workspace.id,
@@ -273,7 +273,7 @@ export function registerTeamSlashCommands(
       description: messages.message("slash.learn.description"),
       argumentHint: messages.message("slash.learn.hint"),
       async onSubmit({ workspace, agent, args }) {
-        assertEngineerAgent(agent, "learn", t);
+        assertWorkerAgent(agent, "learn", t);
         const { scope, instructions } = parseLearnArgs(args);
         await client.rpc(learnRpc, {
           workspaceId: workspace.id,
@@ -294,30 +294,30 @@ export function registerTeamSlashCommands(
     if (disposed) return;
     const currentVersion = ++syncVersion;
     try {
-      const { engineers } = await client.rpc(listEngineersRpc, {});
+      const { workers } = await client.rpc(listWorkersRpc, {});
       if (disposed || currentVersion !== syncVersion) return;
 
       clearDynamicCommands();
 
       const registered = new Set<string>(RESERVED_SLASH_COMMANDS);
-      const guildDisplayNames = new Map<string, string>();
+      const teamDisplayNames = new Map<string, string>();
 
-      for (const engineer of engineers) {
-        const slug = engineer.slug.toLowerCase();
+      for (const worker of workers) {
+        const slug = worker.slug.toLowerCase();
         const commandName = toSlashCommandName(slug);
         if (commandName && !registered.has(commandName)) {
           registered.add(commandName);
-          const description = engineer.goal
-            ? truncateDescription(`${engineer.name} - ${engineer.goal}`)
-            : messages.message("slash.dynamicEngineer.description", {
-                name: truncateDescription(engineer.name, 48),
+          const description = worker.goal
+            ? truncateDescription(`${worker.name} - ${worker.goal}`)
+            : messages.message("slash.dynamicWorker.description", {
+                name: truncateDescription(worker.name, 48),
               });
 
           const cleanup = registerSafeSlashCommand(client, {
             name: commandName,
             context: "workspace",
             description,
-            argumentHint: DYNAMIC_ENGINEER_HINT,
+            argumentHint: DYNAMIC_WORKER_HINT,
             async onSubmit({ workspace, workspaceLayout, args }) {
               await dispatchSlashTarget(client, workspace, workspaceLayout, slug, args.trim(), true);
             },
@@ -327,34 +327,34 @@ export function registerTeamSlashCommands(
           }
         }
 
-        for (const guild of engineer.guilds) {
-          const guildSlug = slugify(guild);
-          if (guildSlug && !guildDisplayNames.has(guildSlug)) {
-            guildDisplayNames.set(guildSlug, guild);
+        for (const team of worker.teams) {
+          const teamSlug = slugify(team);
+          if (teamSlug && !teamDisplayNames.has(teamSlug)) {
+            teamDisplayNames.set(teamSlug, team);
           }
         }
       }
 
-      for (const [guildSlug, displayName] of guildDisplayNames.entries()) {
-        const commandName = toSlashCommandName(guildSlug);
+      for (const [teamSlug, displayName] of teamDisplayNames.entries()) {
+        const commandName = toSlashCommandName(teamSlug);
         if (!commandName || registered.has(commandName)) continue;
         registered.add(commandName);
 
         const cleanup = registerSafeSlashCommand(client, {
           name: commandName,
           context: "workspace",
-          description: messages.message("slash.dynamicGuild.description", {
+          description: messages.message("slash.dynamicTeam.description", {
             name: truncateDescription(displayName, 36),
           }),
-          argumentHint: DYNAMIC_GUILD_HINT,
+          argumentHint: DYNAMIC_TEAM_HINT,
           async onSubmit({ workspace, workspaceLayout, args }) {
             const message = args.trim();
             if (!message) {
               throw new Error(
-                t("slash.dynamicGuild.usage", { command: commandName }),
+                t("slash.dynamicTeam.usage", { command: commandName }),
               );
             }
-            await dispatchSlashTarget(client, workspace, workspaceLayout, guildSlug, message, false);
+            await dispatchSlashTarget(client, workspace, workspaceLayout, teamSlug, message, false);
           },
         });
         if (cleanup) {
@@ -362,14 +362,14 @@ export function registerTeamSlashCommands(
         }
       }
     } catch {
-      // Ignore transient RPC failures; next teamChanged event will retry.
+      // Ignore transient RPC failures; next factoryChanged event will retry.
     }
   }
 
   void syncDynamicCommands();
 
   const unsubscribe = syncHub.subscribe((event) => {
-    if (event.reason === "engineers" || event.reason === "sync") {
+    if (event.reason === "workers" || event.reason === "sync") {
       void syncDynamicCommands();
     }
   });

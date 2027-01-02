@@ -8,61 +8,61 @@ import { ComposerPill, Icon, ScrollView, useToast } from "@getpaseo/plugin/clien
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from "react-native";
 import {
-  engineerGuildSlugs,
-  type GuildSummary,
-  type WorkspaceEngineerEntry,
+  type TeamSummary,
+  type WorkspaceWorkerEntry,
+  workerTeamSlugs,
 } from "../shared/types";
-import {
-  getErrorMessage,
-  type TeamSyncHub,
-  useStartOrMessageEngineer,
-  useWorkspaceTeam,
-  withTeamSyncHub,
-} from "./host-data";
-import { type TeamTranslator, useTeamTranslation } from "./i18n";
 import {
   ActiveInstancesList,
   countActiveInstances,
-  EngineerTeamRow,
+  FactoryEmptyCard,
+  FactoryErrorBanner,
+  FactoryLoadingBox,
   focusAgentTabInWorkspace,
   formatActiveInstanceStatus,
-  getEngineerStatusTone,
-  GuildChip,
+  getWorkerStatusTone,
   PillBadge,
-  TeamEmptyCard,
-  TeamErrorBanner,
-  TeamLoadingBox,
-} from "./team-ui";
+  TeamChip,
+  WorkerRow,
+} from "./factory-ui";
+import {
+  type FactorySyncHub,
+  getErrorMessage,
+  useStartOrMessageWorker,
+  useWorkspaceWorkforceQuery,
+  withFactorySyncHub,
+} from "./host-data";
+import { type FactoryTranslator, useFactoryTranslation } from "./i18n";
 
 export { formatActiveInstanceStatus };
 
-const EMPTY_ASSIGNED: readonly WorkspaceEngineerEntry[] = [];
-const EMPTY_GUILDS: readonly GuildSummary[] = [];
+const EMPTY_ASSIGNED: readonly WorkspaceWorkerEntry[] = [];
+const EMPTY_TEAMS: readonly TeamSummary[] = [];
 
-export function filterEngineersByGuild(
-  assigned: readonly WorkspaceEngineerEntry[],
-  selectedGuildSlug: string | null,
-): WorkspaceEngineerEntry[] {
-  if (!selectedGuildSlug) return [...assigned];
+export function filterWorkersByTeam(
+  assigned: readonly WorkspaceWorkerEntry[],
+  selectedTeamSlug: string | null,
+): WorkspaceWorkerEntry[] {
+  if (!selectedTeamSlug) return [...assigned];
   return assigned.filter((entry) =>
-    engineerGuildSlugs(entry.engineer).includes(selectedGuildSlug),
+    workerTeamSlugs(entry.worker).includes(selectedTeamSlug),
   );
 }
 
-export function reconcileSelectedGuild(
-  guilds: readonly GuildSummary[],
-  selectedGuildSlug: string | null,
+export function reconcileSelectedTeam(
+  teams: readonly TeamSummary[],
+  selectedTeamSlug: string | null,
 ): string | null {
-  return selectedGuildSlug && guilds.some((g) => g.slug === selectedGuildSlug)
-    ? selectedGuildSlug
+  return selectedTeamSlug && teams.some((team) => team.slug === selectedTeamSlug)
+    ? selectedTeamSlug
     : null;
 }
 
 function formatRowSubtitle(
-  entry: WorkspaceEngineerEntry,
+  entry: WorkspaceWorkerEntry,
   isStarting: boolean,
   hasCurrentTab: boolean,
-  t: TeamTranslator,
+  t: FactoryTranslator,
 ): string {
   const activeCount = entry.activeInstances.length;
   const status = isStarting
@@ -74,14 +74,14 @@ function formatRowSubtitle(
           ? t("composerPill.statusCurrentTab")
           : formatActiveInstanceStatus(entry.activeInstances[0].status, false, t)
         : t("composerPill.statusNotStarted");
-  return `@${entry.engineer.slug} · ${status}`;
+  return `@${entry.worker.slug} · ${status}`;
 }
 
-export function createTeamComposerPill(
+export function createWorkforceComposerPill(
   _client: PluginClientContext,
-  syncHub: TeamSyncHub,
+  syncHub: FactorySyncHub,
 ) {
-  function TeamSwitcherPopoverBase({
+  function WorkforceSwitcherPopoverBase({
     theme,
     layout,
     workspaceId,
@@ -89,18 +89,18 @@ export function createTeamComposerPill(
     close,
     openScreen,
   }: PluginComposerPillPopoverProps) {
-    const { t } = useTeamTranslation();
+    const { t } = useFactoryTranslation();
     const toast = useToast();
     const workspaceLayout = useWorkspaceLayout(workspaceId);
-    const teamQuery = useWorkspaceTeam(workspaceId);
-    const startOrMessage = useStartOrMessageEngineer();
+    const workforceQuery = useWorkspaceWorkforceQuery(workspaceId);
+    const startOrMessage = useStartOrMessageWorker();
 
-    const assigned = teamQuery.data?.assigned ?? EMPTY_ASSIGNED;
-    const guilds = teamQuery.data?.guilds ?? EMPTY_GUILDS;
-    const projectPath = teamQuery.data?.projectPath ?? null;
-    const parseError = teamQuery.data?.parseError ?? null;
+    const assigned = workforceQuery.data?.assigned ?? EMPTY_ASSIGNED;
+    const teams = workforceQuery.data?.teams ?? EMPTY_TEAMS;
+    const projectPath = workforceQuery.data?.projectPath ?? null;
+    const parseError = workforceQuery.data?.parseError ?? null;
 
-    const [selectedGuildSlug, setSelectedGuildSlug] = useState<string | null>(null);
+    const [selectedTeamSlug, setSelectedTeamSlug] = useState<string | null>(null);
     const [startingSlugs, setStartingSlugs] = useState<ReadonlySet<string>>(() => new Set());
     const [actionError, setActionError] = useState<string | null>(null);
 
@@ -117,7 +117,7 @@ export function createTeamComposerPill(
     }, []);
 
     useEffect(() => {
-      setSelectedGuildSlug(null);
+      setSelectedTeamSlug(null);
       setActionError(null);
       if (startingSlugsRef.current.size > 0) {
         startingSlugsRef.current.clear();
@@ -125,19 +125,19 @@ export function createTeamComposerPill(
       }
     }, [workspaceId]);
 
-    const effectiveGuildSlug = reconcileSelectedGuild(guilds, selectedGuildSlug);
-    const filteredEngineers = useMemo(
-      () => filterEngineersByGuild(assigned, effectiveGuildSlug),
-      [assigned, effectiveGuildSlug],
+    const effectiveTeamSlug = reconcileSelectedTeam(teams, selectedTeamSlug);
+    const filteredWorkers = useMemo(
+      () => filterWorkersByTeam(assigned, effectiveTeamSlug),
+      [assigned, effectiveTeamSlug],
     );
-    const selectedGuild = effectiveGuildSlug
-      ? (guilds.find((g) => g.slug === effectiveGuildSlug) ?? null)
+    const selectedTeam = effectiveTeamSlug
+      ? (teams.find((team) => team.slug === effectiveTeamSlug) ?? null)
       : null;
 
     function openProjectSettings() {
       close();
       openScreen({
-        screenId: "engineering-team",
+        screenId: "factory",
         params: projectPath
           ? { tab: "projects", projectPath, requestId: String(Date.now()) }
           : { tab: "projects" },
@@ -158,7 +158,7 @@ export function createTeamComposerPill(
       }
     }
 
-    async function handleStartIdleEngineer(slug: string) {
+    async function handleStartIdleWorker(slug: string) {
       if (startingSlugsRef.current.has(slug)) return;
       const targetWs = workspaceId;
       startingSlugsRef.current.add(slug);
@@ -168,7 +168,7 @@ export function createTeamComposerPill(
       try {
         const result = await startOrMessage.mutateAsync({
           workspaceId: targetWs,
-          engineerSlug: slug,
+          workerSlug: slug,
           startOnly: true,
           source: "ui",
         });
@@ -189,12 +189,12 @@ export function createTeamComposerPill(
       }
     }
 
-    const engineersHeading = selectedGuild
-      ? t("composerPill.engineersInGuild", {
-          name: selectedGuild.name,
-          count: filteredEngineers.length,
+    const workersHeading = selectedTeam
+      ? t("composerPill.workersInTeam", {
+          name: selectedTeam.name,
+          count: filteredWorkers.length,
         })
-      : t("common.engineersCount", { count: assigned.length });
+      : t("common.workersCount", { count: assigned.length });
 
     return (
       <View
@@ -211,14 +211,14 @@ export function createTeamComposerPill(
         >
           <View style={styles.headerRow}>
             <View style={styles.headerTitleRow}>
-              <Icon name="Users" size={16} color={theme.colors.accent} />
+              <Icon name="Factory" size={16} color={theme.colors.accent} />
               <Text style={[styles.headerTitle, { color: theme.colors.foreground }]}>
-                {t("nav.engineeringTeam")}
+                {t("nav.factory")}
               </Text>
             </View>
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel={t("common.manageProjectTeam")}
+              accessibilityLabel={t("common.manageProjectWorkforce")}
               onPress={openProjectSettings}
               style={styles.manageButton}
             >
@@ -230,7 +230,7 @@ export function createTeamComposerPill(
           </View>
 
           {parseError ? (
-            <TeamErrorBanner
+            <FactoryErrorBanner
               theme={theme}
               title={t("common.malformedConfig")}
               message={parseError}
@@ -238,68 +238,68 @@ export function createTeamComposerPill(
             />
           ) : null}
 
-          {teamQuery.error && teamQuery.data ? (
-            <TeamErrorBanner
+          {workforceQuery.error && workforceQuery.data ? (
+            <FactoryErrorBanner
               theme={theme}
-              message={t("composerPill.refreshError", { error: getErrorMessage(teamQuery.error) })}
+              message={t("composerPill.refreshError", { error: getErrorMessage(workforceQuery.error) })}
               icon="AlertTriangle"
               actionLabel={t("common.retry")}
-              onAction={() => void teamQuery.refetch()}
+              onAction={() => void workforceQuery.refetch()}
             />
           ) : null}
 
           {actionError ? (
-            <TeamErrorBanner theme={theme} message={actionError} icon="AlertTriangle" />
+            <FactoryErrorBanner theme={theme} message={actionError} icon="AlertTriangle" />
           ) : null}
 
-          {teamQuery.isLoading && !teamQuery.data ? (
-            <TeamLoadingBox theme={theme} label={t("common.loadingWorkspaceTeam")} />
-          ) : teamQuery.error && !teamQuery.data ? (
-            <TeamErrorBanner
+          {workforceQuery.isLoading && !workforceQuery.data ? (
+            <FactoryLoadingBox theme={theme} label={t("common.loadingWorkspaceWorkforce")} />
+          ) : workforceQuery.error && !workforceQuery.data ? (
+            <FactoryErrorBanner
               theme={theme}
               title={t("composerPill.loadError")}
-              message={getErrorMessage(teamQuery.error)}
+              message={getErrorMessage(workforceQuery.error)}
               actionLabel={t("common.retry")}
-              onAction={() => void teamQuery.refetch()}
+              onAction={() => void workforceQuery.refetch()}
             />
           ) : assigned.length === 0 ? (
-            <TeamEmptyCard
+            <FactoryEmptyCard
               theme={theme}
               compact
-              icon="Users"
-              title={t("common.noEngineersAssignedToProject")}
-              actionLabel={t("common.manageProjectTeam")}
+              icon="Factory"
+              title={t("common.noWorkersAssignedToProject")}
+              actionLabel={t("common.manageProjectWorkforce")}
               actionIcon="Settings"
               onAction={openProjectSettings}
             />
           ) : (
             <>
-              {guilds.length > 0 ? (
+              {teams.length > 0 ? (
                 <View style={styles.sectionBlock}>
                   <Text style={[styles.sectionLabel, { color: theme.colors.foregroundMuted }]}>
-                    {t("common.guilds")}
+                    {t("common.teams")}
                   </Text>
-                  <View style={styles.guildsWrap}>
-                    <GuildChip
+                  <View style={styles.teamsWrap}>
+                    <TeamChip
                       theme={theme}
                       name={t("common.all")}
                       countLabel={String(assigned.length)}
-                      selected={effectiveGuildSlug === null}
+                      selected={effectiveTeamSlug === null}
                       showIcon={false}
-                      accessibilityLabel={t("composerPill.showAllEngineers")}
-                      onSelect={() => setSelectedGuildSlug(null)}
+                      accessibilityLabel={t("composerPill.showAllWorkers")}
+                      onSelect={() => setSelectedTeamSlug(null)}
                     />
-                    {guilds.map((guild) => {
-                      const isSelected = effectiveGuildSlug === guild.slug;
+                    {teams.map((team) => {
+                      const isSelected = effectiveTeamSlug === team.slug;
                       return (
-                        <GuildChip
-                          key={guild.slug}
+                        <TeamChip
+                          key={team.slug}
                           theme={theme}
-                          name={guild.name}
-                          countLabel={String(guild.engineerSlugs.length)}
+                          name={team.name}
+                          countLabel={String(team.workerSlugs.length)}
                           selected={isSelected}
-                          accessibilityLabel={t("composerPill.filterByGuild", { name: guild.name })}
-                          onSelect={() => setSelectedGuildSlug(isSelected ? null : guild.slug)}
+                          accessibilityLabel={t("composerPill.filterByTeam", { name: team.name })}
+                          onSelect={() => setSelectedTeamSlug(isSelected ? null : team.slug)}
                         />
                       );
                     })}
@@ -309,42 +309,42 @@ export function createTeamComposerPill(
 
               <View style={styles.sectionBlock}>
                 <Text style={[styles.sectionLabel, { color: theme.colors.foregroundMuted }]}>
-                  {engineersHeading}
+                  {workersHeading}
                 </Text>
 
-                {filteredEngineers.length === 0 ? (
-                  <TeamEmptyCard
+                {filteredWorkers.length === 0 ? (
+                  <FactoryEmptyCard
                     theme={theme}
                     compact
-                    title={t("composerPill.noEngineersInGuild")}
-                    actionLabel={t("composerPill.showAllEngineers")}
-                    onAction={() => setSelectedGuildSlug(null)}
+                    title={t("composerPill.noWorkersInTeam")}
+                    actionLabel={t("composerPill.showAllWorkers")}
+                    onAction={() => setSelectedTeamSlug(null)}
                   />
                 ) : (
-                  filteredEngineers.map((entry) => {
+                  filteredWorkers.map((entry) => {
                     const activeCount = entry.activeInstances.length;
-                    const isStarting = startingSlugs.has(entry.engineer.slug);
+                    const isStarting = startingSlugs.has(entry.worker.slug);
                     const hasCurrentTab = entry.activeInstances.some((i) => i.agentId === agentId);
 
                     return (
-                      <EngineerTeamRow
-                        key={entry.engineer.slug}
+                      <WorkerRow
+                        key={entry.worker.slug}
                         theme={theme}
-                        name={entry.engineer.name}
+                        name={entry.worker.name}
                         subtitle={formatRowSubtitle(entry, isStarting, hasCurrentTab, t)}
                         activeCount={activeCount}
-                        statusTone={getEngineerStatusTone(entry.activeInstances)}
+                        statusTone={getWorkerStatusTone(entry.activeInstances)}
                         selected={hasCurrentTab}
                         disabled={isStarting}
                         accessibilityLabel={
                           activeCount > 0
-                            ? t("composerPill.switchTo", { name: entry.engineer.name })
-                            : t("composerPill.startEngineer", { name: entry.engineer.name })
+                            ? t("composerPill.switchTo", { name: entry.worker.name })
+                            : t("composerPill.startWorker", { name: entry.worker.name })
                         }
                         onPress={() =>
                           activeCount > 0
                             ? switchToAgentTab(entry.activeInstances[0].agentId)
-                            : void handleStartIdleEngineer(entry.engineer.slug)
+                            : void handleStartIdleWorker(entry.worker.slug)
                         }
                         trailing={
                           isStarting ? (
@@ -373,13 +373,13 @@ export function createTeamComposerPill(
                             instances={entry.activeInstances}
                             theme={theme}
                             t={t}
-                            engineerName={entry.engineer.name}
+                            workerName={entry.worker.name}
                             currentAgentId={agentId}
                             layout="list"
                             onFocus={switchToAgentTab}
                           />
                         ) : null}
-                      </EngineerTeamRow>
+                      </WorkerRow>
                     );
                   })
                 )}
@@ -391,31 +391,31 @@ export function createTeamComposerPill(
     );
   }
 
-  const TeamSwitcherPopover = withTeamSyncHub(syncHub, TeamSwitcherPopoverBase);
+  const WorkforceSwitcherPopover = withFactorySyncHub(syncHub, WorkforceSwitcherPopoverBase);
 
-  function TeamComposerPillBase({ workspaceId, openPopover }: PluginComposerPillItemProps) {
-    const { t } = useTeamTranslation();
-    const teamQuery = useWorkspaceTeam(workspaceId);
-    const assigned = teamQuery.data?.assigned ?? EMPTY_ASSIGNED;
+  function WorkforceComposerPillBase({ workspaceId, openPopover }: PluginComposerPillItemProps) {
+    const { t } = useFactoryTranslation();
+    const workforceQuery = useWorkspaceWorkforceQuery(workspaceId);
+    const assigned = workforceQuery.data?.assigned ?? EMPTY_ASSIGNED;
 
-    if (assigned.length === 0 && !teamQuery.data?.parseError) return null;
+    if (assigned.length === 0 && !workforceQuery.data?.parseError) return null;
 
     const activeCount = countActiveInstances(assigned);
     return (
       <ComposerPill
-        icon="Users"
+        icon="Factory"
         label={
           activeCount > 0
             ? t("composerPill.labelWithCount", { count: activeCount })
-            : t("nav.engineers")
+            : t("nav.workers")
         }
-        title={t("nav.engineeringTeam")}
-        onPress={() => openPopover(TeamSwitcherPopover)}
+        title={t("nav.factory")}
+        onPress={() => openPopover(WorkforceSwitcherPopover)}
       />
     );
   }
 
-  return withTeamSyncHub(syncHub, TeamComposerPillBase);
+  return withFactorySyncHub(syncHub, WorkforceComposerPillBase);
 }
 
 const styles = StyleSheet.create({
@@ -431,5 +431,5 @@ const styles = StyleSheet.create({
   manageText: { fontSize: 12 },
   sectionBlock: { gap: 6 },
   sectionLabel: { fontSize: 11, fontWeight: "600" },
-  guildsWrap: { flexDirection: "row", flexWrap: "wrap", gap: 6 },
+  teamsWrap: { flexDirection: "row", flexWrap: "wrap", gap: 6 },
 });

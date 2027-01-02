@@ -9,63 +9,63 @@ import { ScrollView, useToast } from "@getpaseo/plugin/client/ui";
 import { useEffect, useState } from "react";
 import { StyleSheet, Text, View } from "react-native";
 import {
-  getErrorMessage,
-  type TeamSyncHub,
-  useWorkspaceEngineerActions,
-  useWorkspaceTeam,
-  withTeamSyncHub,
-} from "./host-data";
-import { messages, useTeamTranslation } from "./i18n";
-import {
-  EngineerTeamRow,
+  FactoryButton,
+  FactoryEmptyCard,
+  FactoryLoadingBox,
   formatActiveInstanceStatus,
-  getEngineerStatusTone,
-  GuildChip,
+  getWorkerStatusTone,
   QuickMessageBar,
-  TeamButton,
-  TeamEmptyCard,
-  TeamLoadingBox,
-} from "./team-ui";
+  TeamChip,
+  WorkerRow,
+} from "./factory-ui";
+import {
+  type FactorySyncHub,
+  getErrorMessage,
+  useWorkspaceWorkerActions,
+  useWorkspaceWorkforceQuery,
+  withFactorySyncHub,
+} from "./host-data";
+import { messages, useFactoryTranslation } from "./i18n";
 
 const WORKSPACE_LIST_PAGE_LIMIT = 200;
 const WORKSPACE_LIST_MAX_PAGES = 25;
-const HEADER_BUTTON_TITLE = messages.message("nav.engineeringTeam");
-const HEADER_BUTTON_LABEL = messages.message("nav.engineers");
+const HEADER_BUTTON_TITLE = messages.message("nav.factory");
+const HEADER_BUTTON_LABEL = messages.message("nav.workers");
 const EMPTY_ASSIGNED: readonly never[] = [];
-const EMPTY_GUILDS: readonly never[] = [];
+const EMPTY_TEAMS: readonly never[] = [];
 
-export function registerWorkspaceTeamHeaderButtons(
+export function registerWorkspaceFactoryHeaderButtons(
   client: PluginClientContext,
-  syncHub: TeamSyncHub,
+  syncHub: FactorySyncHub,
 ): () => void {
-  function WorkspaceTeamHeaderPopoverBase({
+  function WorkspaceFactoryHeaderPopoverBase({
     theme,
     layout,
     workspaceId,
     close,
   }: PluginButtonContentProps) {
-    const { t } = useTeamTranslation();
+    const { t } = useFactoryTranslation();
     const toast = useToast();
     const workspaceLayout = useWorkspaceLayout(workspaceId);
-    const teamQuery = useWorkspaceTeam(workspaceId);
-    const actions = useWorkspaceEngineerActions(workspaceId, workspaceLayout, {
+    const workforceQuery = useWorkspaceWorkforceQuery(workspaceId);
+    const actions = useWorkspaceWorkerActions(workspaceId, workspaceLayout, {
       toast,
       t,
       onFocused: close,
     });
 
-    const [activeGuildSlug, setActiveGuildSlug] = useState<string | null>(null);
-    const assigned = teamQuery.data?.assigned ?? EMPTY_ASSIGNED;
-    const guilds = teamQuery.data?.guilds ?? EMPTY_GUILDS;
-    const projectPath = teamQuery.data?.projectPath ?? null;
-    const projectName = teamQuery.data?.projectName ?? null;
+    const [activeTeamSlug, setActiveTeamSlug] = useState<string | null>(null);
+    const assigned = workforceQuery.data?.assigned ?? EMPTY_ASSIGNED;
+    const teams = workforceQuery.data?.teams ?? EMPTY_TEAMS;
+    const projectPath = workforceQuery.data?.projectPath ?? null;
+    const projectName = workforceQuery.data?.projectName ?? null;
 
     useEffect(() => {
-      setActiveGuildSlug(null);
+      setActiveTeamSlug(null);
     }, [workspaceId]);
 
-    const activeGuild = activeGuildSlug
-      ? (guilds.find((g) => g.slug === activeGuildSlug) ?? null)
+    const activeTeam = activeTeamSlug
+      ? (teams.find((team) => team.slug === activeTeamSlug) ?? null)
       : null;
 
     return (
@@ -85,7 +85,7 @@ export function registerWorkspaceTeamHeaderButtons(
           <View style={styles.headerRow}>
             <View style={styles.headerTitleCol}>
               <Text style={[styles.headerTitle, { color: theme.colors.foreground }]}>
-                {t("nav.engineeringTeam")}
+                {t("nav.factory")}
               </Text>
               {projectName ? (
                 <Text
@@ -96,14 +96,14 @@ export function registerWorkspaceTeamHeaderButtons(
                 </Text>
               ) : null}
             </View>
-            <TeamButton
+            <FactoryButton
               theme={theme}
               variant="surface"
               size="sm"
               label={t("headerPopover.openPanel")}
               onPress={() => {
                 try {
-                  workspaceLayout.open({ panelId: "team" });
+                  workspaceLayout.open({ panelId: "factory" });
                   close();
                 } catch (error) {
                   toast.error(getErrorMessage(error));
@@ -112,14 +112,14 @@ export function registerWorkspaceTeamHeaderButtons(
             />
           </View>
 
-          {teamQuery.isLoading ? (
-            <TeamLoadingBox theme={theme} label={t("common.loadingWorkspaceTeam")} />
+          {workforceQuery.isLoading ? (
+            <FactoryLoadingBox theme={theme} label={t("common.loadingWorkspaceWorkforce")} />
           ) : assigned.length === 0 ? (
-            <TeamEmptyCard
+            <FactoryEmptyCard
               theme={theme}
               compact
-              icon="Users"
-              title={t("common.noEngineersAssignedToProject")}
+              icon="Factory"
+              title={t("common.noWorkersAssignedToProject")}
               hint={t("headerPopover.emptyHint")}
             />
           ) : (
@@ -128,14 +128,14 @@ export function registerWorkspaceTeamHeaderButtons(
                 {assigned.map((entry) => {
                   const activeCount = entry.activeInstances.length;
                   const firstActive = entry.activeInstances[0];
-                  const isPending = actions.pendingSlug === entry.engineer.slug;
+                  const isPending = actions.pendingSlug === entry.worker.slug;
 
                   return (
-                    <EngineerTeamRow
-                      key={entry.engineer.slug}
+                    <WorkerRow
+                      key={entry.worker.slug}
                       theme={theme}
-                      name={entry.engineer.name}
-                      subtitle={`@${entry.engineer.slug} · ${
+                      name={entry.worker.name}
+                      subtitle={`@${entry.worker.slug} · ${
                         activeCount > 0
                           ? t("headerPopover.activeWithStatus", {
                               count: activeCount,
@@ -144,11 +144,11 @@ export function registerWorkspaceTeamHeaderButtons(
                           : t("headerPopover.notRunning")
                       }`}
                       activeCount={activeCount}
-                      statusTone={getEngineerStatusTone(entry.activeInstances)}
+                      statusTone={getWorkerStatusTone(entry.activeInstances)}
                       trailing={
                         activeCount > 0 ? (
                           <>
-                            <TeamButton
+                            <FactoryButton
                               theme={theme}
                               variant="primary"
                               size="sm"
@@ -156,22 +156,22 @@ export function registerWorkspaceTeamHeaderButtons(
                               disabled={isPending}
                               onPress={() => actions.focusAgentTab(firstActive.agentId)}
                             />
-                            <TeamButton
+                            <FactoryButton
                               theme={theme}
                               variant="secondary"
                               size="sm"
                               icon="Plus"
-                              accessibilityLabel={t("headerPopover.startAnotherEngineer", {
-                                name: entry.engineer.name,
+                              accessibilityLabel={t("headerPopover.startAnotherWorker", {
+                                name: entry.worker.name,
                               })}
                               loading={isPending}
                               onPress={() =>
-                                void actions.handleStartEngineer(entry.engineer.slug, true)
+                                void actions.handleStartWorker(entry.worker.slug, true)
                               }
                             />
                           </>
                         ) : (
-                          <TeamButton
+                          <FactoryButton
                             theme={theme}
                             variant="secondary"
                             size="sm"
@@ -179,7 +179,7 @@ export function registerWorkspaceTeamHeaderButtons(
                             label={t("common.start")}
                             loading={isPending}
                             onPress={() =>
-                              void actions.handleStartEngineer(entry.engineer.slug, false)
+                              void actions.handleStartWorker(entry.worker.slug, false)
                             }
                           />
                         )
@@ -189,46 +189,46 @@ export function registerWorkspaceTeamHeaderButtons(
                 })}
               </View>
 
-              {guilds.length > 0 ? (
+              {teams.length > 0 ? (
                 <View style={styles.listStack}>
                   <Text style={[styles.sectionLabel, { color: theme.colors.foregroundMuted }]}>
-                    {t("common.guilds")}
+                    {t("common.teams")}
                   </Text>
-                  <View style={styles.guildsWrap}>
-                    {guilds.map((guild) => {
-                      const selected = activeGuildSlug === guild.slug;
+                  <View style={styles.teamsWrap}>
+                    {teams.map((team) => {
+                      const selected = activeTeamSlug === team.slug;
                       return (
-                        <GuildChip
-                          key={guild.slug}
+                        <TeamChip
+                          key={team.slug}
                           theme={theme}
-                          name={guild.name}
-                          countLabel={t("common.activeCount", { count: guild.activeCount })}
+                          name={team.name}
+                          countLabel={t("common.activeCount", { count: team.activeCount })}
                           selected={selected}
-                          onSelect={() => setActiveGuildSlug(selected ? null : guild.slug)}
+                          onSelect={() => setActiveTeamSlug(selected ? null : team.slug)}
                         />
                       );
                     })}
                   </View>
 
-                  {activeGuild ? (
+                  {activeTeam ? (
                     <QuickMessageBar
                       theme={theme}
-                      placeholder={t("headerPopover.messageGuildPlaceholder", {
-                        slug: activeGuild.slug,
+                      placeholder={t("headerPopover.messageTeamPlaceholder", {
+                        slug: activeTeam.slug,
                       })}
-                      submitLabel={t("workspacePanel.notifyTarget", { slug: activeGuild.slug })}
+                      submitLabel={t("workspacePanel.notifyTarget", { slug: activeTeam.slug })}
                       requireMessage
-                      busy={actions.isMessagingGuild}
+                      busy={actions.isMessagingTeam}
                       compact={layout.compact}
                       minHeight={54}
                       numberOfLines={2}
                       inputSurface="surface1"
-                      resetKey={`${workspaceId}:${activeGuild.slug}`}
+                      resetKey={`${workspaceId}:${activeTeam.slug}`}
                       onSubmit={async (text) => {
-                        const sent = await actions.handleSendGuildMessage(activeGuild.slug, text, {
-                          guildLabel: activeGuild.name,
+                        const sent = await actions.handleSendTeamMessage(activeTeam.slug, text, {
+                          teamLabel: activeTeam.name,
                         });
-                        if (sent) setActiveGuildSlug(null);
+                        if (sent) setActiveTeamSlug(null);
                         return sent;
                       }}
                     />
@@ -238,16 +238,16 @@ export function registerWorkspaceTeamHeaderButtons(
             </>
           )}
 
-          <TeamButton
+          <FactoryButton
             theme={theme}
             variant="surface"
             fullWidth
             icon="Settings"
-            label={t("common.manageProjectTeam")}
+            label={t("common.manageProjectWorkforce")}
             onPress={() => {
               close();
               client.openScreen({
-                screenId: "engineering-team",
+                screenId: "factory",
                 params: projectPath
                   ? { tab: "projects", projectPath, requestId: String(Date.now()) }
                   : { tab: "projects" },
@@ -259,7 +259,7 @@ export function registerWorkspaceTeamHeaderButtons(
     );
   }
 
-  const WorkspaceTeamHeaderPopover = withTeamSyncHub(syncHub, WorkspaceTeamHeaderPopoverBase);
+  const WorkspaceFactoryHeaderPopover = withFactorySyncHub(syncHub, WorkspaceFactoryHeaderPopoverBase);
   const registrations = new Map<string, PluginButtonRegistration<PluginText>>();
   const liveAddedIds = new Set<string>();
   const liveRemovedIds = new Set<string>();
@@ -273,13 +273,13 @@ export function registerWorkspaceTeamHeaderButtons(
     registrations.set(
       workspaceId,
       client.addHeaderButton({
-        id: "engineering-team",
+        id: "factory",
         workspaceId,
         button: {
           title: HEADER_BUTTON_TITLE,
-          icon: "Users",
+          icon: "Factory",
           label: HEADER_BUTTON_LABEL,
-          behavior: { kind: "popover", Content: WorkspaceTeamHeaderPopover },
+          behavior: { kind: "popover", Content: WorkspaceFactoryHeaderPopover },
         },
       }),
     );
@@ -396,5 +396,5 @@ const styles = StyleSheet.create({
   projectSubtitle: { fontSize: 12 },
   listStack: { gap: 8 },
   sectionLabel: { fontSize: 11, fontWeight: "600" },
-  guildsWrap: { flexDirection: "row", flexWrap: "wrap", gap: 6 },
+  teamsWrap: { flexDirection: "row", flexWrap: "wrap", gap: 6 },
 });

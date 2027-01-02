@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Full offline verification for Paseo Engineers. Run before every push; bin/merge runs it on merged main.
+# Full offline verification for Factory. Run before every push; bin/merge runs it on merged main.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export CI=1
@@ -11,11 +11,11 @@ for f in scripts/*.mjs; do node --check "$f"; done
 shopt -u nullglob
 
 if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-    echo "==> Checking .paseo/ is not tracked in Git"
-    tracked_paseo="$(comm -23 <(git ls-files .paseo/ | sort) <(git ls-files --deleted .paseo/ | sort))"
-    if [[ -n "$tracked_paseo" ]]; then
-        echo "check: .paseo/ files must not be tracked in this public repository:" >&2
-        echo "$tracked_paseo" >&2
+    echo "==> Checking .paseo/ and .paseo-factory/ are not tracked in Git"
+    tracked_local="$(comm -23 <(git ls-files .paseo/ .paseo-factory/ | sort) <(git ls-files --deleted .paseo/ .paseo-factory/ | sort))"
+    if [[ -n "$tracked_local" ]]; then
+        echo "check: .paseo/ and .paseo-factory/ files must not be tracked in this public repository:" >&2
+        echo "$tracked_local" >&2
         exit 1
     fi
 fi

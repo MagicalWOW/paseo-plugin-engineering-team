@@ -16,10 +16,10 @@ import {
   type ViewStyle,
 } from "react-native";
 import type {
-  ActiveEngineerInstance,
-  WorkspaceEngineerEntry,
+  ActiveWorkerInstance,
+  WorkspaceWorkerEntry,
 } from "../shared/types";
-import { defaultEnglishT, type TeamTranslator } from "./i18n";
+import { defaultEnglishT, type FactoryTranslator } from "./i18n";
 
 export const MONOSPACE_FONT = Platform.select({
   ios: "Menlo",
@@ -27,8 +27,8 @@ export const MONOSPACE_FONT = Platform.select({
   default: "monospace",
 });
 
-export function getEngineerStatusTone(
-  activeInstances: readonly ActiveEngineerInstance[],
+export function getWorkerStatusTone(
+  activeInstances: readonly ActiveWorkerInstance[],
 ): "running" | "active" | "idle" {
   if (activeInstances.some((inst) => inst.status === "running")) {
     return "running";
@@ -37,7 +37,7 @@ export function getEngineerStatusTone(
 }
 
 export function countActiveInstances(
-  assigned: readonly WorkspaceEngineerEntry[],
+  assigned: readonly WorkspaceWorkerEntry[],
 ): number {
   let total = 0;
   for (const entry of assigned) {
@@ -49,7 +49,7 @@ export function countActiveInstances(
 export function formatActiveInstanceStatus(
   status: string,
   isCurrentTab: boolean,
-  t: TeamTranslator = defaultEnglishT,
+  t: FactoryTranslator = defaultEnglishT,
 ): string {
   if (isCurrentTab) return t("composerPill.instanceCurrent");
   if (status === "running") return t("composerPill.instanceRunning");
@@ -58,13 +58,13 @@ export function formatActiveInstanceStatus(
 }
 
 export function formatInstanceLabel(
-  engineerName: string,
-  instance: ActiveEngineerInstance,
+  workerName: string,
+  instance: ActiveWorkerInstance,
   index: number,
-  allInstances: readonly ActiveEngineerInstance[],
+  allInstances: readonly ActiveWorkerInstance[],
 ): string {
   const title = instance.title?.trim();
-  if (!title) return `${engineerName} #${index + 1}`;
+  if (!title) return `${workerName} #${index + 1}`;
   let matches = 0;
   for (const item of allInstances) {
     if (item.title?.trim() === title && ++matches > 1) {
@@ -137,7 +137,7 @@ export function StatusDot({ theme, tone, size = 8 }: StatusDotProps) {
   );
 }
 
-export interface TeamButtonProps {
+export interface FactoryButtonProps {
   label?: string;
   icon?: string;
   trailingIcon?: string;
@@ -152,7 +152,7 @@ export interface TeamButtonProps {
   style?: StyleProp<ViewStyle>;
 }
 
-export function TeamButton({
+export function FactoryButton({
   label,
   icon,
   trailingIcon,
@@ -165,7 +165,7 @@ export function TeamButton({
   fullWidth = false,
   accessibilityLabel,
   style,
-}: TeamButtonProps) {
+}: FactoryButtonProps) {
   const isDisabled = disabled || loading;
   const isFilled = variant === "primary" || variant === "danger";
   const backgroundColor =
@@ -220,7 +220,7 @@ export function TeamButton({
   );
 }
 
-export interface TeamIconButtonProps {
+export interface FactoryIconButtonProps {
   icon: string;
   onPress(): void;
   theme: PluginTheme;
@@ -233,7 +233,7 @@ export interface TeamIconButtonProps {
   style?: StyleProp<ViewStyle>;
 }
 
-export function TeamIconButton({
+export function FactoryIconButton({
   icon,
   onPress,
   theme,
@@ -244,7 +244,7 @@ export function TeamIconButton({
   size = 14,
   surface = "surface1",
   style,
-}: TeamIconButtonProps) {
+}: FactoryIconButtonProps) {
   const isDisabled = disabled || loading;
   const iconColor = color ?? theme.colors.foregroundMuted;
 
@@ -273,7 +273,7 @@ export function TeamIconButton({
   );
 }
 
-export interface TeamEmptyCardProps {
+export interface FactoryEmptyCardProps {
   theme: PluginTheme;
   title: string;
   hint?: string;
@@ -286,7 +286,7 @@ export interface TeamEmptyCardProps {
   compact?: boolean;
 }
 
-export function TeamEmptyCard({
+export function FactoryEmptyCard({
   theme,
   title,
   hint,
@@ -297,7 +297,7 @@ export function TeamEmptyCard({
   actionVariant = "secondary",
   onAction,
   compact = false,
-}: TeamEmptyCardProps) {
+}: FactoryEmptyCardProps) {
   return (
     <View
       style={[
@@ -345,7 +345,7 @@ export function TeamEmptyCard({
         </Text>
       ) : null}
       {actionLabel && onAction ? (
-        <TeamButton
+        <FactoryButton
           theme={theme}
           label={actionLabel}
           icon={actionIcon}
@@ -465,7 +465,7 @@ export function SearchToolbar({
         ]}
       />
       {onRefresh ? (
-        <TeamIconButton
+        <FactoryIconButton
           icon="RefreshCw"
           onPress={onRefresh}
           theme={theme}
@@ -562,11 +562,11 @@ export function PillBadge({
 }
 
 export interface ActiveInstancesListProps {
-  instances: readonly ActiveEngineerInstance[];
+  instances: readonly ActiveWorkerInstance[];
   theme: PluginTheme;
-  t: TeamTranslator;
+  t: FactoryTranslator;
   onFocus(agentId: string): void;
-  engineerName?: string;
+  workerName?: string;
   currentAgentId?: string | null;
   layout?: "list" | "pills";
   showStatus?: boolean;
@@ -578,7 +578,7 @@ export function ActiveInstancesList({
   theme,
   t,
   onFocus,
-  engineerName = "",
+  workerName = "",
   currentAgentId = null,
   layout = "list",
   showStatus = true,
@@ -592,10 +592,10 @@ export function ActiveInstancesList({
     }
   }
 
-  function resolveLabel(inst: ActiveEngineerInstance, idx: number): string {
+  function resolveLabel(inst: ActiveWorkerInstance, idx: number): string {
     const title = inst.title?.trim();
     if (!title) {
-      return engineerName ? `${engineerName} #${idx + 1}` : `#${idx + 1}`;
+      return workerName ? `${workerName} #${idx + 1}` : `#${idx + 1}`;
     }
     return (titleCounts.get(title) ?? 0) > 1 ? `${title} #${idx + 1}` : title;
   }
@@ -715,17 +715,17 @@ export function ActiveInstancesList({
   );
 }
 
-export interface TeamLoadingBoxProps {
+export interface FactoryLoadingBoxProps {
   theme: PluginTheme;
   label: string;
   inline?: boolean;
 }
 
-export function TeamLoadingBox({
+export function FactoryLoadingBox({
   theme,
   label,
   inline = false,
-}: TeamLoadingBoxProps) {
+}: FactoryLoadingBoxProps) {
   return (
     <View style={inline ? styles.loadingInline : styles.loadingCentered}>
       <ActivityIndicator size="small" color={theme.colors.accent} />
@@ -736,7 +736,7 @@ export function TeamLoadingBox({
   );
 }
 
-export interface TeamErrorBannerProps {
+export interface FactoryErrorBannerProps {
   theme: PluginTheme;
   message: string;
   title?: string;
@@ -748,7 +748,7 @@ export interface TeamErrorBannerProps {
   actionIcon?: "RefreshCw";
 }
 
-export function TeamErrorBanner({
+export function FactoryErrorBanner({
   theme,
   message,
   title,
@@ -758,7 +758,7 @@ export function TeamErrorBanner({
   onAction,
   actionDisabled = false,
   actionIcon,
-}: TeamErrorBannerProps) {
+}: FactoryErrorBannerProps) {
   const accentColor =
     tone === "warning"
       ? theme.colors.statusWarning
@@ -776,7 +776,7 @@ export function TeamErrorBanner({
 
   const actionButton =
     actionLabel && onAction ? (
-      <TeamButton
+      <FactoryButton
         theme={theme}
         label={actionLabel}
         icon={actionIcon}
@@ -826,17 +826,17 @@ export function TeamErrorBanner({
   );
 }
 
-export interface GuildTagBadgeProps {
+export interface TeamTagBadgeProps {
   theme: PluginTheme;
   label: string;
   mutedText?: boolean;
 }
 
-export function GuildTagBadge({
+export function TeamTagBadge({
   theme,
   label,
   mutedText = false,
-}: GuildTagBadgeProps) {
+}: TeamTagBadgeProps) {
   return (
     <PillBadge
       theme={theme}
@@ -848,7 +848,7 @@ export function GuildTagBadge({
   );
 }
 
-export interface GuildChipProps {
+export interface TeamChipProps {
   theme: PluginTheme;
   name: string;
   selected: boolean;
@@ -858,7 +858,7 @@ export interface GuildChipProps {
   accessibilityLabel?: string;
 }
 
-export function GuildChip({
+export function TeamChip({
   theme,
   name,
   selected,
@@ -866,7 +866,7 @@ export function GuildChip({
   countLabel,
   showIcon = true,
   accessibilityLabel,
-}: GuildChipProps) {
+}: TeamChipProps) {
   return (
     <Pressable
       accessibilityRole="button"
@@ -874,7 +874,7 @@ export function GuildChip({
       accessibilityState={{ selected }}
       onPress={onSelect}
       style={[
-        styles.guildChip,
+        styles.teamChip,
         {
           backgroundColor: selected ? theme.colors.surface2 : theme.colors.surface1,
           borderColor: selected ? theme.colors.accent : theme.colors.border,
@@ -882,17 +882,17 @@ export function GuildChip({
       ]}
     >
       {showIcon ? <Icon name="Tag" size={11} color={theme.colors.accent} /> : null}
-      <Text style={[styles.guildChipName, { color: theme.colors.foreground }]}>
+      <Text style={[styles.teamChipName, { color: theme.colors.foreground }]}>
         {name}
       </Text>
-      <Text style={[styles.guildChipCount, { color: theme.colors.foregroundMuted }]}>
+      <Text style={[styles.teamChipCount, { color: theme.colors.foregroundMuted }]}>
         {countLabel}
       </Text>
     </Pressable>
   );
 }
 
-export interface EngineerTeamRowProps {
+export interface WorkerRowProps {
   theme: PluginTheme;
   name: string;
   subtitle: string;
@@ -907,7 +907,7 @@ export interface EngineerTeamRowProps {
   children?: ReactNode;
 }
 
-export function EngineerTeamRow({
+export function WorkerRow({
   theme,
   name,
   subtitle,
@@ -920,10 +920,10 @@ export function EngineerTeamRow({
   onPress,
   trailing,
   children,
-}: EngineerTeamRowProps) {
+}: WorkerRowProps) {
   const resolvedTone = statusTone ?? (activeCount > 0 ? "active" : "idle");
   const containerStyle = [
-    styles.engineerRowCard,
+    styles.workerRowCard,
     {
       backgroundColor: selected ? theme.colors.surface2 : theme.colors.surface1,
       borderColor: selected ? theme.colors.accent : theme.colors.border,
@@ -933,24 +933,24 @@ export function EngineerTeamRow({
 
   const topContent = (
     <>
-      <View style={styles.engineerRowMain}>
+      <View style={styles.workerRowMain}>
         <StatusDot theme={theme} tone={resolvedTone} />
-        <View style={styles.engineerRowText}>
+        <View style={styles.workerRowText}>
           <Text
             numberOfLines={1}
-            style={[styles.engineerRowName, { color: theme.colors.foreground }]}
+            style={[styles.workerRowName, { color: theme.colors.foreground }]}
           >
             {name}
           </Text>
           <Text
             numberOfLines={1}
-            style={[styles.engineerRowSubtitle, { color: theme.colors.foregroundMuted }]}
+            style={[styles.workerRowSubtitle, { color: theme.colors.foregroundMuted }]}
           >
             {subtitle}
           </Text>
         </View>
       </View>
-      {trailing ? <View style={styles.engineerRowTrailing}>{trailing}</View> : null}
+      {trailing ? <View style={styles.workerRowTrailing}>{trailing}</View> : null}
     </>
   );
 
@@ -964,14 +964,14 @@ export function EngineerTeamRow({
           accessibilityState={{ disabled, selected }}
           disabled={disabled}
           onPress={onPress}
-          style={styles.engineerRowTop}
+          style={styles.workerRowTop}
         >
           {topContent}
         </Pressable>
       ) : (
-        <View style={styles.engineerRowTop}>{topContent}</View>
+        <View style={styles.workerRowTop}>{topContent}</View>
       )}
-      {children ? <View style={styles.engineerRowBody}>{children}</View> : null}
+      {children ? <View style={styles.workerRowBody}>{children}</View> : null}
     </View>
   );
 }
@@ -1055,7 +1055,7 @@ export function QuickMessageBar({
           },
         ]}
       />
-      <TeamButton
+      <FactoryButton
         theme={theme}
         label={buttonLabel}
         icon="Send"
@@ -1413,7 +1413,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 8,
     paddingVertical: 4,
   },
-  guildChip: {
+  teamChip: {
     flexDirection: "row",
     alignItems: "center",
     borderWidth: 1,
@@ -1422,46 +1422,46 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
     paddingVertical: 5,
   },
-  guildChipName: {
+  teamChipName: {
     fontSize: 12,
     fontWeight: "500",
   },
-  guildChipCount: {
+  teamChipCount: {
     fontSize: 11,
   },
-  engineerRowCard: {
+  workerRowCard: {
     borderWidth: 1,
     borderRadius: 8,
     paddingHorizontal: 10,
     paddingVertical: 8,
     gap: 8,
   },
-  engineerRowTop: {
+  workerRowTop: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
     gap: 8,
   },
-  engineerRowBody: {
+  workerRowBody: {
     gap: 6,
   },
-  engineerRowMain: {
+  workerRowMain: {
     flex: 1,
     flexDirection: "row",
     alignItems: "center",
     gap: 8,
   },
-  engineerRowText: {
+  workerRowText: {
     flex: 1,
   },
-  engineerRowName: {
+  workerRowName: {
     fontSize: 13,
     fontWeight: "600",
   },
-  engineerRowSubtitle: {
+  workerRowSubtitle: {
     fontSize: 11,
   },
-  engineerRowTrailing: {
+  workerRowTrailing: {
     flexDirection: "row",
     alignItems: "center",
     gap: 6,

@@ -8,6 +8,7 @@ import {
 import { useEffect, useMemo, useRef, useState } from "react";
 import { StyleSheet, Text, View } from "react-native";
 import type { DreamConfig } from "../shared/types";
+import { FactoryButton, FactoryErrorBanner, FactoryLoadingBox } from "./factory-ui";
 import {
   buildSelectOptions,
   EMPTY_SELECT_VALUE,
@@ -16,14 +17,13 @@ import {
   useAvailableProviders,
   useProviderModels,
 } from "./host-data";
-import { useTeamTranslation } from "./i18n";
+import { useFactoryTranslation } from "./i18n";
 import {
   getErrorMessage,
   isConflictError,
   useDreamSettings,
   useSaveDreamSettings,
 } from "./knowledge-data";
-import { TeamButton, TeamErrorBanner, TeamLoadingBox } from "./team-ui";
 
 type DraftDreamConfig =
   | { mode: "inherit" }
@@ -65,7 +65,7 @@ export function DreamSettingsCard({
   defaultCwd,
   active = true,
 }: DreamSettingsCardProps) {
-  const { t } = useTeamTranslation();
+  const { t } = useFactoryTranslation();
   const toast = useToast();
   const settingsQuery = useDreamSettings(hostId, active);
   const saveMutation = useSaveDreamSettings();
@@ -240,11 +240,11 @@ export function DreamSettingsCard({
       <SettingsCard>
         {settingsQuery.isLoading ? (
           <View style={styles.padded}>
-            <TeamLoadingBox theme={theme} label={t("dreamSettings.loading")} inline />
+            <FactoryLoadingBox theme={theme} label={t("dreamSettings.loading")} inline />
           </View>
         ) : settingsQuery.error ? (
           <View style={styles.padded}>
-            <TeamErrorBanner
+            <FactoryErrorBanner
               theme={theme}
               message={t("dreamSettings.loadError", { error: getErrorMessage(settingsQuery.error) })}
               actionLabel={t("common.retry")}
@@ -305,7 +305,7 @@ export function DreamSettingsCard({
 
             {saveError ? (
               <View style={styles.bannerWrap}>
-                <TeamErrorBanner
+                <FactoryErrorBanner
                   theme={theme}
                   icon="AlertTriangle"
                   message={saveError}
@@ -332,7 +332,7 @@ export function DreamSettingsCard({
                 )}
                 <View style={styles.footerActions}>
                   {isDirty ? (
-                    <TeamButton
+                    <FactoryButton
                       theme={theme}
                       label={t("common.reset")}
                       variant="surface"
@@ -343,7 +343,7 @@ export function DreamSettingsCard({
                       }
                     />
                   ) : null}
-                  <TeamButton
+                  <FactoryButton
                     theme={theme}
                     label={t("common.save")}
                     icon="Check"
